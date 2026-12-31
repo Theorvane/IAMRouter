@@ -99,6 +99,7 @@ import {
   resolveReviewedRoutingQualityCandidate,
 } from '../routing/reviewed-routing-quality.ts';
 import {
+  cancelledJevFailureDecision,
   createRoutingTraceStore,
   type JevDecisionSummary,
   type JevJudgmentSummary,
@@ -3149,12 +3150,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 ): StrategySelectionResult => {
                   const failed = decision.outcome === 'error' || decision.outcome === 'timeout';
                   let normalized: JevDecisionSummary = decision;
-                  if (failed) {
-                    let stage = stageTracker.stage ?? decision.jevFailureStage;
-                    if (timeoutAbort && stage === 'abort') stage = 'timeout';
+                  if (failed && timeoutAbort) {
+                    normalized = cancelledJevFailureDecision(decision, {
+                      timeout: true,
+                      fallbackStrategy: 'priority',
+                    });
+                  } else if (failed) {
+                    const stage = stageTracker.stage ?? decision.jevFailureStage;
                     const resolvedStage: JevFailureStage = stage ?? 'unknown';
                     if (resolvedStage !== decision.jevFailureStage)
                       normalized = { ...decision, jevFailureStage: resolvedStage };
+                  } else if (decision.jevFailureStage !== undefined) {
+                    const { jevFailureStage: _omittedStage, ...withoutStage } = decision;
+                    normalized = withoutStage;
                   }
                   return {
                     ...(normalized.outcome === 'selected' &&
@@ -3239,11 +3247,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     // Give an abort-aware strategy one turn to return its completed observation.
                     await new Promise<void>((resolve) => setTimeout(resolve, 0));
                   }
-                  if (completed !== undefined) return finalize(completed, timeoutAbort());
                   if (decisionSignal.aborted) {
-                    const stage: JevFailureStage = signal.aborted ? 'abort' : 'timeout';
-                    return failureDecision(stage, timeoutAbort() ? 'timeout' : 'error');
+                    return {
+                      jevDecision: cancelledJevFailureDecision(completed, {
+                        timeout: timeoutAbort(),
+                        fallbackStrategy: 'priority',
+                      }),
+                    };
                   }
+                  if (completed !== undefined) return finalize(completed, false);
                   noteStage(stageTracker.stage ?? 'unknown');
                   return failureDecision(stageTracker.stage ?? 'unknown');
                 }

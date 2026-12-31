@@ -117,6 +117,117 @@ export interface JevDecisionSummary {
   readonly selection?: JevSelectionTrace;
 }
 
+/** Build a cancellation failure decision while preserving only bounded diagnostics. */
+export function cancelledJevFailureDecision(
+  decision: JevDecisionSummary | undefined,
+  options: { readonly timeout: boolean; readonly fallbackStrategy: StageFallbackStrategy },
+): JevDecisionSummary {
+  let latencyMs: number | undefined;
+  let httpStatus: number | undefined;
+  let minProbability: number | undefined;
+  let minMargin: number | undefined;
+  let shortlist: JevShortlistSummary | undefined;
+  let shortlistCount: number | undefined;
+  let jevCandidateCount: number | undefined;
+  let budgetCap: JevBudgetCap | undefined;
+  let firstRejectedCount: number | undefined;
+  if (decision) {
+    if (
+      typeof decision.latencyMs === 'number' &&
+      Number.isFinite(decision.latencyMs) &&
+      decision.latencyMs >= 0
+    )
+      latencyMs = decision.latencyMs;
+    if (
+      typeof decision.httpStatus === 'number' &&
+      Number.isSafeInteger(decision.httpStatus) &&
+      decision.httpStatus >= 100 &&
+      decision.httpStatus <= 599
+    )
+      httpStatus = decision.httpStatus;
+    const unit = (value: unknown): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+        ? value
+        : undefined;
+    minProbability = unit(decision.minProbability ?? decision.thresholds?.minProbability);
+    minMargin = unit(decision.minMargin ?? decision.thresholds?.minMargin);
+    if (decision.shortlist) {
+      const candidateShortlist = decision.shortlist;
+      if (
+        Number.isSafeInteger(candidateShortlist.eligibleCount) &&
+        candidateShortlist.eligibleCount >= 2 &&
+        candidateShortlist.eligibleCount <= 8192 &&
+        Number.isSafeInteger(candidateShortlist.shortlistedCount) &&
+        candidateShortlist.shortlistedCount >= 0 &&
+        candidateShortlist.shortlistedCount <= MAX_LEGACY_JEV_OPTIONS &&
+        Number.isSafeInteger(candidateShortlist.omittedCount) &&
+        candidateShortlist.omittedCount >= 1 &&
+        candidateShortlist.shortlistedCount + candidateShortlist.omittedCount ===
+          candidateShortlist.eligibleCount &&
+        (candidateShortlist.reason === 'candidate-limit' ||
+          candidateShortlist.reason === 'state-limit' ||
+          candidateShortlist.reason === 'candidate-and-state-limit')
+      )
+        shortlist = Object.freeze({
+          eligibleCount: candidateShortlist.eligibleCount,
+          shortlistedCount: candidateShortlist.shortlistedCount,
+          omittedCount: candidateShortlist.omittedCount,
+          reason: candidateShortlist.reason,
+        });
+    }
+    if (
+      typeof decision.shortlistCount === 'number' &&
+      Number.isSafeInteger(decision.shortlistCount) &&
+      decision.shortlistCount >= 0 &&
+      decision.shortlistCount <= MAX_JEV_OPTIONS
+    )
+      shortlistCount = decision.shortlistCount;
+    if (
+      typeof decision.jevCandidateCount === 'number' &&
+      Number.isSafeInteger(decision.jevCandidateCount) &&
+      decision.jevCandidateCount >= 0
+    )
+      jevCandidateCount = decision.jevCandidateCount;
+    if (
+      decision.budgetCap === 'state-chars' ||
+      decision.budgetCap === 'head' ||
+      decision.budgetCap === 'rendered' ||
+      decision.budgetCap === 'options'
+    )
+      budgetCap = decision.budgetCap;
+    if (
+      typeof decision.firstRejectedCount === 'number' &&
+      Number.isSafeInteger(decision.firstRejectedCount) &&
+      decision.firstRejectedCount >= 0
+    )
+      firstRejectedCount = decision.firstRejectedCount;
+  }
+  return {
+    outcome: options.timeout ? 'timeout' : 'error',
+    choice: null,
+    fallbackStrategy: options.fallbackStrategy,
+    fallbackReason: options.timeout ? 'timeout' : 'jev-error',
+    jevFailureStage: options.timeout ? 'timeout' : 'abort',
+    ...(latencyMs === undefined ? {} : { latencyMs }),
+    ...(httpStatus === undefined ? {} : { httpStatus }),
+    ...(minProbability === undefined ? {} : { minProbability }),
+    ...(minMargin === undefined ? {} : { minMargin }),
+    ...(minProbability !== undefined && minMargin !== undefined
+      ? {
+          thresholds: Object.freeze({
+            minProbability,
+            minMargin,
+          }),
+        }
+      : {}),
+    ...(shortlist === undefined ? {} : { shortlist }),
+    ...(shortlistCount === undefined ? {} : { shortlistCount }),
+    ...(jevCandidateCount === undefined ? {} : { jevCandidateCount }),
+    ...(budgetCap === undefined ? {} : { budgetCap }),
+    ...(firstRejectedCount === undefined ? {} : { firstRejectedCount }),
+  };
+}
+
 export interface JevJudgmentSummary {
   readonly outcome: 'answered' | 'service_error_only' | 'unknown';
   readonly reason?: string;
@@ -535,6 +646,7 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           ? { shortlistCount: trace.jev.shortlistCount }
           : {}),
         ...(trace.jev.jevFailureStage !== undefined &&
+        (trace.jev.outcome === 'error' || trace.jev.outcome === 'timeout') &&
         (JEV_FAILURE_STAGES as readonly string[]).includes(trace.jev.jevFailureStage)
           ? { jevFailureStage: trace.jev.jevFailureStage }
           : {}),

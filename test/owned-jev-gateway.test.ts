@@ -553,3 +553,108 @@ test('owned gateway applies per-route minProbability/minMargin thresholds withou
     await f.db.close();
   }
 });
+
+test('configured Jev timeout discards late selected choices and normalizes abort-aware failures', async () => {
+  for (const mode of ['late-choice', 'abort-failure'] as const) {
+    let lateStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      lateStarted = resolve;
+    });
+    const f = await setupOwnedJevFixture({
+      jevEnvironment: 'research',
+      jevTimeoutMs: 50,
+      loadJevChoice: async () => ({
+        origin: 'https://configured.synthetic.test',
+        decide: async ({ signal }) => {
+          lateStarted();
+          await new Promise<void>((resolve) => {
+            if (signal?.aborted) resolve();
+            else signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          await Promise.resolve();
+          if (mode === 'late-choice')
+            return {
+              outcome: 'selected',
+              choice: 'router-strong',
+              fallbackStrategy: 'priority',
+              latencyMs: 12,
+              thresholds: { minProbability: 0.7, minMargin: 0.2 },
+              minProbability: 0.7,
+              minMargin: 0.2,
+              httpStatus: 200,
+              shortlistCount: 2,
+            };
+          return {
+            outcome: 'error',
+            choice: null,
+            fallbackStrategy: 'priority',
+            fallbackReason: 'jev-error',
+            jevFailureStage: 'abort',
+            latencyMs: 23,
+            thresholds: { minProbability: 0.7, minMargin: 0.2 },
+            minProbability: 0.7,
+            minMargin: 0.2,
+            httpStatus: 200,
+            shortlistCount: 2,
+          };
+        },
+      }),
+    });
+    try {
+      const res = await f.postChat({
+        model: 'auto',
+        messages: [{ role: 'user', content: 'hello' }],
+      });
+      await started;
+      assert.equal(res.status, 200);
+      assert.equal(f.upstreamCalls.at(-1)?.body.model, 'gpt-fast');
+      const selection = (await f.auditEvents()).find((event) => event.kind === 'owned-selection');
+      assert.equal(selection?.details.selection, 'deterministic-fallback');
+      assert.equal(selection?.details.candidateId, 'direct-fast');
+      assert.equal(selection?.details.jevFallbackReason, 'timeout');
+      assert.equal(selection?.details.jevFailureStage, 'timeout');
+      assert.equal(selection?.details.latencyMs, mode === 'late-choice' ? 12 : 23);
+      assert.equal(selection?.details.minProbability, 0.7);
+      assert.equal(selection?.details.minMargin, 0.2);
+      assert.equal(selection?.details.jevHttpStatus, 200);
+      assert.equal(selection?.details.shortlistCount, 2);
+    } finally {
+      await f.db.close();
+    }
+  }
+});
+
+test('direct configured Sanhouse gateway forwards status and failure stage reporters', async () => {
+  for (const mode of ['malformed', 'thrown'] as const) {
+    const f = await setupOwnedJevFixture({
+      jevEnvironment: 'research',
+      jevHandler: async () => {
+        if (mode === 'malformed')
+          return new Response('not-json', {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        throw new Error('private network failure');
+      },
+    });
+    try {
+      const res = await f.postChat({
+        model: 'auto',
+        messages: [{ role: 'user', content: 'hello' }],
+      });
+      assert.equal(res.status, 200);
+      assert.equal(f.upstreamCalls.at(-1)?.body.model, 'gpt-fast');
+      const selection = (await f.auditEvents()).find((event) => event.kind === 'owned-selection');
+      assert.equal(selection?.details.selection, 'deterministic-fallback');
+      assert.equal(selection?.details.jevFallbackReason, 'jev-error');
+      assert.equal(
+        selection?.details.jevFailureStage,
+        mode === 'malformed' ? 'response' : 'transport',
+      );
+      assert.equal(selection?.details.jevHttpStatus, mode === 'malformed' ? 200 : undefined);
+      assert.equal(JSON.stringify(selection?.details).includes('private network failure'), false);
+    } finally {
+      await f.db.close();
+    }
+  }
+});

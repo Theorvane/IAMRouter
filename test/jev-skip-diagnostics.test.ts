@@ -139,6 +139,13 @@ function providerCompletion(body: string) {
   return chatCompletion(model);
 }
 
+function waitForAbort(signal: AbortSignal | undefined): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (signal?.aborted) resolve();
+    else signal?.addEventListener('abort', () => resolve(), { once: true });
+  });
+}
+
 function providerPort(): { port: HttpsRequestPort; calls: () => number } {
   let calls = 0;
   const port = syntheticUpstream(({ body }) => {
@@ -917,6 +924,199 @@ test('failure stages cover request-setup, transport, redirect early status, 401,
   }
 });
 
+test('outer deadline and caller cancellation discard late choices while preserving bounded observations', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const routerId = await setupRoute(f, {
+      routerId: 'router/late-choice',
+      candidates: [
+        { modelId: 'a', priority: 0 },
+        { modelId: 'b', priority: 0 },
+      ],
+    });
+    const provider = providerPort();
+    let mode: 'timeout' | 'caller' = 'timeout';
+    let resolveStarted: () => void = () => {};
+    let started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://jev.sanhouse.kr',
+      decide: async ({ signal }) => {
+        if (mode === 'caller') resolveStarted();
+        await waitForAbort(signal);
+        await Promise.resolve();
+        return mode === 'timeout'
+          ? {
+              outcome: 'selected',
+              choice: 'b',
+              fallbackStrategy: 'priority',
+              latencyMs: 17,
+              thresholds: { minProbability: 0.7, minMargin: 0.2 },
+              minProbability: 0.7,
+              minMargin: 0.2,
+              httpStatus: 200,
+              shortlistCount: 2,
+            }
+          : {
+              outcome: 'selected',
+              choice: 'b',
+              fallbackStrategy: 'priority',
+              latencyMs: 5,
+              minProbability: 0.7,
+              minMargin: 0.2,
+              httpStatus: 200,
+              shortlistCount: 2,
+            };
+      },
+    };
+    const runtime = runtimeFor(f, { jevChoice, httpsRequest: provider.port });
+    const result = await invokeRoute(f, runtime, routerId, 'req-late-choice', [
+      { role: 'user', content: 'Hello' },
+    ]);
+    assert.equal(result.status, 'invoked', JSON.stringify(result));
+    assert.equal(result.status === 'invoked' ? result.candidate.id : '', 'a');
+    const details = await selectionDetails(f, 'req-late-choice');
+    assert.equal(details.selection, 'deterministic-fallback');
+    assert.equal(details.candidateId, 'a');
+    assert.equal(details.jevFallbackReason, 'timeout');
+    assert.equal(details.jevFailureStage, 'timeout');
+    assert.equal(details.latencyMs, 17);
+    assert.equal(details.minProbability, 0.7);
+    assert.equal(details.minMargin, 0.2);
+    assert.equal(details.jevHttpStatus, 200);
+    assert.equal(details.shortlistCount, 2);
+    const trace = runtime.trace('req-late-choice', true);
+    assert.equal(trace?.jev?.outcome, 'timeout');
+    assert.equal(trace?.jev?.choice, null);
+    assert.equal(trace?.jev?.fallbackReason, 'timeout');
+    assert.equal(trace?.jev?.jevFailureStage, 'timeout');
+    assert.equal(trace?.jev?.latencyMs, 17);
+
+    mode = 'caller';
+    started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const controller = new AbortController();
+    const pending = invokeRoute(
+      f,
+      runtime,
+      routerId,
+      'req-abort-late-choice',
+      [{ role: 'user', content: 'Hello' }],
+      {},
+      controller.signal,
+    );
+    await started;
+    controller.abort();
+    await pending;
+    const abortDetails = await selectionDetails(f, 'req-abort-late-choice');
+    assert.equal(abortDetails.selection, 'deterministic-fallback');
+    assert.equal(abortDetails.candidateId, 'a');
+    assert.equal(abortDetails.jevFallbackReason, 'jev-error');
+    assert.equal(abortDetails.jevFailureStage, 'abort');
+    assert.equal(abortDetails.latencyMs, 5);
+    assert.equal(abortDetails.jevHttpStatus, 200);
+    assert.equal(abortDetails.shortlistCount, 2);
+    const abortTrace = runtime.trace('req-abort-late-choice', true);
+    assert.equal(abortTrace?.jev?.outcome, 'error');
+    assert.equal(abortTrace?.jev?.choice, null);
+    assert.equal(abortTrace?.jev?.fallbackReason, 'jev-error');
+    assert.equal(abortTrace?.jev?.jevFailureStage, 'abort');
+  } finally {
+    await f.close();
+  }
+});
+
+test('outer deadline normalizes abort-aware failure observations to timeout with diagnostics', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const routerId = await setupRoute(f, {
+      routerId: 'router/deadline-normalize',
+      candidates: [
+        { modelId: 'a', priority: 0 },
+        { modelId: 'b', priority: 0 },
+      ],
+    });
+    const provider = providerPort();
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://jev.sanhouse.kr',
+      decide: async ({ signal }) => {
+        await waitForAbort(signal);
+        await Promise.resolve();
+        return {
+          outcome: 'error',
+          choice: null,
+          fallbackStrategy: 'priority',
+          fallbackReason: 'jev-error',
+          jevFailureStage: 'abort',
+          latencyMs: 23,
+          thresholds: { minProbability: 0.7, minMargin: 0.2 },
+          minProbability: 0.7,
+          minMargin: 0.2,
+          httpStatus: 200,
+          shortlistCount: 2,
+        };
+      },
+    };
+    const runtime = runtimeFor(f, { jevChoice, httpsRequest: provider.port });
+    const result = await invokeRoute(f, runtime, routerId, 'req-deadline-normalize', [
+      { role: 'user', content: 'Hello' },
+    ]);
+    assert.equal(result.status, 'invoked', JSON.stringify(result));
+    const details = await selectionDetails(f, 'req-deadline-normalize');
+    assert.equal(details.selection, 'deterministic-fallback');
+    assert.equal(details.jevFallbackReason, 'timeout');
+    assert.equal(details.jevFailureStage, 'timeout');
+    assert.equal(details.latencyMs, 23);
+    assert.equal(details.minProbability, 0.7);
+    assert.equal(details.minMargin, 0.2);
+    assert.equal(details.jevHttpStatus, 200);
+    assert.equal(details.shortlistCount, 2);
+    const trace = runtime.trace('req-deadline-normalize', true);
+    assert.equal(trace?.jev?.outcome, 'timeout');
+    assert.equal(trace?.jev?.fallbackReason, 'timeout');
+    assert.equal(trace?.jev?.jevFailureStage, 'timeout');
+    assert.equal(trace?.jev?.latencyMs, 23);
+    assert.equal(trace?.jev?.httpStatus, 200);
+  } finally {
+    await f.close();
+  }
+});
+
+test('lazy request state tool continuation precedes singleton skip with zero fetch or credentials', async () => {
+  let resolved = 0;
+  let fetches = 0;
+  const strategy = createJevStrategy({
+    enabled: true,
+    environment: 'research',
+    resolveRequestState: () => {
+      resolved++;
+      return {
+        signals: {
+          hasTools: true,
+          hasImage: false,
+          messageCount: 2,
+          estimatedContextTokens: 10,
+          isToolContinuation: true,
+        },
+      };
+    },
+    fetchDecision: async () => {
+      fetches++;
+      throw new Error('must not fetch');
+    },
+  });
+  const result = await strategy.selectDetailed?.([
+    { id: 'only', priority: 0, providerId: 'p', upstreamModelId: 'm/only' },
+  ]);
+  assert.equal(resolved, 1);
+  assert.equal(fetches, 0);
+  assert.equal(result?.jevDecision?.outcome, 'tool-continuation');
+  assert.equal(result?.jevDecision?.fallbackReason, 'tool-continuation');
+  assert.equal(result?.jevDecision?.jevFailureStage, undefined);
+});
+
 test('shortlist and state failure stages are explicit and skip promotion does not add jevFailureStage', async () => {
   const duplicateFetch = async () => {
     calls++;
@@ -1089,6 +1289,47 @@ test('live gateway bindings report config-read, credential-snapshot and credenti
   }
 });
 
+test('non-failure selections drop jevFailureStage from audit and trace', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const routerId = await setupRoute(f, {
+      routerId: 'router/non-failure',
+      candidates: [
+        { modelId: 'a', priority: 0 },
+        { modelId: 'b', priority: 0 },
+      ],
+    });
+    const provider = providerPort();
+    let outcome: 'selected' | 'low-confidence' = 'selected';
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://jev.sanhouse.kr',
+      decide: async () => ({
+        outcome,
+        choice: outcome === 'selected' ? 'b' : null,
+        fallbackStrategy: 'priority',
+        ...(outcome === 'low-confidence' ? { fallbackReason: 'below-threshold' } : {}),
+        jevFailureStage: 'transport',
+      }),
+    };
+    const runtime = runtimeFor(f, { jevChoice, httpsRequest: provider.port });
+    for (const next of ['selected', 'low-confidence'] as const) {
+      outcome = next;
+      const requestId = `req-non-failure-${next}`;
+      const result = await invokeRoute(f, runtime, routerId, requestId, [
+        { role: 'user', content: 'Hello' },
+      ]);
+      assert.equal(result.status, 'invoked', JSON.stringify(result));
+      const details = await selectionDetails(f, requestId);
+      assert.equal(details.jevFailureStage, undefined);
+      const trace = runtime.trace(requestId, true);
+      assert.equal(trace?.jev?.outcome, next);
+      assert.equal(trace?.jev?.jevFailureStage, undefined);
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 test('owned audit validators accept bounded diagnostics and reject malformed, out-of-range, unknown and secret-bearing metadata', () => {
   const base = {
     principalId: 'person-1',
@@ -1106,7 +1347,7 @@ test('owned audit validators accept bounded diagnostics and reject malformed, ou
     const projected = projectGatewayAuditEvent(
       {
         ...base,
-        jevFallbackReason: 'single-candidate',
+        jevFallbackReason: 'jev-error',
         jevCandidateCount: 2,
         shortlistCount: 2,
         jevFailureStage: stage,
@@ -1124,6 +1365,7 @@ test('owned audit validators accept bounded diagnostics and reject malformed, ou
       candidateId: 'candidate-1',
       selection: 'deterministic-fallback',
       strategy: 'jev-research',
+      jevFallbackReason: 'jev-error',
       jevFailureStage: stage,
       jevCandidateCount: 2,
       shortlistCount: 2,
@@ -1144,6 +1386,13 @@ test('owned audit validators accept bounded diagnostics and reject malformed, ou
     { jevFailureStage: null },
     { jevCandidateCount: 2, token: 'sk-secret-secret-secret-secret' },
     { jevFailureStage: 'config-read', prompt: 'private prompt' },
+    { jevFailureStage: 'transport', selection: 'strategy' },
+    { jevFailureStage: 'transport', selection: 'strategy', jevFallbackReason: 'jev-error' },
+    { jevFailureStage: 'transport', jevFallbackReason: 'single-candidate' },
+    { jevFailureStage: 'transport', jevFallbackReason: 'tool-continuation' },
+    { jevFailureStage: 'transport', jevFallbackReason: 'below-threshold' },
+    { jevFailureStage: 'transport', jevFallbackReason: 'disabled' },
+    { jevFailureStage: 'transport', jevFallbackReason: 'circuit-open' },
     {
       shortlist: {
         ...{ eligibleCount: 2, shortlistedCount: 2, omittedCount: 0, reason: 'state-limit' },

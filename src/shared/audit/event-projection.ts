@@ -306,6 +306,24 @@ export const JEV_FAILURE_STAGES = [
 
 export type JevFailureStage = (typeof JEV_FAILURE_STAGES)[number];
 
+const OWNED_JEV_NON_FAILURE_FALLBACK_REASONS = [
+  'single-candidate',
+  'tool-continuation',
+  'below-threshold',
+  'disabled',
+  'circuit-open',
+] as const;
+
+function validJevFailureStageSelection(selection: unknown, fallbackReason: unknown): boolean {
+  return (
+    selection === 'deterministic-fallback' &&
+    !(
+      typeof fallbackReason === 'string' &&
+      (OWNED_JEV_NON_FAILURE_FALLBACK_REASONS as readonly string[]).includes(fallbackReason)
+    )
+  );
+}
+
 function ownedHttpStatus(value: unknown): number {
   const status = count(value);
   if (status < 100 || status > 599) throw new InvalidGatewayAuditEvent();
@@ -496,7 +514,16 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
     if (Object.hasOwn(input, 'budgetCap')) oneOf(input.budgetCap, JEV_BUDGET_CAPS);
     if (Object.hasOwn(input, 'jevCandidateCount')) count(input.jevCandidateCount);
     if (Object.hasOwn(input, 'shortlistCount')) optionalShortlistCount(input.shortlistCount);
-    if (Object.hasOwn(input, 'jevFailureStage')) optionalJevFailureStage(input.jevFailureStage);
+    if (Object.hasOwn(input, 'jevFailureStage')) {
+      optionalJevFailureStage(input.jevFailureStage);
+      if (
+        !validJevFailureStageSelection(
+          input.selection,
+          Object.hasOwn(input, 'jevFallbackReason') ? input.jevFallbackReason : undefined,
+        )
+      )
+        throw new InvalidGatewayAuditEvent();
+    }
   } else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
 }
 
@@ -547,7 +574,17 @@ function ownedDetails(event: RecordValue): RecordValue {
     if (new Set(candidateIds).size !== candidateIds.length) throw new InvalidGatewayAuditEvent();
     return { ...base, candidateIds };
   }
-  if (event.kind === 'owned-selection')
+  if (event.kind === 'owned-selection') {
+    if (Object.hasOwn(event, 'jevFailureStage')) {
+      optionalJevFailureStage(event.jevFailureStage);
+      if (
+        !validJevFailureStageSelection(
+          event.selection,
+          Object.hasOwn(event, 'jevFallbackReason') ? event.jevFallbackReason : undefined,
+        )
+      )
+        throw new InvalidGatewayAuditEvent();
+    }
     return {
       ...base,
       candidateId: identifier(event.candidateId),
@@ -599,6 +636,7 @@ function ownedDetails(event: RecordValue): RecordValue {
         ? { jevFailureStage: optionalJevFailureStage(event.jevFailureStage) }
         : {}),
     };
+  }
   return {
     ...base,
     reason: oneOf(event.reason, ['no-candidates', 'configuration', 'reservation'] as const),

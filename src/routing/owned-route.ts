@@ -609,7 +609,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         ? jevDecision.shortlistCount
         : undefined;
     const jevFailureStage =
-      jevDecision?.jevFailureStage !== undefined &&
+      jevDecision !== undefined &&
+      (jevDecision.outcome === 'error' || jevDecision.outcome === 'timeout') &&
+      jevDecision.jevFailureStage !== undefined &&
       (JEV_FAILURE_STAGES as readonly string[]).includes(jevDecision.jevFailureStage)
         ? jevDecision.jevFailureStage
         : undefined;

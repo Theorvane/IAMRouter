@@ -819,7 +819,6 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
     });
     if (requestState?.signals.isToolContinuation === true && skipToolContinuation !== false)
       return skipDecision('tool-continuation');
-    if (candidates.length <= 1) return skipDecision('single-candidate');
     let effectiveState: JevRequestState | undefined;
     try {
       effectiveState = requestState ?? resolveRequestState?.();
@@ -837,6 +836,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
     if (effectiveState?.signals.isToolContinuation === true && skipToolContinuation !== false) {
       return skipDecision('tool-continuation');
     }
+    if (candidates.length <= 1) return skipDecision('single-candidate');
     let legacyBaseState: Omit<JevStructuredChoiceState, 'candidates'> | undefined;
     let selectedCandidates: readonly StrategyCandidate[];
     let options: readonly string[];

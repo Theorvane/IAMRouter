@@ -30,7 +30,11 @@ import {
   type StrategyCandidate,
   type StrategySelectionResult,
 } from '../routing/owned-strategy.ts';
-import type { JevDecisionSummary, RoutingTraceStore } from '../routing/routing-trace.ts';
+import {
+  cancelledJevFailureDecision,
+  type JevDecisionSummary,
+  type RoutingTraceStore,
+} from '../routing/routing-trace.ts';
 import {
   createSanhouseTransport,
   decodeSanhouseResearchChoice,
@@ -652,12 +656,19 @@ export function createPostgresOwnedChatHandler(
         ): StrategySelectionResult => {
           const failed = decision.outcome === 'error' || decision.outcome === 'timeout';
           let normalized: JevDecisionSummary = decision;
-          if (failed) {
-            let stage = stageTracker.stage ?? decision.jevFailureStage;
-            if (timeoutAbort && stage === 'abort') stage = 'timeout';
+          if (failed && timeoutAbort) {
+            normalized = cancelledJevFailureDecision(decision, {
+              timeout: true,
+              fallbackStrategy,
+            });
+          } else if (failed) {
+            const stage = stageTracker.stage ?? decision.jevFailureStage;
             const resolvedStage: JevFailureStage = stage ?? 'unknown';
             if (resolvedStage !== decision.jevFailureStage)
               normalized = { ...decision, jevFailureStage: resolvedStage };
+          } else if (decision.jevFailureStage !== undefined) {
+            const { jevFailureStage: _omittedStage, ...withoutStage } = decision;
+            normalized = withoutStage;
           }
           if (normalized.outcome === 'selected') {
             if (
@@ -754,11 +765,15 @@ export function createPostgresOwnedChatHandler(
           if (completed === undefined && decisionSignal.aborted) {
             await new Promise<void>((resolve) => setTimeout(resolve, 0));
           }
-          if (completed !== undefined) return finalize(completed, timeoutAbort());
           if (decisionSignal.aborted) {
-            const stage: JevFailureStage = signal.aborted ? 'abort' : 'timeout';
-            return failureDecision(stage, timeoutAbort() ? 'timeout' : 'error');
+            return {
+              jevDecision: cancelledJevFailureDecision(completed, {
+                timeout: timeoutAbort(),
+                fallbackStrategy,
+              }),
+            };
           }
+          if (completed !== undefined) return finalize(completed, false);
           noteStage(stageTracker.stage ?? 'unknown');
           return failureDecision(stageTracker.stage ?? 'unknown');
         }
@@ -800,8 +815,13 @@ export function createPostgresOwnedChatHandler(
                   },
                   fetcher: jevFetcher,
                 });
-                return (jevRequest, strategySignal) =>
-                  transport(jevRequest, AbortSignal.any([signal, strategySignal]));
+                return (jevRequest, strategySignal, onHttpStatus, onFailureStage) =>
+                  transport(
+                    jevRequest,
+                    AbortSignal.any([signal, strategySignal]),
+                    onHttpStatus,
+                    onFailureStage,
+                  );
               })(),
               decode: (response, options) =>
                 decodeSanhouseResearchChoice(response, options, {

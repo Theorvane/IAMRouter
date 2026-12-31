@@ -4,7 +4,7 @@
 
 - Issue: `#1317` (`https://github.com/Theorvane/IAMRouter/issues/1317`)
 - Problem and affected users: operators inspecting Playground or persisted `owned-selection` audit rows for Jev routes see `selection: deterministic-fallback`, `jevFallbackReason: jev-error`, no latency or thresholds, and an unavailable/no-choice message even when IAMRouter intentionally skipped a Jev call.
-- Current behavior and evidence: self-service selection in `src/gateway/self-service-runtime.ts` spreads the `jev-error` fallback object onto the intentional `single-candidate` and `tool-continuation` skips before any Jev loader or network work. Live requests `9629bc36` and `5696580a` had two admitted candidates, 1–2 ms selection, `jevFallbackReason: jev-error`, no thresholds/latency/status, and still showed the misleading error copy.
+- Current behavior and evidence: self-service selection in `src/gateway/self-service-runtime.ts` spreads the `jev-error` fallback object onto the intentional `single-candidate` and `tool-continuation` skips before any Jev loader or network work. Live requests `9629bc36` and `5696580a` had 114 admitted candidates per request (two admitted candidates is the synthetic regression fixture), 1–2 ms selection, `jevFallbackReason: jev-error`, no thresholds/latency/status, and still showed the misleading error copy.
 
 ## Scope and expected behavior
 
@@ -13,7 +13,8 @@
   - Playground trace rendering prioritizes skip outcomes, suppresses generic "Jev unavailable / no choice" text for intentional skips (including historical traces whose persisted reason is still `jev-error`), and shows neutral English/Korean skip messages.
   - Optional bounded non-secret `owned-selection` audit and trace fields: `jevCandidateCount`, `shortlistCount`, `jevFailureStage`, plus early validated `jevHttpStatus` captured at native response headers before redirect/body rejection. Redirects remain rejected and are never followed.
   - Request-local failure stage tracking at config/client/endpoint/state/shortlist/DNS/credential/request/transport/response/abort/timeout/unknown boundaries using only closed enum values; never parse error messages and never retain prompts, tokens, URLs, secrets, PII or raw error text.
-  - Preserve completed Jev observations when outer cancellation wins.
+  - Preserve only bounded diagnostic observations when outer cancellation wins; the outer deadline remains authoritative for routing and never promotes a late choice, and the 3000 ms outer deadline normalizes outcome/reason/stage to timeout while caller cancellation stays distinct.
+  - Enforce the failure-only `jevFailureStage` contract at both append projection and stored validation (no stage on strategy selection, intentional skips, below-threshold, disabled or circuit-open outcomes), and keep lazy request-state tool-continuation precedence before the singleton return without loading credentials or HTTP.
 - Out of scope: migrations or DDL, network/custody/health/retry policy changes, `src/usage/durable-reservations.ts`, Jev 0.70/0.20 thresholds, PR #1315 default-off routing-quality flag, forcing a Jev call or widening eligibility.
 - User-visible behavior and API or data contract: intentional skips show neutral skip copy in EN/KO instead of error/no-choice messages; persisted/trace rows gain optional bounded diagnostic fields documented in `contracts/owned-routing-audit.md`.
 - Permission, secret, usage, and audit effects: no new permissions, secret access, usage accounting, or content storage. New fields are non-secret enums/counts/HTTP status validated on both stored-details validation and append projection; older strict readers require upgrade before rows with new optional keys are written.
