@@ -77,3 +77,15 @@
 - Round 1 review green: focused `node --experimental-strip-types --test test/guardrail-egress.test.ts` passes 18/18 tests, including PGlite `SAVEPOINT guardrail_egress_reserve` rollback/next-80% emission/committed-key preservation, both hard-stop boundary cases, malformed result projection/503/409 behavior, selected candidate index and fixed validation messages.
 - Scoped verification (Round 1): `npx biome check src/gateway/guardrail-egress.ts test/guardrail-egress.test.ts`, `npm run typecheck`, `npm run lint` (exit 0; existing repository warnings/infos only), `python3 scripts/check.py`, `npm run compatibility:check` and `git diff --check` all passed. Full local `npm run check` was skipped on coordinator instruction to avoid overloading the shared host; GitHub 4-shard CI runs the full suite.
 - Changed files against `origin/main`: exactly the four new files listed in scope, with zero edits to existing runtime/migration/UI/shared-doc files. Draft PR `feat/1322-guardrail-egress-adapter` targets `main` and references `Part of #1322`.
+
+## Round 2 review plan
+
+- Reproduce review 6574795545 before editing production code. Check the two-admission and replay cancellation cases against PGlite reservation, counter and alert rows and the sink. Check that failed cancellation without SQL leaves the handoff pending.
+- Allow one outstanding reserve savepoint per transaction-bound ledger or SQL executor. Reject overlap before reserve, reject savepoint cancellation of replayed holds, and suppress pending alerts only on confirmed cancellation or outer rollback.
+- Compare fresh allocations with Lane B's ordered requirements, requested positive amounts and current UTC windows. Validate calendar keys and replay identity before mapping a non-held replay to 409. Exercise missing, wrong-scope, wrong-cap, incorrect amount and impossible-date cases, original-window replay and fixed stored-policy diagnostics.
+
+### Round 2 verification
+
+- Red on `eabd8674` with Node 22.23.2. All 15 new cases failed and all 18 prior cases passed. PGlite retained A's 20 tokens after the wrong savepoint was cancelled, accepted cancellation of a held replay across midnight and suppressed the handoff after rejected cancellation without SQL. Synthetic cases exposed incorrect fresh allocations, impossible windows, invalid replay conflicts and the stored-policy canary.
+- Green after mapping both request metrics to the Lane B request count. All 33 focused cases passed, including the original multi-scope lock-order test and the 15 regressions. Scoped Biome, type checking, lint, planning, compatibility and whitespace checks passed. GitHub four-shard CI owns the full suite.
+- Integration constraint for C2. Use stable transaction-bound ledger and executor identities, discard them when the transaction ends and avoid unrelated writes until the outstanding savepoint has been resolved. No cross-connection tests or live services were used.

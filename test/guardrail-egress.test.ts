@@ -1705,3 +1705,184 @@ test('input validation and outputs reject or omit prompt, content and secret pay
   assert.equal(serialized.includes('vendor.example.com'), false);
   assert.equal(reserveInputs.length, 0);
 });
+
+test('an outstanding savepoint blocks a second admission before it can insert a hold or alert', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    let calls = 0;
+    const [first, second] = await withRawBudgetTransaction(db, async (ledger, query) => {
+      const admit = (id: string, tokens: number) =>
+        admitGuardrailEgress(
+          baseInput(ledger, {
+            transaction: { ledger, query },
+            reservationId: id,
+            requestId: id,
+            requested: { usdMicros: 0, tokens, requests: 1 },
+            policyStore: policyStore([scope({ dailyTokens: 100, alertThresholdPercent: 80 })]),
+            onAlertHandoff: () => {
+              calls++;
+            },
+          }),
+        );
+      const a = await admit('res-a', 20);
+      assert.equal(a.outcome, 'admitted');
+      const b = await admit('res-b', 60);
+      assert.equal((await a.hold.rollback()).ok, true);
+      return [a, b] as const;
+    });
+    await first.hold.commit();
+    if (second.outcome === 'admitted') await second.hold.commit();
+    assert.equal(await store.getReservation('res-a'), null);
+    assert.equal(await store.getReservation('res-b'), null);
+    assert.equal((await store.summarizeOutstanding({ nowMs: NOW_MS })).totals.held, 0);
+    assert.deepEqual((await db.query('SELECT * FROM guardrail_budget_alert')).rows, []);
+    assert.equal(calls, 0);
+    assert.equal(second.httpStatus, 503);
+  } finally {
+    await db.close();
+  }
+});
+
+test('a replay across midnight cannot cancel the original held reservation', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    let calls = 0;
+    const input = baseInput(stubLedger().ledger, {
+      policyStore: policyStore([scope({ dailyTokens: 100 })]),
+      requested: { usdMicros: 0, tokens: 80, requests: 1 },
+      onAlertHandoff: () => {
+        calls++;
+      },
+    });
+    const first = await store.transaction((ledger) =>
+      admitGuardrailEgress({ ...input, transaction: { ledger } }),
+    );
+    assert.equal(first.outcome, 'admitted');
+    await first.hold.commit();
+    const replay = await withRawBudgetTransaction(db, async (ledger, query) => {
+      const result = await admitGuardrailEgress({
+        ...input,
+        nowMs: NEXT_DAY_MS,
+        transaction: { ledger, query },
+      });
+      assert.equal(result.outcome, 'admitted');
+      assert.equal(result.hold.windowDayKey, first.hold.windowDayKey);
+      assert.deepEqual(result.hold.allocations, first.hold.allocations);
+      assert.deepEqual(await result.hold.rollback(), {
+        ok: false,
+        reservationId: input.reservationId,
+        reasonCode: 'invalid_state',
+      });
+      return result;
+    });
+    await replay.hold.commit();
+    assert.equal(replay.hold.status, 'held');
+    assert.equal((await store.getReservation(input.reservationId))?.status, 'held');
+    assert.equal((await store.summarizeOutstanding({ nowMs: NOW_MS })).totals.held, 80);
+    assert.equal(calls, 1);
+  } finally {
+    await db.close();
+  }
+});
+
+test('failed cancellation without query preserves the committed 80% alert', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    let calls = 0;
+    const admitted = await store.transaction(async (ledger) => {
+      const result = await admitGuardrailEgress(
+        baseInput(ledger, {
+          policyStore: policyStore([scope({ dailyTokens: 100 })]),
+          requested: { usdMicros: 0, tokens: 80, requests: 1 },
+          onAlertHandoff: () => {
+            calls++;
+          },
+        }),
+      );
+      assert.equal(result.outcome, 'admitted');
+      assert.deepEqual(await result.hold.rollback(), {
+        ok: false,
+        reservationId: 'res-1',
+        reasonCode: 'invalid_state',
+      });
+      assert.equal(result.alertHandoff.state, 'pending');
+      return result;
+    });
+    assert.equal(calls, 0);
+    await admitted.hold.commit();
+    assert.equal(calls, 1);
+    assert.equal((await store.getReservation('res-1'))?.status, 'held');
+    assert.equal((await db.query('SELECT * FROM guardrail_budget_alert')).rows.length, 1);
+  } finally {
+    await db.close();
+  }
+});
+
+const dailyAllocation = {
+  scopeKind: 'org',
+  scopeId: 'org-1',
+  metric: 'tokens',
+  windowKind: 'day',
+  windowKey: utcCalendarDayWindow(NOW_MS).key,
+  amount: 100,
+  cap: 100,
+};
+for (const [name, fields] of Object.entries({
+  'missing allocations': { allocations: [] },
+  'another org with zero amount': {
+    allocations: [{ ...dailyAllocation, scopeId: 'org-2', amount: 0 }],
+  },
+  'another org': { allocations: [{ ...dailyAllocation, scopeId: 'org-2' }] },
+  'incorrect amount': { allocations: [{ ...dailyAllocation, amount: 99 }] },
+  'incorrect cap': { allocations: [{ ...dailyAllocation, cap: 101 }] },
+  'impossible day': { windowDayKey: 'utc-day:2026-19-99' },
+  'wrong allocation window': {
+    allocations: [{ ...dailyAllocation, windowKey: 'utc-day:2026-12-29' }],
+  },
+  'impossible replay date': { replayed: true, windowDayKey: 'utc-day:2026-02-29' },
+  'impossible replay month': { replayed: true, windowMonthKey: 'utc-month:2026-13' },
+  'wrong released replay ID': { replayed: true, status: 'released', reservationId: 'res-other' },
+})) {
+  test(`ledger returns 503 for ${name}`, async () => {
+    const { ledger } = stubLedger({
+      reserve: async (input) =>
+        ({
+          outcome: 'reserved',
+          reservationId: input.reservationId,
+          requestId: input.requestId,
+          status: 'held',
+          replayed: false,
+          revision: 1,
+          windowDayKey: dailyAllocation.windowKey,
+          windowMonthKey: utcCalendarMonthWindow(NOW_MS).key,
+          allocations: [dailyAllocation],
+          alerts: [],
+          insertedAlertKeys: [],
+          ...fields,
+        }) as unknown as ReserveBudgetsResult,
+    });
+    const result = await admitGuardrailEgress(
+      baseInput(ledger, { policyStore: policyStore([scope({ dailyTokens: 100 })]) }),
+    );
+    assert.equal(result.httpStatus, 503);
+  });
+}
+
+test('an incomplete released replay is unavailable instead of a conflict', async () => {
+  const { ledger } = stubLedger({
+    reserve: async () =>
+      ({ outcome: 'reserved', replayed: true, status: 'released' }) as ReserveBudgetsResult,
+  });
+  assert.equal((await admitGuardrailEgress(baseInput(ledger))).httpStatus, 503);
+});
+
+test('invalid stored policy omits untrusted key names', async () => {
+  const { ledger, reserveInputs } = stubLedger();
+  const invalid = { ...scope(), SYNTHETIC_CONTENT: 'SYNTHETIC_CONTENT' };
+  const result = await admitGuardrailEgress(
+    baseInput(ledger, { policyStore: policyStore([invalid]) }),
+  );
+  assert.equal(result.httpStatus, 403);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_CONTENT/);
+  assert.equal(reserveInputs.length, 0);
+});
