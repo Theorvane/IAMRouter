@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
   createSelfServiceRuntime,
+  createSoftCooldownStore,
+  MAX_SOFT_COOLDOWNS,
   type SelfServiceRuntimePorts,
 } from '../src/gateway/self-service-runtime.ts';
 import { classifyRoutingFailure } from '../src/routing/failure-disposition.ts';
@@ -657,9 +659,29 @@ test('failed health-map SELECTs degrade to the account soft cooldown while norma
   }
 });
 
+test('scoped takeover survives ordering guard eviction and fences delayed handoff', () => {
+  const store = createSoftCooldownStore();
+  const seq = store.observe();
+  store.awaitDurableTakeover('pay', undefined, seq);
+  store.recordAccount('pay', 30_000, 0, seq);
+  for (let i = 0; i < MAX_SOFT_COOLDOWNS; i++) store.clear('other', String(i));
+  store.takeOver('other');
+  assert.equal(store.isAccountCooled('pay', 1), true);
+  store.takeOver('pay');
+  assert.equal(store.isAccountCooled('pay', 1), false);
+
+  const pending = store.observe();
+  store.awaitDurableTakeover('pay', 'p1', pending);
+  store.takeOver('pay', 'p1');
+  store.record('pay', 'p1', 30_000, 1, pending);
+  assert.equal(store.isCooled('pay', 'p1', 2), false);
+});
+
 for (const scenario of [
   'transient probe failure',
   'read-only until writable probe',
+  'B-only read with scoped SELECT failure',
+  'B-only read with unsafe bigint',
   'account takeover',
   'pair takeover',
 ] as const) {
@@ -668,13 +690,20 @@ for (const scenario of [
     try {
       const pair = scenario === 'pair takeover';
       const transient = scenario === 'transient probe failure';
+      const scoped = scenario === 'B-only read with scoped SELECT failure';
+      const unsafe = scenario === 'B-only read with unsafe bigint';
+      const crossRoute = scoped || unsafe;
       const start = 1_750_000_000_000;
       let clock = start;
       await f.addAccount({ accountId: 'pay' });
       await f.addAccount({ accountId: 'good' });
       await f.service.writeModel(actor, {
         action: 'activate',
-        models: [model('p1', 'pay'), model('p2', 'pay'), model('h1', 'good')],
+        models: [
+          model('p1', 'pay'),
+          model('p2', 'pay'),
+          model('h1', 'good', crossRoute ? chatUpstream('p1') : chatUpstream('h1')),
+        ],
       });
       const route = (id: string, ...ids: string[]) => ({
         id: `router/${id}`,
@@ -695,9 +724,20 @@ for (const scenario of [
       await f.exec(
         'CREATE ROLE health_reader; GRANT SELECT ON model_health_state TO health_reader',
       );
+      if (unsafe) {
+        await f.exec(`INSERT INTO model_health_state
+          (account_id, model_id, status, last_checked_at_ms, updated_at_ms)
+          VALUES ('pay', 'other', 'unverified', 9223372036854775807, 0)`);
+        await assert.rejects(
+          createModelHealthStore(f.connection).getHealthMap(['pay']),
+          /Invalid integer column/,
+        );
+      }
       const principal = await f.principal('user:health-transition', ALLOW_ALL);
-      let mode: 'read-only' | 'probe-error' | 'writable' = transient ? 'writable' : 'read-only';
+      let mode: 'read-only' | 'probe-error' | 'writable' =
+        transient || crossRoute ? 'writable' : 'read-only';
       let readable = !transient;
+      const mapReads: unknown[] = [];
       const connection: SelfServiceRuntimePorts['connection'] = {
         transaction: (callback) => f.connection.transaction(callback),
         query: (sql, params) => {
@@ -710,8 +750,12 @@ for (const scenario of [
               });
             }
           }
-          if (!readable && /^\s*SELECT/iu.test(sql) && sql.includes('FROM model_health_state'))
-            return Promise.reject(new Error('health map SELECT failed'));
+          if (/^\s*SELECT/iu.test(sql) && sql.includes('FROM model_health_state')) {
+            const accounts = params[0];
+            mapReads.push(accounts);
+            if (!readable || (scoped && Array.isArray(accounts) && accounts.includes('pay')))
+              return Promise.reject(new Error('health map SELECT failed'));
+          }
           return f.connection.query(sql, params);
         },
       };
@@ -720,7 +764,7 @@ for (const scenario of [
         f,
         (id) => {
           calls.push(id);
-          if (clock === start && id === 'p1')
+          if (clock === start && id === 'p1' && calls.length === 1)
             return pair
               ? { status: 404, body: JSON.stringify({ detail: 'Not Found' }) }
               : paymentRequired;
@@ -730,31 +774,35 @@ for (const scenario of [
       );
       const first = await chat(runtime, principal, 'router/initial');
       assert.equal(first.status, 200, JSON.stringify(first.body));
-      assert.deepEqual(calls.splice(0), ['p1', 'h1']);
+      assert.deepEqual(calls.splice(0), ['p1', crossRoute ? 'p1' : 'h1']);
       assert.deepEqual(
         (
           await f.connection.query(
-            "SELECT http_status, cooldown_until_ms::text AS expiry FROM model_health_state WHERE account_id='pay'",
+            "SELECT http_status, cooldown_until_ms::text AS expiry FROM model_health_state WHERE account_id='pay' AND model_id='claude/p1'",
             [],
           )
         ).rows,
-        transient ? [{ http_status: 402, expiry: String(start + 30_000) }] : [],
+        transient || crossRoute ? [{ http_status: 402, expiry: String(start + 30_000) }] : [],
       );
 
-      if (transient) {
+      if (scenario !== 'read-only until writable probe') {
         clock = start + 100;
-        mode = 'probe-error';
+        mode = transient ? 'probe-error' : 'writable';
+        mapReads.length = 0;
         assert.equal((await chat(runtime, principal, 'router/backup')).status, 200);
-        assert.deepEqual(calls.splice(0), ['h1']);
+        assert.deepEqual(calls.splice(0), [crossRoute ? 'p1' : 'h1']);
+        if (!transient) assert.deepEqual(mapReads, [['good'], ['good']]);
       }
       mode = 'writable';
-      readable = false;
+      readable = crossRoute;
       const mixed = pair ? 'router/initial' : 'router/sibling';
       for (const elapsed of [101, 29_999]) {
         clock = start + elapsed;
-        const cooled = await chat(runtime, principal, mixed);
-        assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
-        assert.deepEqual(calls.splice(0), ['h1']);
+        if (!crossRoute) {
+          const cooled = await chat(runtime, principal, mixed);
+          assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
+          assert.deepEqual(calls.splice(0), ['h1']);
+        }
         if (!pair) {
           const blocked = await chat(runtime, principal, 'router/only');
           assert.equal(blocked.status, 403, JSON.stringify(blocked.body));
@@ -772,7 +820,7 @@ for (const scenario of [
       }
       if (scenario === 'account takeover' || pair) readable = true;
       else clock = start + 30_000;
-      const recovered = await chat(runtime, principal, mixed);
+      const recovered = await chat(runtime, principal, crossRoute ? 'router/only' : mixed);
       assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
       assert.deepEqual(calls, [pair ? 'p1' : 'p2']);
     } finally {

@@ -537,24 +537,29 @@ export interface SoftCooldownStore {
       | { readonly status: string; readonly lastSource: string; readonly lastCheckedAtMs: number }
       | undefined,
   ): void;
+  awaitDurableTakeover(accountId: string, upstreamModelId: string | undefined, seq: number): void;
+  takeOver(accountId: string, upstreamModelId?: string): void;
   clearAll(): void;
   size(): number;
 }
 interface SoftCooldownOrder {
   readonly highestSeq: number;
+  readonly pendingTakeoverSeq?: number;
   readonly runtimeOkAtMs?: number;
   // DB reads only supersede failures at or before the durable check time.
   readonly dbClear?: { readonly seq: number; readonly atMs: number };
 }
 /** Process-local bounded soft cooldown; keys are digests and no raw bodies or secrets are retained. */
 export function createSoftCooldownStore(): SoftCooldownStore {
-  const entries = new Map<string, SoftCooldownEntry>();
+  const entries = new Map<string, SoftCooldownEntry & { readonly awaitingTakeover: boolean }>();
   const ordering = new Map<string, SoftCooldownOrder>();
   let sequence = 0;
   let evictedFloor = 0;
   const keyOf = (accountId: string, upstreamModelId: string) =>
     digest([accountId, upstreamModelId]);
   const accountKeyOf = (accountId: string) => digest({ scope: 'account-402', accountId });
+  const scopedKey = (accountId: string, upstreamModelId: string | undefined) =>
+    upstreamModelId === undefined ? accountKeyOf(accountId) : keyOf(accountId, upstreamModelId);
   const stale = (seq: number, previous: SoftCooldownOrder | undefined) =>
     seq <= evictedFloor || seq <= (previous?.highestSeq ?? 0);
   const keepOrder = (key: string, guard: SoftCooldownOrder) => {
@@ -564,7 +569,12 @@ export function createSoftCooldownStore(): SoftCooldownStore {
       const oldest = ordering.entries().next().value;
       if (!oldest) break;
       ordering.delete(oldest[0]);
-      evictedFloor = Math.max(evictedFloor, oldest[1].highestSeq, oldest[1].dbClear?.seq ?? 0);
+      evictedFloor = Math.max(
+        evictedFloor,
+        oldest[1].highestSeq,
+        oldest[1].dbClear?.seq ?? 0,
+        oldest[1].pendingTakeoverSeq ?? 0,
+      );
     }
   };
   const lookupKey = (key: string, nowMs: number) => {
@@ -590,7 +600,11 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     if (clear && seq <= clear.seq && nowMs <= clear.atMs) return;
     keepOrder(key, { ...previous, highestSeq: seq });
     entries.delete(key);
-    entries.set(key, { observedAt: nowMs, until: nowMs + durationMs });
+    entries.set(key, {
+      observedAt: nowMs,
+      until: nowMs + durationMs,
+      awaitingTakeover: previous?.pendingTakeoverSeq === seq,
+    });
     while (entries.size > MAX_SOFT_COOLDOWNS) {
       const oldest = entries.keys().next().value;
       if (oldest === undefined) break;
@@ -657,6 +671,22 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     },
     reconcileDurableAccount(accountId, record) {
       reconcileDurableKey(accountKeyOf(accountId), record);
+    },
+    awaitDurableTakeover(accountId, upstreamModelId, seq) {
+      const key = scopedKey(accountId, upstreamModelId);
+      const previous = ordering.get(key);
+      if (stale(seq, previous) || seq <= (previous?.pendingTakeoverSeq ?? 0)) return;
+      keepOrder(key, { highestSeq: 0, ...previous, pendingTakeoverSeq: seq });
+    },
+    takeOver(accountId, upstreamModelId) {
+      const key = scopedKey(accountId, upstreamModelId);
+      const guard = ordering.get(key);
+      // Fence an in-flight handoff too. Active entries can outlive their ordering guard.
+      if (
+        entries.get(key)?.awaitingTakeover ||
+        (guard?.pendingTakeoverSeq ?? 0) > (guard?.highestSeq ?? 0)
+      )
+        clearKey(key);
     },
     clearAll() {
       entries.clear();
@@ -901,7 +931,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const recentOutcomes = new Map<string, readonly RecentOutcome[]>();
   const softCooldowns = createSoftCooldownStore();
   const softObservationSequences = new WeakMap<SoftCooldownObservation, number>();
-  let durableHealthObserved = false;
   const recordRecentOutcome = (key: string, outcome: RecentOutcome) => {
     const existing = recentOutcomes.get(key) ?? [];
     const next = [...existing, outcome].slice(-5);
@@ -2362,6 +2391,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 observedAt,
                 ...(paymentRejected ? { scope: 'account' as const } : {}),
               };
+              // A failed write after a readable writable map still needs its local cooldown.
+              if (healthMode !== 'read-write' || healthMapUnreadable)
+                softCooldowns.awaitDurableTakeover(
+                  model.accountId,
+                  paymentRejected ? undefined : model.upstreamModelId,
+                  observedSeq,
+                );
               softObservationSequences.set(observation, observedSeq);
               effectiveError.softCooldown = observation;
             }
@@ -2379,24 +2415,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (!probing) {
         healthMode = await probeHealthMode();
         durableHealth = healthMode === 'read-write';
-        if (!durableHealth) durableHealthObserved = false;
         if (healthMode !== 'unavailable') {
+          const accountIds = [...new Set(capable.map((m) => m.accountId))];
           try {
-            healthMap = await healthStore.getHealthMap([
-              ...new Set(capable.map((m) => m.accountId)),
-            ]);
+            healthMap = await healthStore.getHealthMap(accountIds);
           } catch {
             healthMap = undefined;
             healthMapUnreadable = true;
           }
           if (healthMap) {
-            if (durableHealth && !durableHealthObserved) {
-              softCooldowns.clearAll();
-              durableHealthObserved = true;
-            }
+            if (durableHealth)
+              for (const accountId of accountIds) softCooldowns.takeOver(accountId);
             for (const record of healthMap.values())
               softCooldowns.reconcileDurableAccount(record.accountId, record);
             for (const model of capable) {
+              if (durableHealth) softCooldowns.takeOver(model.accountId, model.upstreamModelId);
               softCooldowns.reconcileDurable(
                 model.accountId,
                 model.upstreamModelId,
