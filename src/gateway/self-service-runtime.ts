@@ -1769,8 +1769,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           if (candidate) accountIds.add(candidate.accountId);
         }
       }
-      const latest = await healthStore.getHealthMap([...accountIds]);
-      for (const id of accountIds) admissionPaymentUntil.delete(id);
+      let covered = [...accountIds];
+      let latest: Awaited<ReturnType<typeof healthStore.getHealthMap>>;
+      try {
+        latest = await healthStore.getHealthMap(covered);
+      } catch (error) {
+        if (currentAccountId === undefined || covered.length === 1) throw error;
+        // A malformed alternate must not suppress the current account's own
+        // admission check. Only reconcile the scope we could actually read.
+        healthMapUnreadable = true;
+        covered = [currentAccountId];
+        latest = await healthStore.getHealthMap(covered);
+      }
+      for (const id of covered) admissionPaymentUntil.delete(id);
       for (const record of latest.values()) {
         softCooldowns.reconcileDurableAccount(record.accountId, record);
         if (record.httpStatus === 402 && record.cooldownUntilMs !== null) {
@@ -3329,18 +3340,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     model.upstreamModelId,
                     latestRecord,
                   );
-                  if (
-                    (admissionPaymentUntil.get(model.accountId) ?? 0) > now() ||
-                    !isHealthSelectable(latestRecord, now()) ||
-                    softCooldowns.isAccountCooled(model.accountId, now())
-                  )
+                  if (!isHealthSelectable(latestRecord, now()))
                     return { allowed: false as const, reason: 'cooldown' as const };
                 } catch {
                   healthMapUnreadable = true;
-                  // Unreadable health storage falls back to bounded account soft cooldown.
                 }
               }
-              if (softCooldowns.isAccountCooled(model.accountId, now()))
+              // A failed refresh cannot erase a previously observed 402.
+              const admissionAt = now();
+              if (
+                (admissionPaymentUntil.get(model.accountId) ?? 0) > admissionAt ||
+                softCooldowns.isAccountCooled(model.accountId, admissionAt)
+              )
                 return { allowed: false as const, reason: 'cooldown' as const };
             }
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };

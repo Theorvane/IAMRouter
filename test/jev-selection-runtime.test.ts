@@ -2835,6 +2835,173 @@ test('enforced floor boundaries pin English history mid and trivial easy low wit
   }
 });
 
+type PaymentReadScenario =
+  | 'batch fails'
+  | 'both reads fail'
+  | 'expired'
+  | 'invalid alternate'
+  | 'sql';
+
+async function exercisePaymentReads(scenario: PaymentReadScenario, enabled = true) {
+  const f = await selfServiceFixture();
+  try {
+    await f.exec(
+      await readFile(new URL('../contracts/sql/model-health.sql', import.meta.url), 'utf8'),
+    );
+    const invalidAlternate = scenario === 'invalid alternate';
+    const withThird = !invalidAlternate && scenario !== 'sql';
+    const models = [
+      { id: 'primary', accountId: 'one', upstreamModelId: 'org/primary' },
+      { id: 'backup', accountId: 'two', upstreamModelId: 'org/backup' },
+      ...(withThird ? [{ id: 'third', accountId: 'three', upstreamModelId: 'org/third' }] : []),
+    ];
+    for (const { accountId } of models) await f.addAccount({ accountId });
+    await writeQualityModels(f, models);
+    for (const model of models) await seedBenchmark(f, { ...model, task: 'chat', tier: 'high' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/payment-reads',
+        strategy: 'jev',
+        candidates: models.map(({ id }) => ({ modelId: id, priority: id === 'third' ? 1 : 0 })),
+      },
+    ]);
+    const principal = await f.principal('user:payment-reads', ALLOW_ALL);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000,false)",
+      [principal.id],
+    );
+    let time = QUALITY_NOW;
+    const reads: string[][] = [];
+    const calls: string[] = [];
+    const counted = countingConnection({
+      transaction: f.connection.transaction,
+      query: (sql, params) => {
+        if (/^\s*SELECT/iu.test(sql) && sql.includes('FROM model_health_state')) {
+          const accounts = params[0] as string[];
+          reads.push(accounts);
+          // Planning, primary admission and judgment succeed before backup admission.
+          if (
+            withThird &&
+            (reads.length === 4 ||
+              (scenario !== 'batch fails' && accounts.length === 1 && accounts[0] === 'two'))
+          ) {
+            if (scenario === 'expired') time = 1100;
+            throw new Error('unreadable backup admission');
+          }
+        }
+        return f.connection.query(sql, params);
+      },
+    });
+    const runtime = countingRuntime(f, {
+      enabled,
+      connection: counted.connection as never,
+      now: () => time,
+      manifest: models.map((model) => qualitySeed(model.upstreamModelId)),
+      allowSemanticNonAnswerRetry: true,
+      jevChoice: {
+        origin: 'https://configured.synthetic.test',
+        decide: async () => {
+          if (scenario !== 'sql')
+            await f.connection.query(
+              "INSERT INTO model_health_state(account_id,model_id,status,cooldown_kind,cooldown_until_ms,http_status,last_checked_at_ms,updated_at_ms) VALUES('two','other','error','short',1100,402,1000,1000)",
+              [],
+            );
+          if (invalidAlternate)
+            await f.connection.query(
+              "INSERT INTO model_health_state(account_id,model_id,status,last_checked_at_ms,updated_at_ms) VALUES('one','other','unverified',9223372036854775807,0)",
+              [],
+            );
+          return {
+            outcome: 'selected',
+            choice: invalidAlternate ? 'backup' : 'primary',
+            fallbackStrategy: 'priority',
+          };
+        },
+        judgeReply: async () => ({
+          outcome: 'service_error_only',
+          selectedProbability: 0.96,
+          margin: 0.94,
+          minProbability: 0.9,
+          minMargin: 0.8,
+        }),
+      },
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        calls.push(model);
+        if (invalidAlternate || model !== 'claude/org/primary')
+          return { status: 200, body: completion(model) };
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'response',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'Service unavailable.' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+    const result = await invokeOwned(
+      runtime,
+      principal,
+      'router/payment-reads',
+      'req-payment-reads',
+      [{ role: 'user', content: 'Explain how queues work' }],
+    );
+    const expected = invalidAlternate
+      ? ['primary']
+      : ['primary', scenario === 'expired' || scenario === 'sql' ? 'backup' : 'third'];
+    assert.deepEqual(
+      calls,
+      expected.map((id) => `claude/org/${id}`),
+    );
+    assert.equal(result.status, 'invoked', JSON.stringify(result));
+    const liabilities = await f.connection.query(
+      'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1 ORDER BY attempt_id',
+      ['req-payment-reads'],
+    );
+    assert.deepEqual(
+      liabilities.rows,
+      expected.map((model_id) => ({ model_id })),
+    );
+    if (withThird) {
+      assert.deepEqual(reads[3], ['two', 'three']);
+      assert.deepEqual(reads[4], ['two']);
+    }
+    if (invalidAlternate) assert.deepEqual(reads.slice(1), [['two', 'one'], ['two'], ['one']]);
+    return counted.statements;
+  } finally {
+    await f.close();
+  }
+}
+
+for (const scenario of [
+  'batch fails',
+  'both reads fail',
+  'expired',
+  'invalid alternate',
+] as const) {
+  test(`degraded 402 admission (${scenario})`, async () => {
+    await exercisePaymentReads(scenario);
+  });
+}
+
+test('confident Jev retry adds one batched health SELECT under enforcement', async () => {
+  const off = await exercisePaymentReads('sql', false);
+  const on = await exercisePaymentReads('sql');
+  assert.deepEqual([off.length, on.length], [156, 157]);
+  const extra = on.findIndex((sql, i) => sql !== off[i]);
+  assert.match(on[extra] ?? '', /FROM model_health_state WHERE account_id = ANY/iu);
+  assert.deepEqual([...on.slice(0, extra), ...on.slice(extra + 1)], off);
+});
+
 test('routing quality enforcement adds zero SQL statements per request for one and 125 candidates', async () => {
   const f = await selfServiceFixture();
   try {
