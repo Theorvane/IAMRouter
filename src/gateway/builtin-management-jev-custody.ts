@@ -301,6 +301,16 @@ export function createProtectedJevChoiceClient(
           mode: 'live',
         };
       }
+      if (requestState?.signals.isToolContinuation === true) {
+        return {
+          outcome: 'tool-continuation',
+          choice: null,
+          thresholds,
+          fallbackStrategy,
+          fallbackReason: 'tool-continuation',
+          mode: 'live',
+        };
+      }
       if (candidates.length <= 1) {
         return {
           outcome: 'single-candidate',
@@ -344,6 +354,7 @@ export function createProtectedJevChoiceClient(
           thresholds,
           fallbackStrategy,
           fallbackReason: 'jev-error',
+          jevFailureStage: 'unknown',
           mode: 'live',
         };
       }
@@ -461,6 +472,16 @@ export function createConfiguredJevChoiceClient(config: {
           mode: 'live',
         };
       }
+      if (requestState?.signals.isToolContinuation === true) {
+        return {
+          outcome: 'tool-continuation',
+          choice: null,
+          thresholds,
+          fallbackStrategy,
+          fallbackReason: 'tool-continuation',
+          mode: 'live',
+        };
+      }
       if (candidates.length <= 1) {
         return {
           outcome: 'single-candidate',
@@ -505,6 +526,7 @@ export function createConfiguredJevChoiceClient(config: {
           thresholds,
           fallbackStrategy,
           fallbackReason: 'jev-error',
+          jevFailureStage: 'unknown',
           mode: 'live',
         };
       }

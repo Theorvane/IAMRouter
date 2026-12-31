@@ -2,6 +2,9 @@ import {
   AUDIT_ATTEMPT_DIAGNOSTIC_REASONS,
   AUDIT_ATTEMPT_RETRY_BLOCKED_BY,
   AUDIT_HTTP404_DIAGNOSTIC_REASONS,
+  JEV_FAILURE_STAGES,
+  type JevFailureStage,
+  validJevShortlistInvariant,
 } from '../shared/audit/event-projection.ts';
 import { type JevBudgetCap, MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
 import type {
@@ -103,6 +106,9 @@ export interface JevDecisionSummary {
   readonly mode?: 'live' | 'simulated';
   /** Bounded non-secret shortlist counts and reason when eligible candidates exceeded local Jev caps. */
   readonly shortlist?: JevShortlistSummary;
+  readonly shortlistCount?: number;
+  readonly jevCandidateCount?: number;
+  readonly jevFailureStage?: JevFailureStage;
   readonly topProbability?: number;
   readonly selectedProbability?: number;
   readonly minProbability?: number;
@@ -110,6 +116,111 @@ export interface JevDecisionSummary {
   readonly budgetCap?: JevBudgetCap;
   readonly firstRejectedCount?: number;
   readonly selection?: JevSelectionTrace;
+}
+
+/** Build a cancellation failure decision while preserving only bounded diagnostics. */
+export function cancelledJevFailureDecision(
+  decision: JevDecisionSummary | undefined,
+  options: { readonly timeout: boolean; readonly fallbackStrategy: StageFallbackStrategy },
+): JevDecisionSummary {
+  let latencyMs: number | undefined;
+  let httpStatus: number | undefined;
+  let minProbability: number | undefined;
+  let minMargin: number | undefined;
+  let shortlist: JevShortlistSummary | undefined;
+  let shortlistCount: number | undefined;
+  let jevCandidateCount: number | undefined;
+  let budgetCap: JevBudgetCap | undefined;
+  let firstRejectedCount: number | undefined;
+  if (decision) {
+    if (typeof decision.latencyMs === 'number' && Number.isFinite(decision.latencyMs)) {
+      const rounded = Math.round(decision.latencyMs);
+      if (Number.isSafeInteger(rounded) && rounded >= 0) latencyMs = rounded;
+    }
+    if (
+      typeof decision.httpStatus === 'number' &&
+      Number.isSafeInteger(decision.httpStatus) &&
+      decision.httpStatus >= 100 &&
+      decision.httpStatus <= 599
+    )
+      httpStatus = decision.httpStatus;
+    const unit = (value: unknown): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+        ? value
+        : undefined;
+    minProbability = unit(decision.minProbability ?? decision.thresholds?.minProbability);
+    minMargin = unit(decision.minMargin ?? decision.thresholds?.minMargin);
+    if (decision.shortlist) {
+      const candidateShortlist = decision.shortlist;
+      if (
+        Number.isSafeInteger(candidateShortlist.eligibleCount) &&
+        Number.isSafeInteger(candidateShortlist.shortlistedCount) &&
+        Number.isSafeInteger(candidateShortlist.omittedCount) &&
+        validJevShortlistInvariant(
+          candidateShortlist.eligibleCount,
+          candidateShortlist.shortlistedCount,
+          candidateShortlist.omittedCount,
+          candidateShortlist.reason,
+        )
+      )
+        shortlist = Object.freeze({
+          eligibleCount: candidateShortlist.eligibleCount,
+          shortlistedCount: candidateShortlist.shortlistedCount,
+          omittedCount: candidateShortlist.omittedCount,
+          reason: candidateShortlist.reason,
+        });
+    }
+    if (
+      typeof decision.shortlistCount === 'number' &&
+      Number.isSafeInteger(decision.shortlistCount) &&
+      decision.shortlistCount >= 0 &&
+      decision.shortlistCount <= MAX_JEV_OPTIONS
+    )
+      shortlistCount = decision.shortlistCount;
+    if (
+      typeof decision.jevCandidateCount === 'number' &&
+      Number.isSafeInteger(decision.jevCandidateCount) &&
+      decision.jevCandidateCount >= 0
+    )
+      jevCandidateCount = decision.jevCandidateCount;
+    if (
+      decision.budgetCap === 'state-chars' ||
+      decision.budgetCap === 'head' ||
+      decision.budgetCap === 'rendered' ||
+      decision.budgetCap === 'options'
+    )
+      budgetCap = decision.budgetCap;
+    if (
+      typeof decision.firstRejectedCount === 'number' &&
+      Number.isSafeInteger(decision.firstRejectedCount) &&
+      decision.firstRejectedCount >= 0
+    )
+      firstRejectedCount = decision.firstRejectedCount;
+  }
+  return {
+    outcome: options.timeout ? 'timeout' : 'error',
+    choice: null,
+    fallbackStrategy: options.fallbackStrategy,
+    fallbackReason: options.timeout ? 'timeout' : 'jev-error',
+    jevFailureStage: options.timeout ? 'timeout' : 'abort',
+    ...(latencyMs === undefined ? {} : { latencyMs }),
+    ...(httpStatus === undefined ? {} : { httpStatus }),
+    ...(minProbability === undefined ? {} : { minProbability }),
+    ...(minMargin === undefined ? {} : { minMargin }),
+    ...(minProbability !== undefined && minMargin !== undefined
+      ? {
+          thresholds: Object.freeze({
+            minProbability,
+            minMargin,
+          }),
+        }
+      : {}),
+    ...(shortlist === undefined ? {} : { shortlist }),
+    ...(shortlistCount === undefined ? {} : { shortlistCount }),
+    ...(jevCandidateCount === undefined ? {} : { jevCandidateCount }),
+    ...(budgetCap === undefined ? {} : { budgetCap }),
+    ...(firstRejectedCount === undefined ? {} : { firstRejectedCount }),
+  };
 }
 
 export interface JevJudgmentSummary {
@@ -518,6 +629,22 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           : {}),
         ...(jevMinProbability !== undefined ? { minProbability: jevMinProbability } : {}),
         ...(jevMinMargin !== undefined ? { minMargin: jevMinMargin } : {}),
+        ...(typeof trace.jev.jevCandidateCount === 'number' &&
+        Number.isSafeInteger(trace.jev.jevCandidateCount) &&
+        trace.jev.jevCandidateCount >= 0
+          ? { jevCandidateCount: trace.jev.jevCandidateCount }
+          : {}),
+        ...(typeof trace.jev.shortlistCount === 'number' &&
+        Number.isSafeInteger(trace.jev.shortlistCount) &&
+        trace.jev.shortlistCount >= 0 &&
+        trace.jev.shortlistCount <= MAX_JEV_OPTIONS
+          ? { shortlistCount: trace.jev.shortlistCount }
+          : {}),
+        ...(trace.jev.jevFailureStage !== undefined &&
+        (trace.jev.outcome === 'error' || trace.jev.outcome === 'timeout') &&
+        (JEV_FAILURE_STAGES as readonly string[]).includes(trace.jev.jevFailureStage)
+          ? { jevFailureStage: trace.jev.jevFailureStage }
+          : {}),
         ...(trace.jev.budgetCap === 'state-chars' ||
         trace.jev.budgetCap === 'head' ||
         trace.jev.budgetCap === 'rendered' ||

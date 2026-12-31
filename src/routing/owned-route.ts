@@ -2,6 +2,8 @@ import type { AuditAttribution } from '../audit/attribution.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
 import { type OpenRouterChatAttempt, OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
+  JEV_FAILURE_STAGES,
+  type JevFailureStage,
   OWNED_JEV_FALLBACK_REASONS,
   type OwnedJevFallbackReason,
 } from '../shared/audit/event-projection.ts';
@@ -103,6 +105,9 @@ export type OwnedAuditEvent =
       readonly latencyMs?: number;
       readonly firstRejectedCount?: number;
       readonly budgetCap?: JevBudgetCap;
+      readonly jevCandidateCount?: number;
+      readonly shortlistCount?: number;
+      readonly jevFailureStage?: JevFailureStage;
       readonly reason?: 'no-candidates' | 'configuration' | 'reservation';
     });
 
@@ -369,6 +374,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
   let attempted = false;
   let result: OwnedRouteResult<T>;
   let jevDecision: JevDecisionSummary | undefined;
+  let jevCandidateCount: number | undefined;
   let finalPlan = prePlan;
   const attemptTraces: RoutingAttemptTrace[] = [];
   function recordTrace(outcome?: OwnedRouteResult<T>) {
@@ -457,6 +463,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       ),
     );
 
+    const candidateCount = metadata.length;
+    if (normalizedStrategy === 'jev') jevCandidateCount = candidateCount;
+
     let chosen: string | undefined;
     if (normalizedStrategy === 'jev' || input.strategy !== undefined) {
       try {
@@ -480,10 +489,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
             outcome: 'error',
             choice: null,
             fallbackStrategy: jevFallbackStrategy,
+            fallbackReason: 'jev-error',
+            jevFailureStage: 'unknown',
           };
         }
       }
     }
+    if (normalizedStrategy === 'jev' && jevDecision !== undefined)
+      jevDecision = { ...jevDecision, jevCandidateCount: candidateCount };
 
     if (
       input.accountDiversity === true &&
@@ -582,6 +595,26 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       jevDecision?.budgetCap === 'options'
         ? jevDecision.budgetCap
         : undefined;
+    const jevCandidateCountValue =
+      jevCandidateCount !== undefined &&
+      Number.isSafeInteger(jevCandidateCount) &&
+      jevCandidateCount >= 0
+        ? jevCandidateCount
+        : undefined;
+    const shortlistCount =
+      jevDecision?.shortlistCount !== undefined &&
+      Number.isSafeInteger(jevDecision.shortlistCount) &&
+      jevDecision.shortlistCount >= 0 &&
+      jevDecision.shortlistCount <= 8
+        ? jevDecision.shortlistCount
+        : undefined;
+    const jevFailureStage =
+      jevDecision !== undefined &&
+      (jevDecision.outcome === 'error' || jevDecision.outcome === 'timeout') &&
+      jevDecision.jevFailureStage !== undefined &&
+      (JEV_FAILURE_STAGES as readonly string[]).includes(jevDecision.jevFailureStage)
+        ? jevDecision.jevFailureStage
+        : undefined;
     await ports.writeAudit({
       ...base,
       kind: 'owned-selection',
@@ -602,6 +635,11 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       ...(latencyMs !== undefined ? { latencyMs } : {}),
       ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
       ...(budgetCap !== undefined ? { budgetCap } : {}),
+      ...(jevCandidateCountValue !== undefined
+        ? { jevCandidateCount: jevCandidateCountValue }
+        : {}),
+      ...(shortlistCount !== undefined ? { shortlistCount } : {}),
+      ...(jevFailureStage !== undefined ? { jevFailureStage } : {}),
     });
 
     const ownedById = new Map(ordered.map((c) => [c.id, c]));
