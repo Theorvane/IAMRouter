@@ -56,3 +56,9 @@
   - **Rollback / downgrade**: disable new `never` issuance (revert/disable the UI/API extension or feature flag), and reconcile or revoke every indefinite row (`never_expires = true`, `expires_at_ms IS NULL`) before downgrading readers/binary. Do not delete migration history or finite credentials to make an old binary start; older code may require a separately reviewed compatibility/recovery plan. Keep historical migration bytes and rows untouched.
   - If an issuance response is lost or ambiguous, verify credential ID and revoke before reposting; no automatic retry/deduplication is added.
 - Verification evidence to include in the pull request: red/green focused test commands and counts, migration fresh/upgrade results, `typecheck`, `lint`, `python3 scripts/check.py`, `compatibility:check`, `git diff --check`, and remaining risks/rollout notes.
+
+## Round 2 review
+
+- Exercise the serialized dashboard in English and Korean with undecodable successes, invalid opaque fields and custom dates at and beyond the Date limit. Require uncertain delivery without reveal or retry, and reject unrepresentable dates before review.
+- Keep duplicate-key rejection specific to issuance. Test the existing login and SSO revocation behavior alongside both issue routes.
+- Correct the minimum writer grants without changing SQL statements and distinguish dashboard, English DOM panel and shadcn capabilities in the contracts and PR.

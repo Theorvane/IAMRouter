@@ -57,7 +57,7 @@ function record(value: unknown, fields: readonly string[]): Record<string, unkno
     return undefined;
   return value as Record<string, unknown>;
 }
-async function readBody(request: Request): Promise<unknown> {
+async function readBody(request: Request, operation: 'issue' | 'revoke'): Promise<unknown> {
   const coding = request.headers.get('content-encoding');
   if (coding !== null && coding.trim().toLowerCase() !== 'identity') return undefined;
   if (
@@ -128,6 +128,7 @@ async function readBody(request: Request): Promise<unknown> {
     text += decoder.decode();
     parsed = JSON.parse(text) as unknown;
     if (
+      operation === 'issue' &&
       typeof parsed === 'object' &&
       parsed !== null &&
       !Array.isArray(parsed) &&
@@ -203,7 +204,7 @@ export function createSsoManagementHandler(
       }
       if (request.signal.aborted) return failure(400, 'invalid_request', requestId);
       if (url.search) return failure(400, 'invalid_request', requestId);
-      const value = await readBody(request);
+      const value = await readBody(request, operation);
       if (request.signal.aborted) return failure(400, 'invalid_request', requestId);
       if (operation === 'issue') {
         const body = record(value, ['principalId', 'expiresAt']);

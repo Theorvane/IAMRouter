@@ -1041,6 +1041,22 @@ test('opt-in proxy token issue and revoke require CSRF and iam:Manage and audit 
   }
 });
 
+test('duplicate login fields retain the last value and normal authentication denial', async () => {
+  const f = await fixture();
+  try {
+    const boot = await f.request('/management/auth/bootstrap');
+    const { csrf } = (await boot.json()) as { csrf: string };
+    const response = await f.request('/management/auth/login', {
+      method: 'POST',
+      cookie: boot.headers.get('set-cookie')?.split(';')[0] ?? '',
+      rawBody: `{"csrf":${JSON.stringify(csrf)},"account":"synthetic.user","password":${JSON.stringify(password)},"password":null}`,
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    await f.db.close();
+  }
+});
+
 test('built-in issue route rejects duplicate decoded JSON keys before decision or mutation', async () => {
   const f = await fixture({ tokenWrites: true });
   try {

@@ -30,7 +30,7 @@ const flush = async () => {
   for (let index = 0; index < 8; index++) await new Promise((resolve) => setImmediate(resolve));
 };
 
-type Reply = { status: number; body?: unknown; text?: string };
+type Reply = { status: number; body?: unknown; rawJson?: string; text?: string };
 
 function harness(
   routes: Record<string, Reply | ((body: unknown) => Reply | Promise<Reply>)>,
@@ -38,7 +38,7 @@ function harness(
   i18n?: DashboardEnv['i18n'],
 ) {
   const root = new FakeNode('div');
-  const calls: { path: string; body: unknown }[] = [];
+  const calls: { path: string; method: string; body: unknown }[] = [];
   const events: string[] = [];
   const downloads: { filename: string; text: string }[] = [];
   const env: DashboardEnv = {
@@ -48,7 +48,7 @@ function harness(
     },
     root,
     async request(path, init) {
-      calls.push({ path, body: init?.body });
+      calls.push({ path, method: init?.method ?? 'GET', body: init?.body });
       const key = Object.keys(routes).find(
         (route) => path === route || path.startsWith(`${route}?`),
       );
@@ -58,7 +58,7 @@ function harness(
       return {
         status: reply.status,
         ok: reply.status >= 200 && reply.status < 300,
-        json: async () => reply.body,
+        json: async () => (reply.rawJson === undefined ? reply.body : JSON.parse(reply.rawJson)),
         text: async () => reply.text ?? '',
         headers: { get: () => null },
       };
@@ -70,7 +70,10 @@ function harness(
     copy: async () => {},
     ...(i18n ? { i18n } : {}),
   };
-  const dashboard = mountManagementDashboard(env);
+  const mount = new Function(
+    `return (${mountManagementDashboard.toString()});`,
+  )() as typeof mountManagementDashboard;
+  const dashboard = mount(env);
   const session: DashboardSession = {
     principalId: 'human:ops',
     authMethod: 'standard',
@@ -435,6 +438,7 @@ for (const locale of ['en', 'ko'] as const) {
 
     // Exact ISO and exact Unix-ms review both preserve reviewed milliseconds.
     for (const [input, expected] of [
+      ['8640000000000000', 8640000000000000],
       ['2027-01-02T03:04:05.678Z', Date.UTC(2027, 0, 2, 3, 4, 5, 678)],
       [String(Date.UTC(2028, 4, 6, 7, 8, 9, 10)), Date.UTC(2028, 4, 6, 7, 8, 9, 10)],
     ] as const) {
@@ -469,8 +473,8 @@ for (const locale of ['en', 'ko'] as const) {
       h.dashboard.close();
     }
 
-    // Invalid UTC date never reviews or dispatches.
-    {
+    // Invalid dates never reach review or dispatch.
+    for (const input of ['2027-02-30T00:00:00Z', '8640000000000001', '9007199254740991']) {
       const { h, issueCalls } = setup('invalid');
       await flush();
       nav(h.root, 'tokens').fire('click');
@@ -481,7 +485,7 @@ for (const locale of ['en', 'ko'] as const) {
       select.fire('change');
       const custom = fieldInput(h.root, customLabel);
       assert.ok(custom);
-      custom.value = '2027-02-30T00:00:00Z';
+      custom.value = input;
       const principal = all(h.root).find(
         (node) =>
           node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
@@ -593,6 +597,18 @@ for (const locale of ['en', 'ko'] as const) {
         body: { credentialId: 'cred-extra', token: 'ogp_extra_secret', extra: 'private' },
       },
       { status: 201, body: { credentialId: 'cred-missing-token' } },
+      { status: 201, rawJson: '' },
+      { status: 204, rawJson: '' },
+      { status: 201, rawJson: '{"token":"ogp_partial",' },
+      { status: 201, rawJson: 'unavailable' },
+      ...['x'.repeat(257), 'x\0', '\ud800'].map((credentialId) => ({
+        status: 201,
+        body: { credentialId, token: 'ogp_invalid' },
+      })),
+      ...['x'.repeat(16385), 'x\0', '\udfff'].map((token) => ({
+        status: 201,
+        body: { credentialId: 'cred-invalid', token },
+      })),
     ]) {
       const h = harness(
         {
@@ -621,12 +637,21 @@ for (const locale of ['en', 'ko'] as const) {
         ?.fire('submit');
       byText(h.root, 'button', confirmLabel).fire('click');
       await flush();
-      assert.equal(
-        h.calls.filter((call) => call.path === '/management/v1/proxy-tokens').length,
-        1,
+      assert.deepEqual(
+        h.calls
+          .filter((call) => call.path === '/management/v1/proxy-tokens')
+          .map((call) => call.method),
+        ['POST'],
         'malformed success never auto-retries',
       );
-      assert.doesNotMatch(content(h.root), /ogp_200_secret|ogp_extra_secret|cred-200|cred-extra/);
+      assert.equal(
+        all(h.root).some((node) => node.attributes.class === 'dash-secret-value'),
+        false,
+      );
+      assert.doesNotMatch(
+        content(h.root),
+        /ogp_invalid|cred-invalid|ogp_partial|ogp_200_secret|ogp_extra_secret|cred-200|cred-extra/,
+      );
       assert.ok(content(h.root).includes(uncertain));
       h.dashboard.close();
     }

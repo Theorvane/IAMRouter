@@ -553,6 +553,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function str(value: unknown): string | undefined {
     return typeof value === 'string' ? value : undefined;
   }
+  // The serialized dashboard cannot import the shared issuance client's opaque validators.
+  function opaque(value: unknown, limit: number): value is string {
+    return (
+      typeof value === 'string' &&
+      value.length > 0 &&
+      value.length <= limit &&
+      !value.includes('\0') &&
+      !/[\ud800-\udfff]/u.test(value)
+    );
+  }
   function num(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
   }
@@ -578,13 +588,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function utc(ms: unknown): string {
     const value = num(ms);
     if (value === undefined) return tr('common.unknown', 'Unknown');
-    return `${new Date(value).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+    return `${new Date(value).toISOString().replace('T', ' ').slice(0, -5)} UTC`;
   }
   function parseExpiry(v: string): number | undefined {
     if (v.trim() !== v) return;
     if (/^(?:0|[1-9][0-9]*)$/u.test(v)) {
       const n = Number(v);
-      return Number.isSafeInteger(n) ? n : undefined;
+      return Number.isSafeInteger(n) && n <= 8_640_000_000_000_000 ? n : undefined;
     }
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(v)) return;
     const n = Date.parse(v);
@@ -785,7 +795,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             }
           : { state: 'idle' };
       }
-      const data = await response.json();
+      let data: unknown;
+      try {
+        data = await response.json();
+      } catch (error) {
+        // Issuance may have committed. Keep the success status for the uncertain-outcome check.
+        if (path !== '/management/v1/proxy-tokens') throw error;
+      }
       return started === epoch
         ? { state: 'ready', data, status: response.status }
         : { state: 'idle' };
@@ -6988,9 +7004,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                     Object.keys(data).length === 2 &&
                     Object.hasOwn(data, 'credentialId') &&
                     Object.hasOwn(data, 'token');
-                  const credentialId = ok ? str(data?.credentialId) : undefined;
-                  const token = credentialId ? str(data?.token) : undefined;
-                  if (!credentialId || !token)
+                  const credentialId = data?.credentialId;
+                  const token = data?.token;
+                  if (!ok || !opaque(credentialId, 256) || !opaque(token, 16384))
                     tokenNotice = {
                       tone: 'error',
                       text: tr('tokens.unexpectedTokenResponse', 'Issuance outcome unknown.'),

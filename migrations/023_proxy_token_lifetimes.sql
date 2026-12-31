@@ -11,11 +11,10 @@ ALTER TABLE token_management_decisions ADD CONSTRAINT token_management_decisions
 --   token writer: on proxy_credentials INSERT(credential_id, principal_id, token_digest,
 --     created_at_ms, expires_at_ms, never_expires), SELECT(credential_id, principal_id,
 --     revoked_at_ms) and UPDATE(revoked_at_ms); on proxy_credential_events INSERT(credential_id,
---     principal_id, actor_id, request_id, action, occurred_at_ms), SELECT(event_id) and USAGE
---     on its identity sequence; on token_management_decisions INSERT(occurred_at_ms, operation,
+--     principal_id, actor_id, request_id, action, occurred_at_ms) and SELECT(event_id);
+--     on token_management_decisions INSERT(occurred_at_ms, operation,
 --     outcome, request_id, actor_id, target_principal_id, credential_id, lifetime_mode,
---     policy_versions), SELECT(event_id) and USAGE on its identity sequence. The writer does
---     not need SELECT(token_digest).
+--     policy_versions) and SELECT(event_id). The writer does not need SELECT(token_digest).
 --   verifier reader: SELECT(credential_id, principal_id, token_digest, expires_at_ms,
 --     never_expires, revoked_at_ms) on proxy_credentials.
 --   metadata/list readers: SELECT(credential_id, principal_id, created_at_ms,

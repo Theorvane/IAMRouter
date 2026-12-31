@@ -2609,7 +2609,7 @@ With exact installed OpenCode 1.18.5, isolated configuration/environment and bou
 
 ### Explicit UTC proxy-token expiry (#1107)
 
-The canonical issuance panel accepts explicit UTC and existing integer values for custom finite expiry, rejects invalid dates before sending requests, and shows UTC when representable alongside the exact milliseconds. Presets 1d/7d default/30d/90d select a fixed reviewed UTC instant; unselected-by-default Never requires an explicit second confirmation warning ("Valid until manually revoked") and shows localized Never in review/result/inventory instead of an epoch-zero date. The reviewed target/mode snapshot is immutable and cleared on edits; confirmation sends once through the existing issuance path.
+The English-only DOM issuance panel accepts explicit UTC and existing integer values for custom finite expiry, rejects invalid dates before sending requests, and shows UTC when representable alongside the exact milliseconds. Presets 1d/7d default/30d/90d select a fixed reviewed UTC instant; unselected-by-default Never requires an explicit second confirmation warning ("Valid until manually revoked") and shows Never in review and result. This panel does not read inventory. The reviewed target/mode snapshot is immutable and cleared on edits; confirmation sends once through the existing issuance path.
 
 ### Selectable proxy-token lifetimes (#1301)
 

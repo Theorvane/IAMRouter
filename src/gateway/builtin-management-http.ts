@@ -366,14 +366,18 @@ async function readBoundedBytes(
   }
 }
 
-async function json(request: Request, maxBytes = 4096): Promise<Record<string, unknown>> {
+async function json(
+  request: Request,
+  maxBytes = 4096,
+  rejectDuplicateKeys = false,
+): Promise<Record<string, unknown>> {
   if (request.headers.get('content-type') !== 'application/json' || !request.body)
     throw new Error();
   const bytes = await readBoundedBytes(request.body, maxBytes, request.signal);
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const value: unknown = JSON.parse(text);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
-  if (hasDuplicateJsonObjectKeys(text)) throw new Error();
+  if (rejectDuplicateKeys && hasDuplicateJsonObjectKeys(text)) throw new Error();
   return value as Record<string, unknown>;
 }
 
@@ -2797,7 +2801,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         } else if (domain === 'token-issue' || domain === 'token-revoke') {
           let body: Record<string, unknown> | undefined;
           try {
-            body = await json(request);
+            body = await json(request, 4096, domain === 'token-issue');
           } catch {
             body = undefined;
           }

@@ -522,6 +522,18 @@ test('authenticated empty body rejects before management', async () => {
   );
   assert.deepEqual(f.calls, ['authenticate']);
 });
+test('SSO revocation preserves the last duplicate credential ID', async () => {
+  const f = fixture();
+  const response = await f.handler(
+    new Request(request('revoke'), {
+      body: '{"credentialId":"first","credentialId":"credential"}',
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(f.calls, ['authenticate', 'revoke']);
+  assert.equal((f.inputs[0] as { credentialId: string }).credentialId, 'credential');
+});
+
 test('issue route rejects duplicate decoded JSON keys after unicode escape before dispatch', async () => {
   const cases = [
     '{"principalId":"target","expiresAt":10000,"expiresAt":"never"}',
