@@ -30,13 +30,14 @@ import {
   type StrategyCandidate,
   type StrategySelectionResult,
 } from '../routing/owned-strategy.ts';
-import type { RoutingTraceStore } from '../routing/routing-trace.ts';
+import type { JevDecisionSummary, RoutingTraceStore } from '../routing/routing-trace.ts';
 import {
   createSanhouseTransport,
   decodeSanhouseResearchChoice,
   decodeSanhouseResearchDecision,
 } from '../routing/sanhouse-choice.ts';
 import type { RoutingTargetStateStore } from '../routing/target-state.ts';
+import type { JevFailureStage } from '../shared/audit/event-projection.ts';
 import type { MigrationConnection } from '../storage/postgres-migrations.ts';
 import { createControlledHttpStreamResponse } from '../streaming/delegated-http-stream.ts';
 import { createFunctionStreamDelivery } from '../streaming/function-stream-delivery.ts';
@@ -83,7 +84,10 @@ export interface PostgresOwnedChatHandlerPorts {
   /** Trusted shared catalog; management and inference use this exact authority object. */
   readonly runtimeModelCatalog?: ReturnType<typeof createPostgresOwnedModelCatalog>;
   /** Fresh configured Jev client; absence/errors use the route's deterministic default fallback. */
-  readonly loadJevChoice?: (signal: AbortSignal) => Promise<ManagementJevChoicePort | undefined>;
+  readonly loadJevChoice?: (
+    signal: AbortSignal,
+    onFailureStage?: (stage: JevFailureStage) => void,
+  ) => Promise<ManagementJevChoicePort | undefined>;
   /** Explicit coexistence with existing adapters, never inferred from saved settings. */
   readonly legacy?: Pick<
     ChatHandlerPorts<ChatCompletion>,
@@ -618,32 +622,114 @@ export function createPostgresOwnedChatHandler(
       ): Promise<StrategySelectionResult> => {
         const fallbackStrategy = scope.route.research.onUndecided ?? 'priority';
         if (!scope.route.research.enabled || jevEnvironment !== 'research')
-          return { jevDecision: { outcome: 'disabled', choice: null, fallbackStrategy } };
-        if (metadata.length <= 1)
-          return { jevDecision: { outcome: 'single-candidate', choice: null, fallbackStrategy } };
+          return {
+            jevDecision: {
+              outcome: 'disabled',
+              choice: null,
+              fallbackStrategy,
+              fallbackReason: 'disabled',
+            },
+          };
+        const stageTracker: { stage?: JevFailureStage } = {};
+        const noteStage = (stage: JevFailureStage) => {
+          stageTracker.stage ??= stage;
+        };
+        const failureDecision = (
+          stage: JevFailureStage,
+          outcome: 'error' | 'timeout' = 'error',
+        ): StrategySelectionResult => ({
+          jevDecision: {
+            outcome,
+            choice: null,
+            fallbackStrategy,
+            fallbackReason: outcome === 'timeout' ? 'timeout' : 'jev-error',
+            jevFailureStage: stage,
+          },
+        });
+        const finalize = (
+          decision: JevDecisionSummary,
+          timeoutAbort: boolean,
+        ): StrategySelectionResult => {
+          const failed = decision.outcome === 'error' || decision.outcome === 'timeout';
+          let normalized: JevDecisionSummary = decision;
+          if (failed) {
+            let stage = stageTracker.stage ?? decision.jevFailureStage;
+            if (timeoutAbort && stage === 'abort') stage = 'timeout';
+            const resolvedStage: JevFailureStage = stage ?? 'unknown';
+            if (resolvedStage !== decision.jevFailureStage)
+              normalized = { ...decision, jevFailureStage: resolvedStage };
+          }
+          if (normalized.outcome === 'selected') {
+            if (
+              !normalized.choice ||
+              !metadata.some((candidate) => candidate.id === normalized.choice)
+            )
+              return {
+                jevDecision: { ...normalized, outcome: 'error', choice: null },
+              };
+            return { candidateId: normalized.choice, jevDecision: normalized };
+          }
+          return { jevDecision: normalized };
+        };
         const requestState = buildJevRequestState({
           request,
           sharePrompt: scope.route.research.sharePrompt && !isToolContinuationRequest(request),
         });
         if (requestState.signals.isToolContinuation)
-          return { jevDecision: { outcome: 'tool-continuation', choice: null, fallbackStrategy } };
+          return {
+            jevDecision: {
+              outcome: 'tool-continuation',
+              choice: null,
+              fallbackStrategy,
+              fallbackReason: 'tool-continuation',
+            },
+          };
+        if (metadata.length <= 1)
+          return {
+            jevDecision: {
+              outcome: 'single-candidate',
+              choice: null,
+              fallbackStrategy,
+              fallbackReason: 'single-candidate',
+            },
+          };
         const decisionSignal = AbortSignal.any([
           signal,
           AbortSignal.timeout(effectiveJevTimeout ?? 3000),
         ]);
+        const timeoutAbort = () => decisionSignal.aborted && !signal.aborted;
         const loadChoice = ports.loadJevChoice;
-        const client = loadChoice
-          ? await waitForStreamOperation(loadChoice(decisionSignal), decisionSignal)
-          : undefined;
+        let client: ManagementJevChoicePort | undefined;
+        try {
+          client = loadChoice
+            ? await waitForStreamOperation(loadChoice(decisionSignal, noteStage), decisionSignal)
+            : undefined;
+        } catch {
+          if (decisionSignal.aborted) noteStage(signal.aborted ? 'abort' : 'timeout');
+          else noteStage('unknown');
+          const timeout = timeoutAbort();
+          return failureDecision(
+            stageTracker.stage ?? (timeout ? 'timeout' : 'abort'),
+            timeout ? 'timeout' : 'error',
+          );
+        }
         if (!client)
-          return { jevDecision: { outcome: 'disabled', choice: null, fallbackStrategy } };
+          return {
+            jevDecision: {
+              outcome: 'disabled',
+              choice: null,
+              fallbackStrategy,
+              fallbackReason: 'disabled',
+            },
+          };
         const {
           credentialRef: _omitted,
           environment: _environment,
           ...research
         } = scope.route.research;
-        const decision = await waitForStreamOperation(
-          client.decide({
+        let completed: JevDecisionSummary | undefined;
+        try {
+          const decisionPromise = client.decide({
             route: {
               id: scope.route.id,
               alias: scope.route.alias,
@@ -655,15 +741,27 @@ export function createPostgresOwnedChatHandler(
             requestState,
             signal: decisionSignal,
             now,
-          }),
-          decisionSignal,
-        );
-        if (decision.outcome === 'selected') {
-          if (!decision.choice || !metadata.some((candidate) => candidate.id === decision.choice))
-            return { jevDecision: { outcome: 'error', choice: null, fallbackStrategy } };
-          return { candidateId: decision.choice, jevDecision: decision };
+          });
+          const decision = await waitForStreamOperation(
+            decisionPromise,
+            decisionSignal,
+            (value) => {
+              completed = value;
+            },
+          );
+          return finalize(decision, timeoutAbort());
+        } catch {
+          if (completed === undefined && decisionSignal.aborted) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          }
+          if (completed !== undefined) return finalize(completed, timeoutAbort());
+          if (decisionSignal.aborted) {
+            const stage: JevFailureStage = signal.aborted ? 'abort' : 'timeout';
+            return failureDecision(stage, timeoutAbort() ? 'timeout' : 'error');
+          }
+          noteStage(stageTracker.stage ?? 'unknown');
+          return failureDecision(stageTracker.stage ?? 'unknown');
         }
-        return { jevDecision: decision };
       };
       const strategy: RoutingStrategy | undefined = isJevRoute
         ? ports.loadJevChoice

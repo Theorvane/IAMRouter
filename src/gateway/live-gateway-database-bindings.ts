@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import type { JevFailureStage } from '../shared/audit/event-projection.ts';
 import type { MigrationConnection } from '../storage/postgres-migrations.ts';
 import { JEV_ROUTING_CREDENTIAL_REF } from './builtin-management-jev-config.ts';
 import { createConfiguredJevChoiceClient } from './builtin-management-jev-custody.ts';
@@ -89,20 +90,33 @@ export async function createPostgresLiveGatewayBindings(
     await store.get();
     const loadJevChoice: NonNullable<PostgresOwnedChatHandlerPorts['loadJevChoice']> = async (
       signal,
+      onFailureStage,
     ) => {
+      let stage: JevFailureStage = 'config-read';
       try {
-        if (signal.aborted) throw unavailable();
+        if (signal.aborted) {
+          stage = 'abort';
+          throw unavailable();
+        }
         const current = await store.get();
-        if (signal.aborted) throw unavailable();
+        if (signal.aborted) {
+          stage = 'abort';
+          throw unavailable();
+        }
         if (!current?.enabled || !current.tokenConfigured) return undefined;
+        stage = 'endpoint';
         return createConfiguredJevChoiceClient({
           endpointUrl: current.endpointUrl,
           model: current.model,
           timeoutMs: current.timeoutMs,
           defaultSharePrompt: current.defaultSharePrompt,
           resolveToken: async () => {
+            let tokenStage: JevFailureStage = 'credential-snapshot';
             try {
-              if (signal.aborted) throw unavailable();
+              if (signal.aborted) {
+                tokenStage = 'abort';
+                throw unavailable();
+              }
               return await connection.transaction(async (tx) => {
                 // One read-only snapshot binds endpoint and envelope without granting the
                 // inference role UPDATE permission for a row lock. UI writes remain separate.
@@ -113,18 +127,31 @@ export async function createPostgresLiveGatewayBindings(
                   now,
                 });
                 const latest = await lockedStore.get();
-                if (signal.aborted) throw unavailable();
-                if (!latest || canonical(latest) !== canonical(current)) return undefined;
+                if (signal.aborted) {
+                  tokenStage = 'abort';
+                  throw unavailable();
+                }
+                if (!latest || canonical(latest) !== canonical(current)) {
+                  onFailureStage?.('credential-snapshot');
+                  return undefined;
+                }
+                tokenStage = 'credential-read';
                 const token = await lockedStore.resolveToken();
-                if (signal.aborted) throw unavailable();
+                if (signal.aborted) {
+                  tokenStage = 'abort';
+                  throw unavailable();
+                }
+                if (token === undefined) onFailureStage?.('credential-read');
                 return token;
               });
             } catch {
+              onFailureStage?.(tokenStage);
               throw unavailable();
             }
           },
         });
       } catch {
+        onFailureStage?.(stage);
         throw unavailable();
       }
     };

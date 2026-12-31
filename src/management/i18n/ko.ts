@@ -1742,6 +1742,9 @@ export const ko: LocaleDictionary = {
   'playground.notTried': '시도하지 않음',
   'playground.jevChose': 'Jev 선택: {{choice}}',
   'playground.jevNoChoice': 'Jev가 선택하지 못해 대체 순서를 사용했습니다',
+  'playground.jevSkip.single-candidate': 'Jev를 건너뛰었습니다: 적격 후보가 하나만 남았습니다.',
+  'playground.jevSkip.tool-continuation':
+    '도구 이어쓰기 요청이라 Jev를 건너뛰고 대체 순서를 사용했습니다.',
   'playground.strategy.priority': '우선순위',
   'playground.strategy.weighted': '가중치',
   'playground.strategy.latency': '빠른 순',

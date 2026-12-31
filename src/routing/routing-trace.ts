@@ -2,6 +2,8 @@ import {
   AUDIT_ATTEMPT_DIAGNOSTIC_REASONS,
   AUDIT_ATTEMPT_RETRY_BLOCKED_BY,
   AUDIT_HTTP404_DIAGNOSTIC_REASONS,
+  JEV_FAILURE_STAGES,
+  type JevFailureStage,
 } from '../shared/audit/event-projection.ts';
 import { type JevBudgetCap, MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
 import type {
@@ -103,6 +105,9 @@ export interface JevDecisionSummary {
   readonly mode?: 'live' | 'simulated';
   /** Bounded non-secret shortlist counts and reason when eligible candidates exceeded local Jev caps. */
   readonly shortlist?: JevShortlistSummary;
+  readonly shortlistCount?: number;
+  readonly jevCandidateCount?: number;
+  readonly jevFailureStage?: JevFailureStage;
   readonly topProbability?: number;
   readonly selectedProbability?: number;
   readonly minProbability?: number;
@@ -518,6 +523,21 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
           : {}),
         ...(jevMinProbability !== undefined ? { minProbability: jevMinProbability } : {}),
         ...(jevMinMargin !== undefined ? { minMargin: jevMinMargin } : {}),
+        ...(typeof trace.jev.jevCandidateCount === 'number' &&
+        Number.isSafeInteger(trace.jev.jevCandidateCount) &&
+        trace.jev.jevCandidateCount >= 0
+          ? { jevCandidateCount: trace.jev.jevCandidateCount }
+          : {}),
+        ...(typeof trace.jev.shortlistCount === 'number' &&
+        Number.isSafeInteger(trace.jev.shortlistCount) &&
+        trace.jev.shortlistCount >= 0 &&
+        trace.jev.shortlistCount <= MAX_JEV_OPTIONS
+          ? { shortlistCount: trace.jev.shortlistCount }
+          : {}),
+        ...(trace.jev.jevFailureStage !== undefined &&
+        (JEV_FAILURE_STAGES as readonly string[]).includes(trace.jev.jevFailureStage)
+          ? { jevFailureStage: trace.jev.jevFailureStage }
+          : {}),
         ...(trace.jev.budgetCap === 'state-chars' ||
         trace.jev.budgetCap === 'head' ||
         trace.jev.budgetCap === 'rendered' ||

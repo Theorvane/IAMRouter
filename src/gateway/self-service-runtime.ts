@@ -100,6 +100,7 @@ import {
 } from '../routing/reviewed-routing-quality.ts';
 import {
   createRoutingTraceStore,
+  type JevDecisionSummary,
   type JevJudgmentSummary,
   type RoutingTraceStore,
   redactRoutingTraceForSelf,
@@ -113,6 +114,7 @@ import {
   type AUDIT_HTTP404_CONTENT_TYPE_CLASSES,
   AUDIT_HTTP404_DIAGNOSTIC_REASONS,
   type AUDIT_HTTP404_RETRY_BLOCKED_BY,
+  type JevFailureStage,
 } from '../shared/audit/event-projection.ts';
 import {
   createJevSelectionEvidenceStore,
@@ -180,7 +182,10 @@ export interface SelfServiceRuntimePorts {
   readonly now: () => number;
   readonly httpsRequest?: HttpsRequestPort;
   readonly resolveHost?: ProviderAddressResolver;
-  readonly loadJevChoice?: (signal: AbortSignal) => Promise<ManagementJevChoicePort | undefined>;
+  readonly loadJevChoice?: (
+    signal: AbortSignal,
+    onFailureStage?: (stage: JevFailureStage) => void,
+  ) => Promise<ManagementJevChoicePort | undefined>;
   readonly random?: () => number;
   readonly targetStateStore?: RoutingTargetStateStore;
   readonly traceStore?: RoutingTraceStore;
@@ -1718,44 +1723,98 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
 
     async function loadResearchJevClient(
       decisionSignal: AbortSignal,
+      onFailureStage?: (stage: JevFailureStage) => void,
     ): Promise<ManagementJevChoicePort | undefined> {
-      if (ports.loadJevChoice)
-        return await waitForStreamOperation(ports.loadJevChoice(decisionSignal), decisionSignal);
-      const store = createPostgresBuiltinJevConfigStore({
-        connection,
-        wrappingKeyFile: ports.wrappingKeyFile,
-        now,
-      });
-      const schema = await connection.query(
-        "SELECT to_regclass('management_jev_config') IS NOT NULL AS exists",
-        [],
-      );
-      const config = (schema.rows[0] as { exists?: boolean } | undefined)?.exists
-        ? await waitForStreamOperation(store.get(), decisionSignal)
-        : undefined;
-      if (!config) return ports.jevChoice;
-      if (config.enabled && config.tokenConfigured)
-        return createConfiguredJevChoiceClient({
-          ...config,
-          resolveToken: () =>
-            connection.transaction(async (tx) => {
-              await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-              const bound = createPostgresBuiltinJevConfigStore({
-                connection: { transaction: (callback) => callback(tx) },
-                wrappingKeyFile: ports.wrappingKeyFile,
-                now,
-              });
-              const current = await bound.get();
-              if (decisionSignal.aborted || canonical(current) !== canonical(config))
-                throw new SelfServiceError(503);
-              const token = await bound.resolveToken();
-              if (decisionSignal.aborted) throw new SelfServiceError(503);
-              return token;
-            }),
-          ...(ports.httpsRequest ? { httpsRequest: ports.httpsRequest } : {}),
-          ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
+      if (ports.loadJevChoice) {
+        try {
+          return await waitForStreamOperation(
+            ports.loadJevChoice(decisionSignal, onFailureStage),
+            decisionSignal,
+          );
+        } catch (error) {
+          onFailureStage?.(
+            decisionSignal.aborted ? (signal.aborted ? 'abort' : 'timeout') : 'unknown',
+          );
+          throw error;
+        }
+      }
+      let stage: JevFailureStage = 'config-read';
+      try {
+        if (decisionSignal.aborted) {
+          stage = signal.aborted ? 'abort' : 'timeout';
+          throw new SelfServiceError(503);
+        }
+        const store = createPostgresBuiltinJevConfigStore({
+          connection,
+          wrappingKeyFile: ports.wrappingKeyFile,
+          now,
         });
-      return undefined;
+        const schema = await connection.query(
+          "SELECT to_regclass('management_jev_config') IS NOT NULL AS exists",
+          [],
+        );
+        if (decisionSignal.aborted) {
+          stage = signal.aborted ? 'abort' : 'timeout';
+          throw new SelfServiceError(503);
+        }
+        const config = (schema.rows[0] as { exists?: boolean } | undefined)?.exists
+          ? await waitForStreamOperation(store.get(), decisionSignal)
+          : undefined;
+        if (decisionSignal.aborted) {
+          stage = signal.aborted ? 'abort' : 'timeout';
+          throw new SelfServiceError(503);
+        }
+        if (!config) return ports.jevChoice;
+        if (config.enabled && config.tokenConfigured) {
+          stage = 'endpoint';
+          return createConfiguredJevChoiceClient({
+            ...config,
+            resolveToken: async () => {
+              let tokenStage: JevFailureStage = 'credential-snapshot';
+              try {
+                if (decisionSignal.aborted) {
+                  tokenStage = signal.aborted ? 'abort' : 'timeout';
+                  throw new SelfServiceError(503);
+                }
+                return await connection.transaction(async (tx) => {
+                  await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+                  const bound = createPostgresBuiltinJevConfigStore({
+                    connection: { transaction: (callback) => callback(tx) },
+                    wrappingKeyFile: ports.wrappingKeyFile,
+                    now,
+                  });
+                  const current = await bound.get();
+                  if (decisionSignal.aborted) {
+                    tokenStage = signal.aborted ? 'abort' : 'timeout';
+                    throw new SelfServiceError(503);
+                  }
+                  if (canonical(current) !== canonical(config)) {
+                    onFailureStage?.('credential-snapshot');
+                    throw new SelfServiceError(503);
+                  }
+                  tokenStage = 'credential-read';
+                  const token = await bound.resolveToken();
+                  if (decisionSignal.aborted) {
+                    tokenStage = signal.aborted ? 'abort' : 'timeout';
+                    throw new SelfServiceError(503);
+                  }
+                  if (token === undefined) onFailureStage?.('credential-read');
+                  return token;
+                });
+              } catch (error) {
+                onFailureStage?.(tokenStage);
+                throw error;
+              }
+            },
+            ...(ports.httpsRequest ? { httpsRequest: ports.httpsRequest } : {}),
+            ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
+          });
+        }
+        return undefined;
+      } catch (error) {
+        onFailureStage?.(stage);
+        throw error;
+      }
     }
 
     // Read the unconsumed plan in one batch. A 402 on any model covers only
@@ -3058,67 +3117,135 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               selectDetailed: async (
                 candidates: readonly StrategyCandidate[],
               ): Promise<StrategySelectionResult> => {
-                const fallback = {
-                  outcome: 'error' as const,
-                  choice: null,
-                  fallbackStrategy: 'priority' as const,
-                  fallbackReason: 'jev-error',
+                const stageTracker: { stage?: JevFailureStage } = {};
+                const noteStage = (stage: JevFailureStage) => {
+                  stageTracker.stage ??= stage;
                 };
-                if (isToolContinuationRequest(request))
-                  return { jevDecision: { ...fallback, outcome: 'tool-continuation' } };
-                if (candidates.length <= 1)
+                const skipDecision = (
+                  outcome: 'single-candidate' | 'tool-continuation',
+                ): StrategySelectionResult => ({
+                  jevDecision: {
+                    outcome,
+                    choice: null,
+                    fallbackStrategy: 'priority',
+                    fallbackReason: outcome,
+                  },
+                });
+                const failureDecision = (
+                  stage: JevFailureStage,
+                  outcome: 'error' | 'timeout' = 'error',
+                ): StrategySelectionResult => ({
+                  jevDecision: {
+                    outcome,
+                    choice: null,
+                    fallbackStrategy: 'priority',
+                    fallbackReason: outcome === 'timeout' ? 'timeout' : 'jev-error',
+                    jevFailureStage: stage,
+                  },
+                });
+                const finalize = (
+                  decision: JevDecisionSummary,
+                  timeoutAbort: boolean,
+                ): StrategySelectionResult => {
+                  const failed = decision.outcome === 'error' || decision.outcome === 'timeout';
+                  let normalized: JevDecisionSummary = decision;
+                  if (failed) {
+                    let stage = stageTracker.stage ?? decision.jevFailureStage;
+                    if (timeoutAbort && stage === 'abort') stage = 'timeout';
+                    const resolvedStage: JevFailureStage = stage ?? 'unknown';
+                    if (resolvedStage !== decision.jevFailureStage)
+                      normalized = { ...decision, jevFailureStage: resolvedStage };
+                  }
                   return {
-                    jevDecision: { ...fallback, outcome: 'single-candidate' },
+                    ...(normalized.outcome === 'selected' &&
+                    normalized.choice &&
+                    candidates.some((c) => c.id === normalized.choice)
+                      ? { candidateId: normalized.choice }
+                      : {}),
+                    jevDecision: normalized,
                   };
+                };
+                if (isToolContinuationRequest(request)) return skipDecision('tool-continuation');
+                if (candidates.length <= 1) return skipDecision('single-candidate');
+                const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+                const timeoutAbort = () => decisionSignal.aborted && !signal.aborted;
+                let client: ManagementJevChoicePort | undefined;
                 try {
-                  const decisionSignal = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
-                  const client = await waitForStreamOperation(
-                    loadResearchJevClient(decisionSignal),
+                  client = await waitForStreamOperation(
+                    loadResearchJevClient(decisionSignal, noteStage),
                     decisionSignal,
                   );
-                  if (!client) return { jevDecision: fallback };
-                  const baseState = buildJevRequestState({
+                } catch {
+                  if (decisionSignal.aborted) noteStage(signal.aborted ? 'abort' : 'timeout');
+                  else noteStage('unknown');
+                  const timeout = timeoutAbort();
+                  return failureDecision(
+                    stageTracker.stage ?? (timeout ? 'timeout' : 'abort'),
+                    timeout ? 'timeout' : 'error',
+                  );
+                }
+                if (!client) {
+                  noteStage('client-missing');
+                  return failureDecision('client-missing');
+                }
+                let baseState: ReturnType<typeof buildJevRequestState>;
+                let evidence: Record<string, JevOptionEvidence>;
+                try {
+                  baseState = buildJevRequestState({
                     request,
                     sharePrompt: router.sharePrompt,
                   });
-                  const evidence: Record<string, JevOptionEvidence> = {};
+                  evidence = {};
                   for (const candidate of candidates) {
                     evidence[candidate.id] = {
                       ...buildEvidenceFor(candidate.id),
                       ...(cacheWarmByModelId.get(candidate.id) === true ? { cacheWarm: true } : {}),
                     };
                   }
-                  const decision = await waitForStreamOperation(
-                    client.decide({
-                      route: {
-                        id: router.id,
-                        alias: router.id,
-                        strategy: 'jev',
-                        candidates: [],
-                        research: { enabled: true, sharePrompt: router.sharePrompt },
-                      },
-                      candidates,
-                      requestState: {
-                        ...baseState,
-                        ...(routingQualityEnforcementEnabled ? { task: evidenceTask } : {}),
-                        evidence,
-                      },
-                      compact: true,
-                      signal: decisionSignal,
-                      now,
-                    }),
-                    decisionSignal,
-                  );
-                  return {
-                    ...(decision.outcome === 'selected' &&
-                    decision.choice &&
-                    candidates.some((c) => c.id === decision.choice)
-                      ? { candidateId: decision.choice }
-                      : {}),
-                    jevDecision: decision,
-                  };
                 } catch {
-                  return { jevDecision: fallback };
+                  noteStage('state');
+                  return failureDecision('state');
+                }
+                let completed: JevDecisionSummary | undefined;
+                try {
+                  const decisionPromise = client.decide({
+                    route: {
+                      id: router.id,
+                      alias: router.id,
+                      strategy: 'jev',
+                      candidates: [],
+                      research: { enabled: true, sharePrompt: router.sharePrompt },
+                    },
+                    candidates,
+                    requestState: {
+                      ...baseState,
+                      ...(routingQualityEnforcementEnabled ? { task: evidenceTask } : {}),
+                      evidence,
+                    },
+                    compact: true,
+                    signal: decisionSignal,
+                    now,
+                  });
+                  const decision = await waitForStreamOperation(
+                    decisionPromise,
+                    decisionSignal,
+                    (value) => {
+                      completed = value;
+                    },
+                  );
+                  return finalize(decision, timeoutAbort());
+                } catch {
+                  if (completed === undefined && decisionSignal.aborted) {
+                    // Give an abort-aware strategy one turn to return its completed observation.
+                    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                  }
+                  if (completed !== undefined) return finalize(completed, timeoutAbort());
+                  if (decisionSignal.aborted) {
+                    const stage: JevFailureStage = signal.aborted ? 'abort' : 'timeout';
+                    return failureDecision(stage, timeoutAbort() ? 'timeout' : 'error');
+                  }
+                  noteStage(stageTracker.stage ?? 'unknown');
+                  return failureDecision(stageTracker.stage ?? 'unknown');
                 }
               },
             }

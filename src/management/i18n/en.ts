@@ -1764,6 +1764,9 @@ export const en = {
   'playground.notTried': 'Not tried',
   'playground.jevChose': 'Jev chose {{choice}}',
   'playground.jevNoChoice': 'Jev made no choice, so the fallback order was used',
+  'playground.jevSkip.single-candidate': 'Jev was skipped: only one eligible candidate remained.',
+  'playground.jevSkip.tool-continuation':
+    'Jev was skipped for this tool continuation; the fallback order was used.',
   'playground.strategy.priority': 'Priority order',
   'playground.strategy.weighted': 'Weighted',
   'playground.strategy.latency': 'Fastest first',

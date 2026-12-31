@@ -1,6 +1,6 @@
 import type { JevBudgetCap } from '../routing/jev-limits.ts';
 import type { JevShortlistSummary } from '../routing/routing-trace.ts';
-import type { OwnedJevFallbackReason } from '../shared/audit/event-projection.ts';
+import type { JevFailureStage, OwnedJevFallbackReason } from '../shared/audit/event-projection.ts';
 import type { AuditAttribution } from './attribution.ts';
 
 type OwnedRoutingAuditBase = AuditAttribution & {
@@ -29,6 +29,9 @@ export type OwnedRoutingAuditEvent = OwnedRoutingAuditBase &
         readonly latencyMs?: number;
         readonly firstRejectedCount?: number;
         readonly budgetCap?: JevBudgetCap;
+        readonly jevCandidateCount?: number;
+        readonly shortlistCount?: number;
+        readonly jevFailureStage?: JevFailureStage;
       }
     | {
         readonly kind: 'owned-denied';

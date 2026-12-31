@@ -1961,6 +1961,15 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
       'rate-limited',
     ];
     const jevReason = trace?.jev?.fallbackReason;
+    const jevSkip =
+      trace?.jev !== undefined
+        ? trace.jev.outcome === 'single-candidate' || trace.jev.outcome === 'tool-continuation'
+          ? trace.jev.outcome
+          : trace.jev.outcome !== 'selected' &&
+              (jevReason === 'single-candidate' || jevReason === 'tool-continuation')
+            ? jevReason
+            : undefined
+        : undefined;
     const jevStatus = trace?.jev?.httpStatus;
     const jevReasonStatus =
       jevReason === 'invalid-request' && (jevStatus === 400 || jevStatus === 422)
@@ -2013,10 +2022,15 @@ export function mountPlaygroundPanel(env: PlaygroundPanelEnv) {
               '',
               trace.jev.outcome === 'selected' && trace.jev.choice
                 ? t('playground.jevChose', { choice: trace.jev.choice })
-                : t('playground.jevNoChoice'),
+                : jevSkip !== undefined
+                  ? t(`playground.jevSkip.${jevSkip}`)
+                  : t('playground.jevNoChoice'),
             )
           : undefined,
-        trace?.jev?.outcome !== 'selected' && jevReason && jevReasons.includes(jevReason)
+        trace?.jev?.outcome !== 'selected' &&
+          jevSkip === undefined &&
+          jevReason &&
+          jevReasons.includes(jevReason)
           ? say(
               'span',
               '',

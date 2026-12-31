@@ -1,3 +1,4 @@
+import type { JevFailureStage } from '../shared/audit/event-projection.ts';
 import { roundRobinByAccount } from './account-diversity.ts';
 import { cacheWarmPreferred } from './cache-affinity.ts';
 import {
@@ -147,6 +148,7 @@ export interface JevStrategyConfig {
     request: JevChoiceRequest,
     signal: AbortSignal,
     onHttpStatus?: (status: number) => void,
+    onFailureStage?: (stage: JevFailureStage) => void,
   ) => Promise<unknown>;
   /** Missing decoder fails closed. The server does not promise a stable success schema. */
   readonly decode?: (response: unknown, options: readonly string[]) => string | undefined;
@@ -395,6 +397,7 @@ interface CompactShortlistResult {
   readonly candidates?: readonly StrategyCandidate[];
   readonly options?: readonly string[];
   readonly shortlist?: JevShortlistSummary;
+  readonly shortlistCount?: number;
   readonly state?: string;
   readonly labelToCandidate?: ReadonlyMap<string, string>;
   readonly budgetCap?: JevBudgetCap;
@@ -558,6 +561,7 @@ function selectCompactJevShortlist(
         invalidOptionCount > 0 && group.length - invalidOptionCount < MIN_JEV_OPTIONS
           ? 'invalid-options'
           : 'state-limit',
+      shortlistCount: picked.length,
       ...(shortlist ? { shortlist } : {}),
       ...(budgetCap ? { budgetCap } : {}),
       ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
@@ -588,6 +592,7 @@ function selectCompactJevShortlist(
     ok: true,
     candidates: picked,
     options: pickedLabels,
+    shortlistCount: picked.length,
     ...(shortlist ? { shortlist } : {}),
     state: finalState,
     labelToCandidate,
@@ -602,6 +607,7 @@ export type JevShortlistResult =
       readonly ok: true;
       readonly candidates: readonly StrategyCandidate[];
       readonly options: readonly string[];
+      readonly shortlistCount: number;
       readonly shortlist?: JevShortlistSummary;
       readonly budgetCap?: JevBudgetCap;
       readonly firstRejectedCount?: number;
@@ -609,6 +615,7 @@ export type JevShortlistResult =
   | {
       readonly ok: false;
       readonly reason: 'invalid-options' | 'state-limit';
+      readonly shortlistCount?: number;
       readonly shortlist?: JevShortlistSummary;
       readonly budgetCap?: JevBudgetCap;
       readonly firstRejectedCount?: number;
@@ -657,7 +664,12 @@ export function selectJevShortlist(
       maxWireStateChars: validatedMaxWireStateChars,
     })
   ) {
-    return { ok: true, candidates, options: allOptions };
+    return {
+      ok: true,
+      candidates,
+      options: allOptions,
+      shortlistCount: candidates.length,
+    };
   }
 
   const ordered = administratorOrder(validCandidates);
@@ -712,6 +724,7 @@ export function selectJevShortlist(
     return {
       ok: false,
       reason: skipReason,
+      shortlistCount: picked.length,
       ...(candidates.length >= 2 && picked.length < candidates.length ? { shortlist } : {}),
       ...(budgetCap ? { budgetCap } : {}),
       ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
@@ -721,6 +734,7 @@ export function selectJevShortlist(
     ok: true,
     candidates: picked,
     options: pickedOptions,
+    shortlistCount: picked.length,
     shortlist,
     ...(budgetCap ? { budgetCap } : {}),
     ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
@@ -791,21 +805,43 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
         jevDecision: { outcome: 'disabled', choice: null, fallbackStrategy },
       };
     }
-    if (candidates.length <= 1) {
+    let failureStage: JevFailureStage | undefined;
+    const noteFailureStage = (stage: JevFailureStage) => {
+      failureStage ??= stage;
+    };
+    const skipDecision = (outcome: 'single-candidate' | 'tool-continuation') => ({
+      jevDecision: {
+        outcome,
+        choice: null,
+        fallbackStrategy,
+        fallbackReason: outcome,
+      },
+    });
+    if (requestState?.signals.isToolContinuation === true && skipToolContinuation !== false)
+      return skipDecision('tool-continuation');
+    if (candidates.length <= 1) return skipDecision('single-candidate');
+    let effectiveState: JevRequestState | undefined;
+    try {
+      effectiveState = requestState ?? resolveRequestState?.();
+    } catch {
       return {
-        jevDecision: { outcome: 'single-candidate', choice: null, fallbackStrategy },
+        jevDecision: {
+          outcome: 'error',
+          choice: null,
+          fallbackStrategy,
+          fallbackReason: 'jev-error',
+          jevFailureStage: 'state',
+        },
       };
     }
-    const effectiveState = requestState ?? resolveRequestState?.();
     if (effectiveState?.signals.isToolContinuation === true && skipToolContinuation !== false) {
-      return {
-        jevDecision: { outcome: 'tool-continuation', choice: null, fallbackStrategy },
-      };
+      return skipDecision('tool-continuation');
     }
     let legacyBaseState: Omit<JevStructuredChoiceState, 'candidates'> | undefined;
     let selectedCandidates: readonly StrategyCandidate[];
     let options: readonly string[];
     let shortlist: JevShortlistSummary | undefined;
+    let shortlistCount: number | undefined;
     let compactState: string | undefined;
     let labelToCandidate: ReadonlyMap<string, string> | undefined;
     let budgetCap: JevBudgetCap | undefined;
@@ -822,17 +858,20 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       firstRejectedCount = result.firstRejectedCount;
       compactSelection = result.selection;
       if (result.reason === 'single-candidate' && !result.ok) {
-        return {
-          jevDecision: { outcome: 'single-candidate', choice: null, fallbackStrategy },
-        };
+        return skipDecision('single-candidate');
       }
       if (!result.ok || !result.candidates || !result.options || !result.state) {
+        const fallbackReason = result.reason ?? 'state-limit';
         return {
           jevDecision: {
             outcome: 'error',
             choice: null,
             fallbackStrategy,
-            fallbackReason: result.reason ?? 'state-limit',
+            fallbackReason,
+            jevFailureStage: fallbackReason === 'invalid-options' ? 'shortlist' : 'state',
+            ...(result.shortlistCount !== undefined
+              ? { shortlistCount: result.shortlistCount }
+              : {}),
             ...(result.shortlist ? { shortlist: result.shortlist } : {}),
             ...(budgetCap ? { budgetCap } : {}),
             ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
@@ -842,6 +881,8 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       selectedCandidates = result.candidates;
       options = result.options;
       shortlist = result.shortlist;
+      shortlistCount =
+        result.shortlistCount === undefined ? result.candidates.length : result.shortlistCount;
       compactState = result.state;
       labelToCandidate = result.labelToCandidate;
       const measurement = measureJevPromptBudget({
@@ -859,6 +900,8 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
             choice: null,
             fallbackStrategy,
             fallbackReason: 'state-limit',
+            jevFailureStage: 'state',
+            ...(shortlistCount !== undefined ? { shortlistCount } : {}),
             ...(shortlist ? { shortlist } : {}),
             ...(measurement.cap ? { budgetCap: measurement.cap } : {}),
             ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
@@ -890,6 +933,10 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
             choice: null,
             fallbackStrategy,
             fallbackReason: shortlistResult.reason,
+            jevFailureStage: shortlistResult.reason === 'invalid-options' ? 'shortlist' : 'state',
+            ...(shortlistResult.shortlistCount !== undefined
+              ? { shortlistCount: shortlistResult.shortlistCount }
+              : {}),
             ...(shortlistResult.shortlist ? { shortlist: shortlistResult.shortlist } : {}),
             ...(shortlistResult.budgetCap ? { budgetCap: shortlistResult.budgetCap } : {}),
             ...(shortlistResult.firstRejectedCount !== undefined
@@ -901,11 +948,13 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       selectedCandidates = shortlistResult.candidates;
       options = shortlistResult.options;
       shortlist = shortlistResult.shortlist;
+      shortlistCount = shortlistResult.shortlistCount;
       budgetCap = shortlistResult.budgetCap;
       firstRejectedCount = shortlistResult.firstRejectedCount;
     }
     const withShortlist = {
       ...(shortlist ? { shortlist } : {}),
+      ...(shortlistCount !== undefined ? { shortlistCount } : {}),
       ...(budgetCap ? { budgetCap } : {}),
       ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
     };
@@ -947,6 +996,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           latencyMs: 0,
           fallbackStrategy,
           fallbackReason: 'jev-error',
+          jevFailureStage: 'abort',
           ...telemetryBase,
         },
       };
@@ -973,6 +1023,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           latencyMs: Math.max(0, now() - startedAt),
           fallbackStrategy,
           fallbackReason: 'jev-error',
+          jevFailureStage: 'abort',
           ...(observedHttpStatus !== undefined ? { httpStatus: observedHttpStatus } : {}),
           ...telemetryBase,
         },
@@ -998,6 +1049,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
               latencyMs: Math.max(0, now() - startedAt),
               fallbackStrategy,
               fallbackReason: 'timeout',
+              jevFailureStage: 'timeout',
               ...(observedHttpStatus !== undefined ? { httpStatus: observedHttpStatus } : {}),
               ...telemetryBase,
             },
@@ -1020,7 +1072,9 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           },
           controller.signal,
           noteStatus,
+          noteFailureStage,
         );
+        if (failureStage === undefined) failureStage = 'response';
         const latencyMs = Math.max(0, now() - startedAt);
         const statusField =
           observedHttpStatus !== undefined ? { httpStatus: observedHttpStatus } : {};
@@ -1118,6 +1172,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
                   : {}),
               ...telemetryBase,
               ...(invalidScores || invalidChoice ? { fallbackReason: 'invalid-response' } : {}),
+              ...(outcome === 'error' ? { jevFailureStage: 'response' } : {}),
             };
             return {
               ...(effectiveChoice !== null && outcome === 'selected'
@@ -1165,14 +1220,15 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
             thresholds: _decodedThresholds,
             ...decodedRest
           } = decoded;
+          const resolvedOutcome = validChoice
+            ? 'selected'
+            : decoded.outcome === 'selected'
+              ? 'error'
+              : decoded.outcome;
           const summary: JevDecisionSummary = {
             ...decodedRest,
             ...(decodedOptions !== undefined ? { options: decodedOptions } : {}),
-            outcome: validChoice
-              ? 'selected'
-              : decoded.outcome === 'selected'
-                ? 'error'
-                : decoded.outcome,
+            outcome: resolvedOutcome,
             choice: validChoice,
             latencyMs,
             fallbackStrategy,
@@ -1198,6 +1254,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
             ...(!validChoice && decoded.outcome === 'selected'
               ? { fallbackReason: 'invalid-response' }
               : {}),
+            ...(resolvedOutcome === 'error' ? { jevFailureStage: 'response' } : {}),
           };
           return {
             ...(validChoice ? { candidateId: validChoice } : {}),
@@ -1229,6 +1286,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
                 latencyMs,
                 fallbackStrategy,
                 fallbackReason: 'invalid-response',
+                jevFailureStage: 'response',
                 ...statusField,
                 ...telemetryBase,
               },
@@ -1278,6 +1336,11 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
     } catch (error) {
       const transportFailure = !timedOut && error instanceof JevTransportError ? error : undefined;
       const status = transportFailure?.httpStatus ?? observedHttpStatus;
+      const stage: JevFailureStage = timedOut
+        ? 'timeout'
+        : externalSignal?.aborted
+          ? 'abort'
+          : (failureStage ?? (transportFailure ? 'response' : 'unknown'));
       return {
         jevDecision: {
           outcome: timedOut ? 'timeout' : 'error',
@@ -1285,6 +1348,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           latencyMs: Math.max(0, now() - startedAt),
           fallbackStrategy,
           fallbackReason: timedOut ? 'timeout' : (transportFailure?.reason ?? 'jev-error'),
+          jevFailureStage: stage,
           ...(status !== undefined ? { httpStatus: status } : {}),
           ...telemetryBase,
         },
@@ -1603,6 +1667,7 @@ export interface JevReplyJudgmentRequest {
     request: JevChoiceRequest,
     signal: AbortSignal,
     onHttpStatus?: (status: number) => void,
+    onFailureStage?: (stage: JevFailureStage) => void,
   ) => Promise<unknown>;
 }
 

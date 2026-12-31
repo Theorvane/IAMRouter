@@ -287,6 +287,25 @@ export const OWNED_JEV_FALLBACK_REASONS = [
 
 export type OwnedJevFallbackReason = (typeof OWNED_JEV_FALLBACK_REASONS)[number];
 
+export const JEV_FAILURE_STAGES = [
+  'config-read',
+  'client-missing',
+  'endpoint',
+  'state',
+  'shortlist',
+  'target-resolution',
+  'credential-snapshot',
+  'credential-read',
+  'request-setup',
+  'transport',
+  'response',
+  'abort',
+  'timeout',
+  'unknown',
+] as const;
+
+export type JevFailureStage = (typeof JEV_FAILURE_STAGES)[number];
+
 function ownedHttpStatus(value: unknown): number {
   const status = count(value);
   if (status < 100 || status > 599) throw new InvalidGatewayAuditEvent();
@@ -312,6 +331,18 @@ function optionalMarginNumber(value: unknown): number | null | undefined {
 function optionalBoundedCount(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   return count(value);
+}
+
+function optionalShortlistCount(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const shortlistCount = count(value);
+  if (shortlistCount > MAX_JEV_OPTIONS) throw new InvalidGatewayAuditEvent();
+  return shortlistCount;
+}
+
+function optionalJevFailureStage(value: unknown): JevFailureStage | undefined {
+  if (value === undefined) return undefined;
+  return oneOf(value, JEV_FAILURE_STAGES);
 }
 
 const JEV_BUDGET_CAPS = ['state-chars', 'head', 'rendered', 'options'] as const;
@@ -435,6 +466,9 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
       'latencyMs',
       'firstRejectedCount',
       'budgetCap',
+      'jevCandidateCount',
+      'shortlistCount',
+      'jevFailureStage',
     ] as const;
     const optionalKeys = optionalNames.filter((key) => Object.hasOwn(input, key));
     ownedFields(value, [
@@ -460,6 +494,9 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
     if (Object.hasOwn(input, 'latencyMs')) count(input.latencyMs);
     if (Object.hasOwn(input, 'firstRejectedCount')) count(input.firstRejectedCount);
     if (Object.hasOwn(input, 'budgetCap')) oneOf(input.budgetCap, JEV_BUDGET_CAPS);
+    if (Object.hasOwn(input, 'jevCandidateCount')) count(input.jevCandidateCount);
+    if (Object.hasOwn(input, 'shortlistCount')) optionalShortlistCount(input.shortlistCount);
+    if (Object.hasOwn(input, 'jevFailureStage')) optionalJevFailureStage(input.jevFailureStage);
   } else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
 }
 
@@ -485,6 +522,9 @@ function ownedDetails(event: RecordValue): RecordValue {
     'latencyMs',
     'firstRejectedCount',
     'budgetCap',
+    'jevCandidateCount',
+    'shortlistCount',
+    'jevFailureStage',
   ] as const;
   const selectionOptional =
     event.kind === 'owned-selection'
@@ -548,6 +588,15 @@ function ownedDetails(event: RecordValue): RecordValue {
         : {}),
       ...(Object.hasOwn(event, 'budgetCap')
         ? { budgetCap: oneOf(event.budgetCap, JEV_BUDGET_CAPS) }
+        : {}),
+      ...(Object.hasOwn(event, 'jevCandidateCount')
+        ? { jevCandidateCount: count(event.jevCandidateCount) }
+        : {}),
+      ...(Object.hasOwn(event, 'shortlistCount')
+        ? { shortlistCount: optionalShortlistCount(event.shortlistCount) }
+        : {}),
+      ...(Object.hasOwn(event, 'jevFailureStage')
+        ? { jevFailureStage: optionalJevFailureStage(event.jevFailureStage) }
         : {}),
     };
   return {

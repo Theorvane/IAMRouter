@@ -13,9 +13,12 @@ import {
   isPublicProviderAddress,
   type ProviderAddressResolver,
 } from '../providers/public-endpoint-network.ts';
+import type { JevFailureStage } from '../shared/audit/event-projection.ts';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import type { JevChoiceRequest } from './owned-strategy.ts';
 import type { JevDecisionSummary, StageFallbackStrategy } from './routing-trace.ts';
+
+type JevStageReporter = (stage: JevFailureStage) => void;
 
 export const SANHOUSE_DECISIONS_URL = 'https://jev.sanhouse.kr/v1/decisions';
 export const DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES = 65536;
@@ -316,44 +319,87 @@ export function createSanhouseTransport(ports: {
   request: JevChoiceRequest,
   signal: AbortSignal,
   onHttpStatus?: (status: number) => void,
+  onFailureStage?: JevStageReporter,
 ) => Promise<unknown> {
   const { credentialRef, resolveSecret } = ports;
   const fetcher = ports.fetcher ?? fetch;
   const maxResponseBytes = ports.maxResponseBytes ?? DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES;
   const endpoint = validateSanhouseEndpoint(SANHOUSE_DECISIONS_URL);
-  return async (request, signal, onHttpStatus) => {
+  return async (request, signal, onHttpStatus, onFailureStage) => {
+    let noted: JevFailureStage | undefined;
+    const mark = (stage: JevFailureStage) => {
+      if (noted === undefined) {
+        noted = stage;
+        onFailureStage?.(stage);
+      }
+    };
     try {
+      if (signal.aborted) {
+        mark('abort');
+        throw new Error('Unavailable');
+      }
       if (
-        signal.aborted ||
         !Number.isSafeInteger(maxResponseBytes) ||
         maxResponseBytes < 1 ||
         maxResponseBytes > DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES
-      )
+      ) {
+        mark('request-setup');
         throw new Error('Unavailable');
+      }
       if (!isValidJevOptionList(request?.options)) {
+        mark('shortlist');
         throw new JevTransportError('invalid-request');
       }
-      const key = await resolveSecret(credentialRef);
-      if (!key || /[\p{Cc}]/u.test(key) || signal.aborted) throw new Error('Unavailable');
-      const response = await fetcher(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal,
-        headers: {
-          authorization: `Bearer ${key}`,
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: serializeJevDecisionWireBody(request),
-      });
+      let key: string | undefined;
+      try {
+        key = await resolveSecret(credentialRef);
+      } catch {
+        mark(signal.aborted ? 'abort' : 'credential-read');
+        throw new Error('Unavailable');
+      }
+      if (!key || /[\p{Cc}]/u.test(key) || signal.aborted) {
+        mark(signal.aborted ? 'abort' : 'credential-read');
+        throw new Error('Unavailable');
+      }
+      let body: string;
+      try {
+        body = serializeJevDecisionWireBody(request);
+      } catch {
+        mark(signal.aborted ? 'abort' : 'state');
+        throw new Error('Unavailable');
+      }
+      let response: Response;
+      try {
+        response = await fetcher(endpoint, {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers: {
+            authorization: `Bearer ${key}`,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body,
+        });
+      } catch {
+        mark(signal.aborted ? 'abort' : 'transport');
+        throw new Error('Unavailable');
+      }
       onHttpStatus?.(response.status);
       if (!response.ok) {
+        mark('response');
         await response.body?.cancel().catch(() => undefined);
         throw new JevTransportError(classifyJevHttpStatus(response.status), response.status);
       }
-      return await readBoundedJson(response, maxResponseBytes, signal);
+      try {
+        return await readBoundedJson(response, maxResponseBytes, signal);
+      } catch {
+        mark(signal.aborted ? 'abort' : 'response');
+        throw new Error('Unavailable');
+      }
     } catch (error) {
       if (error instanceof JevTransportError) throw error;
+      if (noted === undefined) mark(signal.aborted ? 'abort' : 'unknown');
       // No raw error, body, credential, or decision state escapes this boundary.
       throw new Error('Jev decision unavailable');
     }
@@ -491,8 +537,20 @@ async function sendPinnedJevHttpsRequest(
   maxResponseBytes: number,
   signal: AbortSignal,
   requestPort: HttpsRequestPort = nativeHttpsRequest,
+  onHeadersStatus?: (status: number) => void,
+  onFailureStage?: JevStageReporter,
 ): Promise<{ readonly status: number; readonly text: string }> {
-  if (signal.aborted) throw new JevAbortedError();
+  if (signal.aborted) {
+    onFailureStage?.('abort');
+    throw new JevAbortedError();
+  }
+  let noted: JevFailureStage | undefined;
+  const mark = (stage: JevFailureStage) => {
+    if (noted === undefined) {
+      noted = stage;
+      onFailureStage?.(stage);
+    }
+  };
   const payload = Buffer.from(payloadJson, 'utf8');
   return await new Promise((resolve, reject) => {
     let settled = false;
@@ -506,10 +564,14 @@ async function sendPinnedJevHttpsRequest(
       incoming?.destroy();
       reject(err);
     };
-    const onAbort = () => fail(new JevAbortedError());
+    const onAbort = () => {
+      mark('abort');
+      fail(new JevAbortedError());
+    };
     const finish = (value: { readonly status: number; readonly text: string }) => {
       if (settled) return;
       if (signal.aborted) {
+        mark('abort');
         fail(new JevAbortedError());
         return;
       }
@@ -546,25 +608,33 @@ async function sendPinnedJevHttpsRequest(
         },
         (response) => {
           incoming = response;
-          response.on('error', () => fail(new Error('Upstream error')));
+          response.on('error', () => {
+            mark(signal.aborted ? 'abort' : 'response');
+            fail(new Error('Upstream error'));
+          });
           if (settled || signal.aborted) {
             response.destroy();
+            mark('abort');
             fail(new JevAbortedError());
             return;
           }
           const status = response.statusCode ?? 0;
           if (!Number.isSafeInteger(status) || status < 100 || status > 599) {
+            mark('response');
             response.destroy();
             fail(new Error('Invalid status'));
             return;
           }
+          onHeadersStatus?.(status);
           if (status >= 300 && status < 400) {
+            mark('response');
             response.destroy();
             outgoing?.destroy();
             fail(new JevRedirectError());
             return;
           }
           if (status < 200 || status >= 300) {
+            mark('response');
             response.destroy();
             outgoing?.destroy();
             finish({ status, text: '' });
@@ -574,6 +644,7 @@ async function sendPinnedJevHttpsRequest(
           if (typeof declared === 'string') {
             const length = Number(declared);
             if (Number.isFinite(length) && length > maxResponseBytes) {
+              mark('response');
               response.destroy();
               outgoing?.destroy();
               fail(new JevOversizedError());
@@ -585,18 +656,23 @@ async function sendPinnedJevHttpsRequest(
           response.on('data', (chunk: unknown) => {
             if (settled) return;
             if (signal.aborted) {
+              mark('abort');
               fail(new JevAbortedError());
               return;
             }
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
             totalBytes += buf.byteLength;
             if (totalBytes > maxResponseBytes) {
+              mark('response');
               fail(new JevOversizedError());
               return;
             }
             chunks.push(Buffer.from(buf));
           });
-          response.on('aborted', () => fail(new Error('Upstream aborted')));
+          response.on('aborted', () => {
+            mark(signal.aborted ? 'abort' : 'response');
+            fail(new Error('Upstream aborted'));
+          });
           response.on('end', () => {
             try {
               const decoded = new TextDecoder('utf-8', { fatal: true }).decode(
@@ -604,18 +680,24 @@ async function sendPinnedJevHttpsRequest(
               );
               finish({ status, text: decoded });
             } catch {
+              mark('response');
               fail(new Error('Invalid UTF-8'));
             }
           });
         },
       );
-      outgoing.on('error', () => fail(new Error('Connection error')));
+      outgoing.on('error', () => {
+        mark(signal.aborted ? 'abort' : 'transport');
+        fail(new Error('Connection error'));
+      });
       if (signal.aborted) {
+        mark('abort');
         fail(new JevAbortedError());
         return;
       }
       outgoing.end(payload);
     } catch {
+      mark('request-setup');
       fail(new Error('Request setup error'));
     }
   });
@@ -638,6 +720,7 @@ export function createValidatedJevTransport(ports: {
   request: JevChoiceRequest,
   signal: AbortSignal,
   onHttpStatus?: (status: number) => void,
+  onFailureStage?: JevStageReporter,
 ) => Promise<unknown> {
   const parsed = new URL(ports.endpointUrl);
   if (
@@ -660,58 +743,127 @@ export function createValidatedJevTransport(ports: {
       ? (hostname) => lookup(hostname, { all: true, verbatim: true })
       : undefined);
 
-  return async (request, signal, onHttpStatus) => {
+  return async (request, signal, onHttpStatus, onFailureStage) => {
+    let noted: JevFailureStage | undefined;
+    const mark = (stage: JevFailureStage) => {
+      if (noted === undefined) {
+        noted = stage;
+        onFailureStage?.(stage);
+      }
+    };
     try {
+      if (signal.aborted) {
+        mark('abort');
+        throw new Error('Unavailable');
+      }
       if (
-        signal.aborted ||
         !Number.isSafeInteger(maxResponseBytes) ||
         maxResponseBytes < 1 ||
         maxResponseBytes > DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES
       ) {
+        mark('request-setup');
         throw new Error('Unavailable');
       }
       if (!isValidJevOptionList(request?.options)) {
+        mark('shortlist');
         throw new JevTransportError('invalid-request');
       }
-      const pinned = await resolvePinnedJevTarget(endpoint, signal, resolveHost);
-      const key = await ports.resolveSecret();
-      if (!key || /[\s\p{Cc}]/u.test(key) || signal.aborted) throw new Error('Unavailable');
-      const wireBody = serializeJevDecisionWireBody(request);
+      let pinned: PinnedJevTarget | undefined;
+      try {
+        pinned = await resolvePinnedJevTarget(endpoint, signal, resolveHost);
+      } catch (error) {
+        mark(error instanceof JevAbortedError || signal.aborted ? 'abort' : 'target-resolution');
+        throw error;
+      }
+      let key: string | undefined;
+      try {
+        key = await ports.resolveSecret();
+      } catch {
+        mark(signal.aborted ? 'abort' : 'credential-read');
+        throw new Error('Unavailable');
+      }
+      if (!key || /[\s\p{Cc}]/u.test(key) || signal.aborted) {
+        mark(signal.aborted ? 'abort' : 'credential-read');
+        throw new Error('Unavailable');
+      }
+      let wireBody: string;
+      try {
+        wireBody = serializeJevDecisionWireBody(request);
+      } catch {
+        mark(signal.aborted ? 'abort' : 'state');
+        throw new Error('Unavailable');
+      }
       if (ports.fetcher === undefined) {
-        if (!pinned) throw new Error('Unavailable');
-        const res = await sendPinnedJevHttpsRequest(
-          pinned,
-          wireBody,
-          key,
-          maxResponseBytes,
-          signal,
-          ports.httpsRequest ?? nativeHttpsRequest,
-        );
-        onHttpStatus?.(res.status);
+        if (!pinned) {
+          mark('target-resolution');
+          throw new Error('Unavailable');
+        }
+        let res: { readonly status: number; readonly text: string };
+        try {
+          res = await sendPinnedJevHttpsRequest(
+            pinned,
+            wireBody,
+            key,
+            maxResponseBytes,
+            signal,
+            ports.httpsRequest ?? nativeHttpsRequest,
+            onHttpStatus,
+            mark,
+          );
+        } catch (error) {
+          if (noted === undefined)
+            mark(
+              error instanceof JevAbortedError || signal.aborted
+                ? 'abort'
+                : error instanceof JevRedirectError || error instanceof JevOversizedError
+                  ? 'response'
+                  : 'transport',
+            );
+          throw error;
+        }
         if (res.status < 200 || res.status >= 300) {
+          mark('response');
           throw new JevTransportError(classifyJevHttpStatus(res.status), res.status);
         }
-        return JSON.parse(res.text) as unknown;
+        try {
+          return JSON.parse(res.text) as unknown;
+        } catch {
+          mark('response');
+          throw new Error('Unavailable');
+        }
       }
-      const response = await ports.fetcher(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        signal,
-        headers: {
-          authorization: `Bearer ${key}`,
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: wireBody,
-      });
+      let response: Response;
+      try {
+        response = await ports.fetcher(endpoint, {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers: {
+            authorization: `Bearer ${key}`,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: wireBody,
+        });
+      } catch {
+        mark(signal.aborted ? 'abort' : 'transport');
+        throw new Error('Unavailable');
+      }
       onHttpStatus?.(response.status);
       if (!response.ok) {
+        mark('response');
         await response.body?.cancel().catch(() => undefined);
         throw new JevTransportError(classifyJevHttpStatus(response.status), response.status);
       }
-      return await readBoundedJson(response, maxResponseBytes, signal);
+      try {
+        return await readBoundedJson(response, maxResponseBytes, signal);
+      } catch {
+        mark(signal.aborted ? 'abort' : 'response');
+        throw new Error('Unavailable');
+      }
     } catch (error) {
       if (error instanceof JevTransportError) throw error;
+      if (noted === undefined) mark(signal.aborted ? 'abort' : 'unknown');
       // No raw error, body, credential, or decision state escapes this boundary.
       throw new Error('Jev decision unavailable');
     }
