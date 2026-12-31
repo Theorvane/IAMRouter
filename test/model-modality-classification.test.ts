@@ -515,7 +515,6 @@ test('P1-2: chat-style model IDs classify as chat without false non-chat blocks'
     'openchat-3.5',
     'prime-intellect/intellect-3',
     'google/codegemma-7b',
-    'openai/gpt-oss-safeguard-20b',
     'qwen2-audio-7b-instruct',
   ]) {
     const result = classifyModelId(id);
@@ -774,6 +773,111 @@ test('live non-chat Google/Mistral IDs are excluded before provider trust and fa
     const classification = classifyModelId(id, 'nvidia');
     assert.equal(classification.modality, 'chat', id);
     assert.equal(isModelChatEligible(classification, id), true, id);
+  }
+});
+
+test('live non-chat leaks from router/custom-1 and FIM completion are excluded before provider trust', () => {
+  const liveNonChat = [
+    ['openai', 'meta-llama/llama-prompt-guard-2-22m'],
+    ['openai', 'meta-llama/llama-prompt-guard-2-86m'],
+    ['openai', 'openai/gpt-oss-safeguard-20b'],
+    ['openai', 'nano-banana-pro-preview'],
+    ['google', 'gemini-3.5-transcribe'],
+    ['google', 'gemini-2.5-computer-use-preview-10-2025'],
+    ['openai', 'deep-research-preview-04-2026'],
+    ['openai', 'deep-research-max-preview-04-2026'],
+    ['google', 'gemini-robotics-er-2-preview'],
+    ['mistral', 'mistral-code-fim-latest'],
+  ] as const;
+  for (const [provider, id] of liveNonChat) {
+    assert.equal(isExcludedNonChatLiveModelId(id), true, id);
+    const lastSlash = id.lastIndexOf('/');
+    const bare = lastSlash >= 0 ? id.slice(lastSlash + 1) : id;
+    for (const variant of [id, `models/${id}`, `acme/${bare}`]) {
+      assert.equal(isExcludedNonChatLiveModelId(variant), true, variant);
+      const classification = classifyModelId(variant, provider);
+      assert.notEqual(classification.modality, 'chat', variant);
+      assert.equal(
+        isModelChatEligible(
+          { modality: 'chat', classificationSource: 'provider', outputModalities: ['text'] },
+          variant,
+        ),
+        false,
+        variant,
+      );
+    }
+    const bareClassification = classifyModelId(id, provider);
+    assert.notEqual(bareClassification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(bareClassification, id), false, id);
+    assert.equal(isModelChatEligible(bareClassification, id, true), false, id);
+    const catalog = classifyCatalogEntry(
+      provider === 'google' ? 'google' : 'openai',
+      id,
+      provider === 'google'
+        ? {
+            name: `models/${id}`,
+            supportedGenerationMethods: ['generateContent'],
+            architecture: {
+              input_modalities: ['text'],
+              output_modalities: ['text'],
+            },
+          }
+        : {
+            id,
+            capabilities: { chat: true },
+            architecture: {
+              input_modalities: ['text'],
+              output_modalities: ['text'],
+            },
+          },
+      provider,
+    );
+    assert.notEqual(catalog.modality, 'chat', `${provider}:${id} catalog`);
+    assert.equal(isModelChatEligible(catalog, id), false, `${provider}:${id} catalog`);
+  }
+
+  for (const [provider, id] of [
+    ['openai', 'openai/gpt-oss-20b'],
+    ['openai', 'openai/gpt-oss-120b'],
+    ['openai', 'meta/llama-3.3-70b-instruct'],
+    ['openai', 'allam-2-7b'],
+    ['openai', 'deepseek-v4.1-flash'],
+    ['openai', 'mistral-large-latest'],
+    ['openai', 'codestral-latest'],
+    ['openai', 'acme/lyrian-chat'],
+    ['google', 'gemini-2.5-flash'],
+    ['google', 'gemini-2.5-pro'],
+    ['google', 'gemini-3.5-flash'],
+    ['google', 'gemini-lively-chat'],
+  ] as const) {
+    assert.equal(isExcludedNonChatLiveModelId(id), false, id);
+    const classification = classifyModelId(id, provider);
+    assert.equal(classification.modality, 'chat', id);
+    assert.equal(isModelChatEligible(classification, id), true, id);
+  }
+
+  // Delimited family controls: exact prefix before a boundary only.
+  for (const id of [
+    'nano-banana-pro-preview',
+    'nano-banana-2',
+    'gemini-nano-banana-3',
+    'llama-prompt-guard-2-22m',
+    'gpt-oss-safeguard-20b',
+    'deep-research-preview-04-2026',
+    'gemini-9-transcribe',
+    'gemini-9-computer-use-preview',
+    'gemini-robotics-er-2-preview',
+    'mistral-code-fim-latest',
+  ]) {
+    assert.equal(isExcludedNonChatLiveModelId(id), true, id);
+  }
+  for (const id of [
+    'nano-banana-chat-test',
+    'my-nano-banana-chat',
+    'plain-nano-banana-chat-model',
+    'not-llama-prompt-guard-chat',
+  ]) {
+    assert.equal(isExcludedNonChatLiveModelId(id), false, id);
   }
 });
 

@@ -737,9 +737,21 @@ const EXCLUDED_NON_CHAT_LIVE_MODEL_IDS = new Set<string>([
   'lyria-4',
   'voxtral-small-2507',
   'voxtral-small-latest',
+  'llama-prompt-guard-2-22m',
+  'llama-prompt-guard-2-86m',
+  'gpt-oss-safeguard-20b',
+  'nano-banana-pro-preview',
+  'gemini-3.5-transcribe',
+  'gemini-2.5-computer-use-preview-10-2025',
+  'deep-research-preview-04-2026',
+  'deep-research-max-preview-04-2026',
+  'gemini-robotics-er-2-preview',
+  'mistral-code-fim-latest',
 ]);
 const EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY =
-  /^(?:gemini-live|gemini-nano-banana|lyria)(?:$|[-_./:])/u;
+  /^(?:(?:gemini-live|lyria|llama-prompt-guard|gpt-oss-safeguard|deep-research|gemini-robotics|mistral-code-fim)(?:$|[-_./:])|(?:gemini-nano-banana|nano-banana)(?:$|[-_./:])(?!chat(?:$|[-_./:])))/u;
+const EXCLUDED_NON_CHAT_LIVE_MODEL_SPECIALIST_FAMILY =
+  /^gemini-[a-z0-9][a-z0-9.-]*-(?:transcribe|computer-use)(?:$|[-_./:])/u;
 
 /**
  * One shared exclusion list for live non-chat IDs that must not inherit chat from
@@ -753,7 +765,8 @@ export function isExcludedNonChatLiveModelId(upstreamModelId: string): boolean {
   if (!normalized) return false;
   return (
     EXCLUDED_NON_CHAT_LIVE_MODEL_IDS.has(normalized) ||
-    EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY.test(normalized)
+    EXCLUDED_NON_CHAT_LIVE_MODEL_FAMILY.test(normalized) ||
+    EXCLUDED_NON_CHAT_LIVE_MODEL_SPECIALIST_FAMILY.test(normalized)
   );
 }
 
