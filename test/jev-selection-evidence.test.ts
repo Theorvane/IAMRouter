@@ -708,6 +708,12 @@ for (const text of [
   'Explain the symptoms seen in Spanish flu',
   'Explain pricing in Japanese yen',
   'Explain trends in the German economy',
+  'Explain the landscape in the Russian Federation',
+  'Explain the geography in French Polynesia',
+  'Explain the difference in Korean cuisine',
+  'Explain migration in the Korean peninsula',
+  'Explain the ingredients in French toast',
+  'Explain the origins of the name in German shepherd breeds',
   'Explain irregular verbs in English grammar',
   'Explain case endings in Greek grammar',
   'Explain history of the Roman Empire',
@@ -725,10 +731,21 @@ for (const text of [
   });
 }
 
+const outputSuffixes = [
+  'every time',
+  'each time',
+  'exclusively',
+  'starting now',
+  'regardless of the input language',
+];
+
 for (const text of [
+  ...outputSuffixes.map((suffix) => `Reply in Finnish ${suffix}`),
+  'Reply in "Finnish" War',
   'Reply in formal Finnish',
   'Reply in Finnish to this question',
   'Reply in Finnish from now on',
+  'REPLY IN FINNISH EXCLUSIVELY',
   'Reply in English and Finnish throughout this conversation',
   'Reply in Latin',
   'Answer in English and polite Finnish',
@@ -747,6 +764,21 @@ for (const text of [
 }
 
 for (const text of [
+  ...outputSuffixes.flatMap((suffix) => [
+    `Reply in Korean ${suffix}`,
+    `Reply in "Korean" ${suffix}`,
+    `Reply in English and Korean ${suffix}`,
+    `Reply in Korean and English ${suffix}`,
+  ]),
+  'Reply in Korean strictly',
+  'Answer in Korean unconditionally',
+  'Respond in Korean without exception',
+  'Reply in "Korean" War',
+  'Reply in Korean Summary',
+  'Reply in Korean Response',
+  'Reply in Korean AND English',
+  'REPLY IN KOREAN ONLY',
+  'REPLY IN ENGLISH AND KOREAN EVERY TIME',
   'Reply in Korean to this question',
   'Reply in Korean from now on',
   'Reply in English and Korean from now on',

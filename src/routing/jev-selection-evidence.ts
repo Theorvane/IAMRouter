@@ -720,39 +720,37 @@ const REASONING_DIRECTIVE_PATTERN =
 // Track output verbs across their clause, including repeated "in" phrases.
 // The caller already bounds the inspection to ROUTING_PROMPT_INSPECTION_CODE_POINTS.
 const OUTPUT_MARKER_PATTERN =
-  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into) |[.!?;](?= |$)/gu;
+  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into) |[.!?;](?= |$)/giu;
 // Strip modifiers per list item, leaving a standalone style before a conjunction
 // intact so that "in brief and Korean" still reaches the next target.
 const OUTPUT_LANGUAGE_PREFIX =
-  /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the) (?!and\b|or\b))+/u;
-// Function words can introduce a phrase after any list item. An unrelated
-// noun instead makes the name a modifier, as in "the Greek islands".
-const OUTPUT_LANGUAGE_BOUNDARIES = new Set(
+  /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the) (?!and\b|or\b))+/iu;
+const OUTPUT_LANGUAGE_NOUN =
+  /^ (?:language|script|dialect|translation|version|text|output|response|reply|answer|summary|format|tone|style)\b/iu;
+const OUTPUT_LIST_SEPARATOR = /^ *(?:, *(?:(?:and|or)\b)?|[&/]|(?:and|or)\b) */iu;
+
+// A recognized language is a target by default. Only positive evidence of
+// a place or subject makes an unquoted name a modifier, as in "Greek islands".
+const SUBJECT_NOUNS = new Set(
   [
-    // Prepositions and prepositional phrases.
-    'to from in into on onto at by of off over under until till during since after before within without',
-    'through throughout toward towards between among across against around near via per like about',
-    'regarding concerning instead except besides including excluding for with using',
-    // Time, place, emphasis and courtesy.
-    'here there today tonight tomorrow always forever now henceforth onward onwards going',
-    'please kindly thanks thank just still even also too only first next then again already never yet maybe not',
-    // Conjunctions, relative clauses, pronouns and determiners.
-    'whenever wherever whereas though although unless whether because so and or but nor if when while as',
-    'that which who whom whose this these those my your our their his her its',
+    'america americas islands island peninsula coast border region territory province state country',
+    'kingdom republic federation dynasty empire mountains alps valley sea ocean river',
+    'war wars revolution crisis economy market currency yen won peso franc pound ruble auction',
+    'fries toast coffee tea wine cheese cuisine food dish dishes recipe culture history politics government',
+    'army navy society people citizens speakers population architecture temples ruins museums',
+    'literature cinema movies films music art shepherd terrier flu wall grammar',
   ]
     .join(' ')
     .split(' '),
 );
 
-function endsOutputLanguage(rest: string): boolean {
-  if (/^(?:$| ?[.,!?;:…。！？、，；：&/()\]—–])/u.test(rest)) return true;
-  const word = /^ ([a-z]+)\b/u.exec(rest)?.[1];
-  return word !== undefined && OUTPUT_LANGUAGE_BOUNDARIES.has(word);
+function modifiesSubject(rest: string): boolean {
+  if (OUTPUT_LIST_SEPARATOR.test(rest)) return false;
+  const word = /^ ([a-z]+)\b/iu.exec(rest)?.[1];
+  // All-caps emphasis alone (for example, "KOREAN ONLY") is not a proper name.
+  return word !== undefined && (/^[A-Z][a-z]/u.test(word) || SUBJECT_NOUNS.has(word.toLowerCase()));
 }
 
-const OUTPUT_LANGUAGE_NOUN =
-  /^ (?:language|script|dialect|translation|version|text|output|response|reply|answer|format|tone|style)\b/u;
-const OUTPUT_LIST_SEPARATOR = /^ *(?:, *(?:(?:and|or)\b)?|[&/]|(?:and|or)\b) */u;
 // Names without a reviewed code cannot establish coverage. Other nouns after
 // "in" can be dates, styles, programming targets or the subject of the request.
 const UNSUPPORTED_LANGUAGE_NAMES = new Set(
@@ -793,15 +791,17 @@ function outputLanguages(inspection: string) {
       if (!item) break;
       const target = item.slice(1).find((value) => value !== undefined) ?? '';
       rest = rest.slice(item[0].length);
-      const name = target.replace(/ language$/u, '');
-      const noun = OUTPUT_LANGUAGE_NOUN.exec(rest);
-      if (!noun && !endsOutputLanguage(rest)) break;
-      const explicitLanguage = name !== target || noun?.[0] === ' language';
-      if (noun) rest = rest.slice(noun[0].length);
+      const normalizedTarget = target.toLowerCase();
+      const name = normalizedTarget.replace(/ language$/u, '');
+      const noun = OUTPUT_LANGUAGE_NOUN.exec(rest)?.[0].toLowerCase();
+      const quoted = item[0] !== target;
+      if (!quoted && !noun && modifiesSubject(rest)) break;
+      const explicitLanguage = name !== normalizedTarget || noun === ' language';
+      if (noun) rest = rest.slice(noun.length);
       const code = lookupLanguageCode(name);
       if (code !== null) {
         codes.push(code);
-        if (noun?.[0] === ' translation') hasTranslationTarget = true;
+        if (noun === ' translation') hasTranslationTarget = true;
         // Backticks around a language name alone are not an inline code request.
         if (item[0].startsWith('`')) {
           codeInspection += inspection.slice(cursor, offset) + name;
@@ -818,7 +818,7 @@ function outputLanguages(inspection: string) {
       const separator = OUTPUT_LIST_SEPARATOR.exec(rest);
       if (!separator) break;
       rest = rest.slice(separator[0].length);
-      if (/^(?:in|into) /u.test(rest)) break;
+      if (/^(?:in|into) /iu.test(rest)) break;
     }
   }
   return {
@@ -871,7 +871,10 @@ export function classifyRoutingPrompt(
     codePointLength++;
   }
   const inspectionTruncated = codePointLength > ROUTING_PROMPT_INSPECTION_CODE_POINTS;
-  inspection = inspection.replace(/\s+/gu, ' ').trim().toLowerCase();
+  inspection = inspection.replace(/\s+/gu, ' ').trim();
+  // Output phrases need the original capitalization to distinguish proper names.
+  const output = outputLanguages(inspection);
+  inspection = inspection.toLowerCase();
 
   const hasHangul = HANGUL_PATTERN.test(text);
   const hasLatin = LATIN_PATTERN.test(text);
@@ -885,7 +888,6 @@ export function classifyRoutingPrompt(
   const addLanguage = (code: string) => {
     if (!requiredLanguages.includes(code)) requiredLanguages.push(code);
   };
-  const output = outputLanguages(inspection);
   const translationIntent = TRANSLATION_INTENT_PATTERN.test(inspection);
   let translationMissingPair = false;
   const translationTargets: string[] = [];
