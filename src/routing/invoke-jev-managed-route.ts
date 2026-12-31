@@ -37,6 +37,8 @@ export type DirectProviderFailureCategory = 'rate-limit' | 'server-error' | 'tim
 export interface SoftCooldownObservation {
   readonly durationMs: number;
   readonly observedAt: number;
+  /** Present only for account-scoped 402 rejection cooldown; absent means pair-scoped. */
+  readonly scope?: 'account';
 }
 export type AttemptAbortCause = 'client-abort' | 'deadline' | 'attempt-timeout';
 export type AttemptDiagnosticReason = (typeof AUDIT_ATTEMPT_DIAGNOSTIC_REASONS)[number];
