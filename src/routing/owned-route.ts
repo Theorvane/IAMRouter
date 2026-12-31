@@ -47,6 +47,8 @@ export interface OwnedCandidate {
   readonly capabilityEligible: boolean;
   /** Explicit false when an enforced routing-quality gate or quarantine excluded this candidate. */
   readonly qualityEligible?: boolean;
+  /** Explicit false when already-fetched local balance cannot cover this request; counterfactual only. */
+  readonly localQuotaEligible?: boolean;
   readonly healthy: boolean;
   readonly quotaEligible: boolean;
   /** Verified final-provider slug for this exact OpenRouter model/provider pair. */
@@ -140,6 +142,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
     /** Optional bounded attempt-level Jev reply judgment telemetry. */
     readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
+    /** Optional actual gated plan candidate IDs, after authorization, quality, health, quota and strategy. */
+    readonly onFinalPlan?: (candidateIds: readonly string[]) => void;
     /** Optional commit after usage handoff and attempt audit succeed for runtime soft cooldown. */
     readonly commitSoftCooldown?: (
       candidate: RouteCandidate,
@@ -329,6 +333,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         entry.owned.qualityEligible === false &&
         authorizedIds.has(entry.id) &&
         entry.quotaEligible !== false &&
+        entry.owned.localQuotaEligible !== false &&
         entry.healthy !== false &&
         runtimeEligible(entry),
     );
@@ -522,6 +527,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       };
     }
 
+    ports.onFinalPlan?.(finalPlan.attempts.map((entry) => entry.id));
     const ordered = finalPlan.attempts.map((entry) => entry.owned);
     const primary = ordered[0];
     if (!primary) throw new Error('Empty admitted candidate set');

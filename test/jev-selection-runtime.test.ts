@@ -281,6 +281,7 @@ function countingRuntime(
     readonly jevChoice?: ManagementJevChoicePort;
     readonly httpsRequest?: HttpsRequestPort;
     readonly targetStateStore?: RoutingTargetStateStore;
+    readonly allowSemanticNonAnswerRetry?: boolean;
   } = {},
 ) {
   return createSelfServiceRuntime({
@@ -296,7 +297,41 @@ function countingRuntime(
     ...(options.targetStateStore === undefined
       ? {}
       : { targetStateStore: options.targetStateStore }),
+    ...(options.allowSemanticNonAnswerRetry === undefined
+      ? {}
+      : { allowSemanticNonAnswerRetry: options.allowSemanticNonAnswerRetry }),
   });
+}
+
+function conflictingBenchmarkConnection(
+  base: Awaited<ReturnType<typeof selfServiceFixture>>['connection'],
+) {
+  const wrapTransaction = (tx: unknown) => {
+    const target = tx as {
+      query: (
+        sql: string,
+        params?: readonly unknown[],
+      ) => Promise<{
+        readonly rows: readonly Record<string, unknown>[];
+      }>;
+    };
+    return {
+      query: async (sql: string, params: readonly unknown[] = []) => {
+        const result = await target.query(sql, params);
+        if (!sql.includes('FROM self_service_jev_benchmarks b')) return result;
+        const rows = [...result.rows];
+        const first = rows[0];
+        if (first !== undefined)
+          rows.push({ ...first, tier: 'low', revision: 'conflicting-benchmark-revision' });
+        return { ...result, rows };
+      },
+    };
+  };
+  return {
+    query: base.query,
+    transaction: (callback: (tx: unknown) => Promise<unknown>) =>
+      base.transaction((tx) => callback(wrapTransaction(tx))),
+  };
 }
 
 async function invokeOwned(
@@ -1899,6 +1934,599 @@ test('client cancellation, overall deadline, and hard quota preserve failure sem
     ]);
     assert.equal(hardQuota.status, 'failed', JSON.stringify(hardQuota));
     assert.deepEqual(contacted, ['claude/org/quota-target']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('explicit coding and reasoning directives require matching high task benchmarks before send', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [
+      { id: 'mid-chat', upstreamModelId: 'org/mid-chat' },
+      { id: 'high-code', upstreamModelId: 'org/high-code' },
+      { id: 'high-reasoning', upstreamModelId: 'org/high-reasoning' },
+    ]);
+    await seedBenchmark(f, { upstreamModelId: 'org/mid-chat', task: 'chat', tier: 'mid' });
+    await seedBenchmark(f, { upstreamModelId: 'org/high-code', task: 'code', tier: 'high' });
+    await seedBenchmark(f, {
+      upstreamModelId: 'org/high-reasoning',
+      task: 'reasoning',
+      tier: 'high',
+    });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/mid-chat',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'mid-chat', priority: 0 }],
+      },
+      {
+        id: 'router/high-code',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'high-code', priority: 0 }],
+      },
+      {
+        id: 'router/high-reasoning',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'high-reasoning', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:explicit-task', ALLOW_ALL);
+    const contacted: string[] = [];
+    const runtime = countingRuntime(f, {
+      manifest: [
+        qualitySeed('org/mid-chat'),
+        qualitySeed('org/high-code'),
+        qualitySeed('org/high-reasoning'),
+      ],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+
+    for (const [requestId, content] of [
+      ['req-implement-quicksort', 'Implement quicksort'],
+      ['req-reason-step-by-step', 'Reason step by step about why the sky is blue'],
+    ] as const) {
+      const denied = await invokeOwned(runtime, principal, 'router/mid-chat', requestId, [
+        { role: 'user', content },
+      ]);
+      assert.deepEqual(denied, { status: 'denied', reason: 'no-eligible-model' }, content);
+    }
+    assert.deepEqual(contacted, []);
+
+    const code = await invokeOwned(runtime, principal, 'router/high-code', 'req-implement-code', [
+      { role: 'user', content: 'Implement quicksort' },
+    ]);
+    assert.equal(code.status, 'invoked', JSON.stringify(code));
+    const reasoning = await invokeOwned(
+      runtime,
+      principal,
+      'router/high-reasoning',
+      'req-reason-high',
+      [{ role: 'user', content: 'Reason step by step about why the sky is blue' }],
+    );
+    assert.equal(reasoning.status, 'invoked', JSON.stringify(reasoning));
+    assert.deepEqual(contacted, ['claude/org/high-code', 'claude/org/high-reasoning']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('explicit Korean output directives require verified Korean coverage and high tier', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [
+      { id: 'high-en', upstreamModelId: 'org/high-en' },
+      { id: 'mid-ko', upstreamModelId: 'org/mid-ko' },
+      { id: 'high-ko', upstreamModelId: 'org/high-ko' },
+    ]);
+    await seedBenchmark(f, { upstreamModelId: 'org/high-en', task: 'chat', tier: 'high' });
+    await seedBenchmark(f, { upstreamModelId: 'org/mid-ko', task: 'chat', tier: 'mid' });
+    await seedBenchmark(f, { upstreamModelId: 'org/high-ko', task: 'chat', tier: 'high' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/high-en',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'high-en', priority: 0 }],
+      },
+      {
+        id: 'router/mid-ko',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'mid-ko', priority: 0 }],
+      },
+      {
+        id: 'router/high-ko-coverage',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'high-ko', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:explicit-korean-output', ALLOW_ALL);
+    const contacted: string[] = [];
+    const runtime = countingRuntime(f, {
+      manifest: [
+        qualitySeed('org/high-en', { supportedLanguages: ['en'] }),
+        qualitySeed('org/mid-ko'),
+        qualitySeed('org/high-ko'),
+      ],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+    for (const text of ['Respond in Korean only', 'Reply in Korean', 'Output only in Korean']) {
+      for (const routerId of ['router/high-en', 'router/mid-ko']) {
+        const denied = await invokeOwned(
+          runtime,
+          principal,
+          routerId,
+          `req-korean-output-${routerId}-${text.length}`,
+          [{ role: 'user', content: text }],
+        );
+        assert.deepEqual(denied, { status: 'denied', reason: 'no-eligible-model' }, routerId);
+      }
+    }
+    assert.deepEqual(contacted, []);
+    const allowed = await invokeOwned(
+      runtime,
+      principal,
+      'router/high-ko-coverage',
+      'req-korean-output-high-ko',
+      [{ role: 'user', content: 'Respond in Korean only' }],
+    );
+    assert.equal(allowed.status, 'invoked', JSON.stringify(allowed));
+    assert.deepEqual(contacted, ['claude/org/high-ko']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('semantic retry judgment skips when the gated plan has no unattempted eligible alternate', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [
+      { id: 'primary', upstreamModelId: 'org/primary' },
+      { id: 'backup-unseeded', upstreamModelId: 'org/backup-unseeded' },
+    ]);
+    for (const upstreamModelId of ['org/primary', 'org/backup-unseeded'])
+      await seedBenchmark(f, { upstreamModelId, task: 'chat', tier: 'high' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/jev-excluded-alternate',
+        strategy: 'jev',
+        maxAttempts: 2,
+        candidates: [
+          { modelId: 'primary', priority: 0 },
+          { modelId: 'backup-unseeded', priority: 0 },
+        ],
+      },
+    ]);
+    const principal = await f.principal('user:semantic-excluded', ALLOW_ALL);
+    let judgeCalls = 0;
+    const contacted: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://configured.synthetic.test',
+      decide: async () => ({
+        outcome: 'selected',
+        choice: 'primary',
+        fallbackStrategy: 'priority',
+      }),
+      judgeReply: async () => {
+        judgeCalls++;
+        return {
+          outcome: 'service_error_only',
+          selectedProbability: 0.96,
+          margin: 0.94,
+          minProbability: 0.9,
+          minMargin: 0.8,
+        };
+      },
+    };
+    const runtime = countingRuntime(f, {
+      manifest: [qualitySeed('org/primary')],
+      jevChoice,
+      allowSemanticNonAnswerRetry: true,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'response',
+            object: 'chat.completion',
+            created: 1,
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'Service unavailable.' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      }),
+    });
+    const result = await invokeOwned(
+      runtime,
+      principal,
+      'router/jev-excluded-alternate',
+      'req-semantic-excluded-alternate',
+      [{ role: 'user', content: 'Explain how queues work' }],
+    );
+    assert.equal(result.status, 'invoked', JSON.stringify(result));
+    assert.equal(judgeCalls, 0);
+    assert.deepEqual(contacted, ['claude/org/primary']);
+    const trace = runtime.trace('req-semantic-excluded-alternate', true);
+    assert.equal(trace?.attempts.length, 1);
+    assert.equal(trace?.attempts[0]?.status, 'succeeded');
+    assert.equal(trace?.attempts[0]?.jevJudgment, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('enforced selection rows use capped effective tier for ranking and compact evidence', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [
+      { id: 'weak', upstreamModelId: 'org/weak' },
+      { id: 'mid', upstreamModelId: 'org/mid' },
+    ]);
+    await seedBenchmark(f, { upstreamModelId: 'org/weak', task: 'chat', tier: 'high' });
+    await seedBenchmark(f, { upstreamModelId: 'org/mid', task: 'chat', tier: 'mid' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/capped-tier',
+        strategy: 'jev',
+        maxAttempts: 2,
+        candidates: [
+          { modelId: 'weak', priority: 0 },
+          { modelId: 'mid', priority: 0 },
+        ],
+      },
+    ]);
+    const principal = await f.principal('user:capped-tier', ALLOW_ALL);
+    const capturedCandidates: string[] = [];
+    const capturedBench: Record<string, string | undefined> = {};
+    const contacted: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://configured.synthetic.test',
+      decide: async ({ candidates, requestState }) => {
+        capturedCandidates.push(...candidates.map((candidate) => candidate.id));
+        for (const candidate of candidates)
+          capturedBench[candidate.id] = requestState?.evidence?.[candidate.id]?.selection?.bench;
+        return { outcome: 'error', choice: null, fallbackStrategy: 'priority' };
+      },
+    };
+    const runtime = countingRuntime(f, {
+      manifest: [qualitySeed('org/weak', { explicitWeak: true }), qualitySeed('org/mid')],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+    const result = await invokeOwned(runtime, principal, 'router/capped-tier', 'req-capped-tier', [
+      { role: 'user', content: 'hello' },
+    ]);
+    assert.equal(result.status, 'invoked', JSON.stringify(result));
+    assert.equal(result.status === 'invoked' ? result.candidate.id : '', 'mid');
+    assert.deepEqual(contacted, ['claude/org/mid']);
+    assert.deepEqual(capturedCandidates, ['mid', 'weak']);
+    assert.equal(capturedBench.weak, 'low');
+    assert.equal(capturedBench.mid, 'mid');
+  } finally {
+    await f.close();
+  }
+});
+
+test('known exhausted local quota is not reported as quality-only no_eligible_model', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [{ id: 'quota-target', upstreamModelId: 'org/quota-target' }]);
+    await seedBenchmark(f, { upstreamModelId: 'org/quota-target', task: 'chat', tier: 'high' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/quota-target',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'quota-target', priority: 0 }],
+      },
+    ]);
+    await f.accounts.write(actor, {
+      action: 'update',
+      accountId: 'one',
+      label: 'one',
+      enabled: true,
+      quotaUnit: 'RPD',
+      quotaLimit: 1,
+    });
+    await f.connection.query(
+      "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms) VALUES('prior','prior','user:quota-local','quota-target','one',1,1000)",
+      [],
+    );
+    const principal = await f.principal('user:quota-local', ALLOW_ALL);
+    let sends = 0;
+    const httpsRequest = syntheticUpstream(({ body }) => {
+      sends++;
+      return { status: 200, body: completion((JSON.parse(body) as { model: string }).model) };
+    });
+
+    const emptyManifestRuntime = countingRuntime(f, { manifest: [], httpsRequest });
+    const emptyResult = await emptyManifestRuntime.playground(
+      principal,
+      { model: 'router/quota-target', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'req-quota-empty-manifest',
+    );
+    assert.equal(emptyResult.status, 403, JSON.stringify(emptyResult.body));
+    assert.equal(
+      (emptyResult.body as { error?: { code?: string } }).error?.code,
+      'forbidden',
+      JSON.stringify(emptyResult.body),
+    );
+    assert.equal(sends, 0);
+
+    const seededRuntime = countingRuntime(f, {
+      manifest: [qualitySeed('org/quota-target')],
+      httpsRequest,
+    });
+    const route = await seededRuntime.resolveRoute('router/quota-target', principal);
+    assert.ok(route);
+    const admitted = await seededRuntime.invokeOwned({
+      route,
+      principal,
+      requestId: 'req-quota-seeded',
+      request: { model: 'router/quota-target', messages: [{ role: 'user', content: 'hello' }] },
+      signal: new AbortController().signal,
+    });
+    assert.equal(admitted.status, 'failed', JSON.stringify(admitted));
+    assert.equal(admitted.status === 'failed' ? admitted.reason : '', 'provider-failed');
+    assert.equal(
+      (admitted as { upstreamStatus?: number }).upstreamStatus,
+      429,
+      JSON.stringify(admitted),
+    );
+    assert.equal(sends, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('late Playground successes past the deadline stay out of rolling reliability', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [
+      { id: 'a-normal', upstreamModelId: 'org/a-normal' },
+      { id: 'z-late', upstreamModelId: 'org/z-late' },
+    ]);
+    for (const upstreamModelId of ['org/a-normal', 'org/z-late'])
+      await seedBenchmark(f, { upstreamModelId, task: 'chat', tier: 'high' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/rolling-late',
+        strategy: 'jev',
+        maxAttempts: 2,
+        totalTimeoutMs: 30000,
+        candidates: [
+          { modelId: 'a-normal', priority: 0 },
+          { modelId: 'z-late', priority: 0 },
+        ],
+      },
+    ]);
+    const principal = await f.principal('user:late-success', ALLOW_ALL);
+    let time = QUALITY_NOW;
+    let phase: 'late' | 'pick' = 'late';
+    const contacted: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://configured.synthetic.test',
+      decide: async () =>
+        phase === 'late'
+          ? { outcome: 'selected', choice: 'z-late', fallbackStrategy: 'priority' }
+          : { outcome: 'error', choice: null, fallbackStrategy: 'priority' },
+    };
+    const runtime = countingRuntime(f, {
+      now: () => time,
+      manifest: [qualitySeed('org/a-normal'), qualitySeed('org/z-late')],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        if (model === 'claude/org/z-late' && phase === 'late')
+          return {
+            status: 200,
+            body: completion(model),
+            beforeEnd: () => {
+              time += 30_001;
+            },
+          };
+        return { status: 200, body: completion(model) };
+      }),
+    });
+    const late = await runtime.playground(
+      principal,
+      { model: 'router/rolling-late', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'req-late-success',
+    );
+    assert.equal(late.status, 200, JSON.stringify(late.body));
+    assert.deepEqual(contacted, ['claude/org/z-late']);
+
+    phase = 'pick';
+    const picked = await invokeOwned(
+      runtime,
+      principal,
+      'router/rolling-late',
+      'req-after-late-success',
+      [{ role: 'user', content: 'hello' }],
+    );
+    assert.equal(picked.status, 'invoked', JSON.stringify(picked));
+    assert.equal(picked.status === 'invoked' ? picked.candidate.id : '', 'a-normal');
+    assert.deepEqual(contacted, ['claude/org/z-late', 'claude/org/a-normal']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('conflicting duplicate benchmark rows injected at the query boundary fail closed under enforcement', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [{ id: 'primary', upstreamModelId: 'org/primary' }]);
+    await seedBenchmark(f, { upstreamModelId: 'org/primary', task: 'chat', tier: 'high' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/duplicate-benchmark',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'primary', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:duplicate-benchmark', ALLOW_ALL);
+    let sends = 0;
+    const runtime = countingRuntime(f, {
+      connection: conflictingBenchmarkConnection(f.connection) as never,
+      manifest: [qualitySeed('org/primary')],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        sends++;
+        return { status: 200, body: completion((JSON.parse(body) as { model: string }).model) };
+      }),
+    });
+    const result = await runtime.playground(
+      principal,
+      { model: 'router/duplicate-benchmark', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'req-duplicate-benchmark',
+    );
+    assert.equal(result.status, 403, JSON.stringify(result.body));
+    assert.equal(
+      (result.body as { error?: { code?: string } }).error?.code,
+      'no_eligible_model',
+      JSON.stringify(result.body),
+    );
+    assert.equal(sends, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('enforced floor boundaries pin English history mid and trivial easy low with coverage', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'one' });
+    await writeQualityModels(f, [
+      { id: 'low-en', upstreamModelId: 'org/low-en' },
+      { id: 'mid-en', upstreamModelId: 'org/mid-en' },
+      { id: 'low-fr', upstreamModelId: 'org/low-fr' },
+      { id: 'low-ko', upstreamModelId: 'org/low-ko' },
+      { id: 'mid-ko', upstreamModelId: 'org/mid-ko' },
+    ]);
+    await seedBenchmark(f, { upstreamModelId: 'org/low-en', task: 'chat', tier: 'low' });
+    await seedBenchmark(f, { upstreamModelId: 'org/mid-en', task: 'chat', tier: 'mid' });
+    await seedBenchmark(f, { upstreamModelId: 'org/low-fr', task: 'chat', tier: 'low' });
+    await seedBenchmark(f, { upstreamModelId: 'org/low-ko', task: 'chat', tier: 'low' });
+    await seedBenchmark(f, { upstreamModelId: 'org/mid-ko', task: 'chat', tier: 'mid' });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/low-en',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'low-en', priority: 0 }],
+      },
+      {
+        id: 'router/mid-en',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'mid-en', priority: 0 }],
+      },
+      {
+        id: 'router/low-fr',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'low-fr', priority: 0 }],
+      },
+      {
+        id: 'router/low-ko',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'low-ko', priority: 0 }],
+      },
+      {
+        id: 'router/mid-ko',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'mid-ko', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:floor-boundaries', ALLOW_ALL);
+    let sends = 0;
+    const runtime = countingRuntime(f, {
+      manifest: [
+        qualitySeed('org/low-en', { supportedLanguages: ['en'] }),
+        qualitySeed('org/mid-en', { supportedLanguages: ['en'] }),
+        qualitySeed('org/low-fr', { supportedLanguages: ['en', 'fr'] }),
+        qualitySeed('org/low-ko', { supportedLanguages: ['ko'] }),
+        qualitySeed('org/mid-ko', { supportedLanguages: ['ko'] }),
+      ],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        sends++;
+        return { status: 200, body: completion((JSON.parse(body) as { model: string }).model) };
+      }),
+    });
+    const call = (routerId: string, requestId: string, messages: readonly unknown[]) =>
+      runtime.playground(
+        principal,
+        { model: routerId, messages },
+        new AbortController().signal,
+        requestId,
+      );
+
+    const historyMessages = [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'hi' },
+      { role: 'user', content: 'how are you' },
+    ];
+    const historyLow = await call('router/low-en', 'req-history-low', historyMessages);
+    assert.equal(historyLow.status, 403, JSON.stringify(historyLow.body));
+    const historyMid = await call('router/mid-en', 'req-history-mid', historyMessages);
+    assert.equal(historyMid.status, 200, JSON.stringify(historyMid.body));
+
+    const arithmetic = await call('router/low-en', 'req-arithmetic-low', [
+      { role: 'user', content: '2+2' },
+    ]);
+    assert.equal(arithmetic.status, 200, JSON.stringify(arithmetic.body));
+    const translation = await call('router/low-fr', 'req-translation-low', [
+      { role: 'user', content: 'Translate cat to French' },
+    ]);
+    assert.equal(translation.status, 200, JSON.stringify(translation.body));
+    const koGreeting = await call('router/low-ko', 'req-ko-greeting-low', [
+      { role: 'user', content: '안녕하세요' },
+    ]);
+    assert.equal(koGreeting.status, 200, JSON.stringify(koGreeting.body));
+    const beforeDenied = sends;
+    const nonGreetingKo = await call('router/mid-ko', 'req-non-greeting-ko-mid', [
+      { role: 'user', content: '한국어 설명해줘' },
+    ]);
+    assert.equal(nonGreetingKo.status, 403, JSON.stringify(nonGreetingKo.body));
+    assert.equal(sends, beforeDenied);
+    assert.equal(sends, 4);
   } finally {
     await f.close();
   }

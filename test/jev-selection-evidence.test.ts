@@ -41,7 +41,7 @@ import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import {
   compileReviewedRoutingQualityManifest,
   REVIEWED_ROUTING_QUALITY_CATALOG,
-  resolveReviewedRoutingQuality,
+  resolveReviewedRoutingQualityCandidate,
   validateReviewedRoutingQualityManifest,
 } from '../src/routing/reviewed-routing-quality.ts';
 import { serializeJevDecisionWireBody } from '../src/routing/sanhouse-choice.ts';
@@ -616,6 +616,106 @@ test('prompt classifier keeps short open questions standard and applies code, mu
   const truncated = classifyRoutingPrompt({ text: 'hello', truncated: true });
   assert.ok(truncated.easyVetoes.includes('truncated'));
   assert.notEqual(truncated.complexity, 'easy');
+});
+
+test('explicit coding verbs and reasoning directives require their matching high task', () => {
+  for (const text of [
+    'Implement quicksort',
+    'Write quicksort',
+    'Build a binary search tree',
+    'Implement a linked list',
+    'Debug this sorting algorithm',
+    'Refactor my module',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'code', text);
+    assert.equal(prompt.complexity, 'complex', text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+  }
+
+  for (const text of [
+    'Reason step by step about why the sky is blue',
+    'Think step by step and solve this puzzle',
+    'Use chain of thought to solve this',
+    'Prove that the square root of 2 is irrational',
+    'Derive the quadratic formula',
+    'Analyze logically whether this argument holds',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'reasoning', text);
+    assert.equal(prompt.complexity, 'complex', text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+  }
+
+  const sky = classifyRoutingPrompt({ text: 'why is the sky blue?' });
+  assert.equal(sky.task, 'chat');
+  assert.equal(sky.complexity, 'standard');
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt: sky, evidence: midEnglish, nowMs: 1_000_000 })
+      .allowed,
+    true,
+  );
+});
+
+test('explicit output-language directives add required languages and keep Korean high-only', () => {
+  for (const text of [
+    'Respond in Korean only',
+    'Reply in Korean',
+    'Answer in Korean',
+    'Write the answer in Korean',
+    'Explain this in Korean',
+    'Output only in Korean',
+    'Respond only in Korean',
+    'Please respond in Korean',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en', text);
+    assert.ok(prompt.requiredLanguages.includes('en'), text);
+    assert.ok(prompt.requiredLanguages.includes('ko'), text);
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    assert.ok(prompt.easyVetoes.includes('korean'), text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: ['en', 'ko'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+    const missing = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(missing.allowed, false, text);
+    assert.equal(missing.reason, 'language_unsupported', text);
+    const high = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'ko'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(high.allowed, true, text);
+    assert.equal(high.requiredTier, 'high', text);
+  }
+
+  const detail = classifyRoutingPrompt({ text: 'Explain in detail' });
+  assert.deepEqual(detail.requiredLanguages, ['en']);
+  assert.equal(detail.task, 'chat');
 });
 
 test('small dense model detection ignores MoE active fragments and known large models', () => {
@@ -1627,15 +1727,17 @@ test('reviewed routing quality manifest stays immutable and validates missing, d
       true,
       label,
     );
-    const resolved = resolveReviewedRoutingQuality({
-      manifest: [record as never],
-      canonicalOrigin: reviewedSeed.canonicalOrigin,
-      basePath: reviewedSeed.basePath,
-      upstreamModelId: reviewedSeed.upstreamModelId,
-      task: 'chat',
-      benchmark: reviewedBenchmark,
-      nowMs,
-    });
+    const resolved = resolveReviewedRoutingQualityCandidate(
+      compileReviewedRoutingQualityManifest([record as never], nowMs),
+      {
+        canonicalOrigin: reviewedSeed.canonicalOrigin,
+        basePath: reviewedSeed.basePath,
+        upstreamModelId: reviewedSeed.upstreamModelId,
+        task: 'chat',
+        benchmark: reviewedBenchmark,
+        nowMs,
+      },
+    );
     assert.notEqual(resolved.reason, 'ok', label);
     const gate = evaluateCandidateTierAndLanguage({
       prompt: classifyRoutingPrompt({ text: 'Hello' }),
@@ -1668,15 +1770,17 @@ test('reviewed routing quality manifest stays immutable and validates missing, d
     [reviewedSeed, { ...reviewedSeed }],
     [reviewedSeed, { ...reviewedSeed, revision: 'rev-2' }],
   ]) {
-    const resolved = resolveReviewedRoutingQuality({
-      manifest: manifests,
-      canonicalOrigin: reviewedSeed.canonicalOrigin,
-      basePath: reviewedSeed.basePath,
-      upstreamModelId: reviewedSeed.upstreamModelId,
-      task: 'chat',
-      benchmark: reviewedBenchmark,
-      nowMs,
-    });
+    const resolved = resolveReviewedRoutingQualityCandidate(
+      compileReviewedRoutingQualityManifest(manifests, nowMs),
+      {
+        canonicalOrigin: reviewedSeed.canonicalOrigin,
+        basePath: reviewedSeed.basePath,
+        upstreamModelId: reviewedSeed.upstreamModelId,
+        task: 'chat',
+        benchmark: reviewedBenchmark,
+        nowMs,
+      },
+    );
     assert.equal(resolved.evidence.conflicting, true);
     const gate = evaluateCandidateTierAndLanguage({
       prompt: classifyRoutingPrompt({ text: 'Hello' }),
@@ -1691,8 +1795,7 @@ test('reviewed routing quality manifest stays immutable and validates missing, d
 test('reviewed routing quality joins account-bound current benchmark by task and intersects validity', () => {
   const nowMs = 1_000;
   const compiled = compileReviewedRoutingQualityManifest([reviewedSeed], nowMs);
-  const resolved = resolveReviewedRoutingQuality({
-    compiled,
+  const resolved = resolveReviewedRoutingQualityCandidate(compiled, {
     canonicalOrigin: reviewedSeed.canonicalOrigin,
     basePath: reviewedSeed.basePath,
     upstreamModelId: reviewedSeed.upstreamModelId,
@@ -1717,15 +1820,17 @@ test('reviewed routing quality joins account-bound current benchmark by task and
   });
   assert.equal(allowed.allowed, true);
 
-  const emptyResolved = resolveReviewedRoutingQuality({
-    manifest: [],
-    canonicalOrigin: reviewedSeed.canonicalOrigin,
-    basePath: reviewedSeed.basePath,
-    upstreamModelId: reviewedSeed.upstreamModelId,
-    task: 'chat',
-    benchmark: reviewedBenchmark,
-    nowMs,
-  });
+  const emptyResolved = resolveReviewedRoutingQualityCandidate(
+    compileReviewedRoutingQualityManifest([], nowMs),
+    {
+      canonicalOrigin: reviewedSeed.canonicalOrigin,
+      basePath: reviewedSeed.basePath,
+      upstreamModelId: reviewedSeed.upstreamModelId,
+      task: 'chat',
+      benchmark: reviewedBenchmark,
+      nowMs,
+    },
+  );
   assert.equal(emptyResolved.reason, 'missing_record');
   assert.equal(
     evaluateCandidateTierAndLanguage({
@@ -1751,8 +1856,7 @@ test('reviewed routing quality joins account-bound current benchmark by task and
     ],
     ['invalid benchmark tier', { ...reviewedBenchmark, tier: 'ultra' }, 'invalid_benchmark'],
   ] as const) {
-    const candidate = resolveReviewedRoutingQuality({
-      compiled,
+    const candidate = resolveReviewedRoutingQualityCandidate(compiled, {
       canonicalOrigin: reviewedSeed.canonicalOrigin,
       basePath: reviewedSeed.basePath,
       upstreamModelId: reviewedSeed.upstreamModelId,
@@ -1769,8 +1873,7 @@ test('reviewed routing quality joins account-bound current benchmark by task and
     assert.equal(gate.allowed, false, label);
   }
 
-  const duplicateBenchmark = resolveReviewedRoutingQuality({
-    compiled,
+  const duplicateBenchmark = resolveReviewedRoutingQualityCandidate(compiled, {
     canonicalOrigin: reviewedSeed.canonicalOrigin,
     basePath: reviewedSeed.basePath,
     upstreamModelId: reviewedSeed.upstreamModelId,
@@ -1782,8 +1885,7 @@ test('reviewed routing quality joins account-bound current benchmark by task and
   assert.equal(duplicateBenchmark.reason, 'conflicting_benchmark');
   assert.equal(duplicateBenchmark.evidence.conflicting, true);
 
-  const wrongBinding = resolveReviewedRoutingQuality({
-    compiled,
+  const wrongBinding = resolveReviewedRoutingQualityCandidate(compiled, {
     canonicalOrigin: 'https://api.openai.com',
     basePath: '/v1',
     upstreamModelId: reviewedSeed.upstreamModelId,

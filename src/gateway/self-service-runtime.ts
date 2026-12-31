@@ -187,8 +187,6 @@ export interface SelfServiceRuntimePorts {
   readonly routingQualityEnforcementEnabled?: boolean;
   /** Immutable reviewed routing-quality seed manifest injection; defaults to the empty catalog. */
   readonly reviewedRoutingQuality?: readonly ReviewedRoutingQualitySeed[];
-  /** Alias for reviewedRoutingQuality. */
-  readonly routingQualityManifest?: readonly ReviewedRoutingQualitySeed[];
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
@@ -705,9 +703,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
   const routingQualityEnforcementEnabled = ports.routingQualityEnforcementEnabled === true;
   const reviewedRoutingQualityManifest =
-    ports.reviewedRoutingQuality ??
-    ports.routingQualityManifest ??
-    REVIEWED_ROUTING_QUALITY_CATALOG;
+    ports.reviewedRoutingQuality ?? REVIEWED_ROUTING_QUALITY_CATALOG;
   const scopes = new WeakMap<object, ProbeScope>();
   const cacheWarm = createCacheWarmStore({ now });
   const googleCacheScopes = new Map<
@@ -1453,6 +1449,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     if (playground) routeTimeout.addEventListener('abort', deadlineExpired, { once: true });
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
+    let plannedCandidateIds: readonly string[] = [];
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     const judgments = new Map<string, JevJudgmentSummary>();
@@ -1504,6 +1501,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     let selectionRankById = new Map<string, number>();
     let rollingKeyByModelId = new Map<string, string>();
     let qualityEligibleByModelId = new Map<string, boolean>();
+    let localQuotaEligibleByModelId = new Map<string, boolean>();
     let accountUpdatedAtById = new Map<string, number>();
     function buildEvidenceFor(
       candidateId: string,
@@ -1668,8 +1666,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (isToolContinuationRequest(request)) return;
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
-      if (!capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id)))
-        return;
+      const hasUnattemptedAlternate = routingQualityEnforcementEnabled
+        ? plannedCandidateIds.some((id) => id !== model.id && !attempts.has(id))
+        : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
+      if (!hasUnattemptedAlternate) return;
       if (observedStatus !== 200) return;
       if (completion.choices[0]?.finish_reason !== 'stop') return;
       if (completion.usage !== undefined) return;
@@ -2074,7 +2074,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         });
         if (routingQualityEnforcementEnabled && !probing) {
           const rollingKey = rollingKeyByModelId.get(model.id);
-          if (rollingKey !== undefined) {
+          const excluded = firstAbort !== undefined || input.signal.aborted || deadlineExpired();
+          if (rollingKey !== undefined && !excluded) {
             const rollingAt = now();
             recordRollingAttempt(
               rollingKey,
@@ -2681,6 +2682,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const nextRollingKeyByModelId = new Map<string, string>();
       const nextRollingById = new Map<string, RollingReliabilitySummary>();
       const nextQualityEligibleByModelId = new Map<string, boolean>();
+      const nextLocalQuotaEligibleByModelId = new Map<string, boolean>();
       for (const model of capable) {
         const binding = bindingByModelId.get(model.id);
         const bindingKey = binding
@@ -2697,6 +2699,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         const benchmarkRow = matchingBenchmarks[0];
         const duplicateBenchmark = matchingBenchmarks.length > 1;
         const localQuota = localQuotaByAccount.get(model.accountId);
+        const localQuotaDemand =
+          localQuota === undefined ? 0 : localQuota.unit === 'tokens' ? evidenceDemandTokens : 1;
+        const localQuotaEligible =
+          localQuota === undefined || localQuota.remaining >= localQuotaDemand;
+        nextLocalQuotaEligibleByModelId.set(model.id, localQuotaEligible);
+        let selectionBenchmarkTier: 'low' | 'mid' | 'high' | null = routingQualityEnforcementEnabled
+          ? null
+          : (benchmarkRow?.tier ?? null);
         const providerBounds = runtimeEvidence.quota
           .filter(
             (row) =>
@@ -2732,6 +2742,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               evidence: resolution.evidence,
               nowMs: qualityNow,
             });
+            selectionBenchmarkTier = gate.effectiveTier === 'unknown' ? null : gate.effectiveTier;
             const bindingRevision =
               resolution.reason === 'ok' &&
               resolution.entry !== undefined &&
@@ -2775,7 +2786,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             contextTokens: evidenceCtx,
             outputTokens: evidenceOut,
             nowMs: rowNowMs,
-            benchmark: benchmarkRow?.tier ?? null,
+            benchmark: selectionBenchmarkTier,
             price: price ? { inputRate: price.inputRate, outputRate: price.outputRate } : null,
             localQuota: localQuota ?? null,
             providerQuota: providerBounds,
@@ -2794,6 +2805,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       selectionRowsById = nextSelectionRows;
       rollingKeyByModelId = nextRollingKeyByModelId;
       qualityEligibleByModelId = nextQualityEligibleByModelId;
+      localQuotaEligibleByModelId = nextLocalQuotaEligibleByModelId;
       const rankedSelectionRows = [...capable]
         .map((model) => ({
           id: model.id,
@@ -2954,7 +2966,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               (cooled ? 8 : 0),
             weight: rankingByModelId.get(m.id)?.weight ?? 1,
             capabilityEligible: routingQualityEnforcementEnabled ? qualityAllowed : true,
-            ...(routingQualityEnforcementEnabled ? { qualityEligible: qualityAllowed } : {}),
+            ...(routingQualityEnforcementEnabled
+              ? {
+                  qualityEligible: qualityAllowed,
+                  localQuotaEligible: localQuotaEligibleByModelId.get(m.id) ?? true,
+                }
+              : {}),
             healthy,
             quotaEligible: true,
             ...(() => {
@@ -2971,6 +2988,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           kind: 'direct' as const,
         })),
         ports: {
+          onFinalPlan: (ids) => {
+            plannedCandidateIds = ids;
+          },
           now,
           writeAudit: async (event) => {
             if (event.kind === 'attempt') {

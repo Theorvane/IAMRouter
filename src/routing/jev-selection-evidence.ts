@@ -710,6 +710,14 @@ const PROGRAMMING_REQUEST_PATTERN =
 const PROGRAMMING_SUBJECT_PATTERN =
   /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
 const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
+const CODE_ALGORITHM_PATTERN =
+  /\b(?:quicksort|quick\s+sort|mergesort|merge\s+sort|heapsort|heap\s+sort|binary\s+search(?:\s+tree)?|binary\s+tree|linked\s+list|data\s+structures?|hash\s+table|hash\s+map|dynamic\s+programming|recursion|recursive\s+function|pseudocode|unit\s+tests?|sorting\s+algorithm|search\s+algorithm)\b/u;
+const EXPLICIT_CODE_REQUEST_PATTERN =
+  /\b(?:implement|write|build|create|generate|develop|code|program|debug|refactor|optimi[sz]e|rewrite|compile|convert)\b[^.!?;]{0,60}\b(?:function|method|class|script|program|algorithm|query|component|module|interface|api|endpoint|snippet|regex|parser|compiler|database|schema|cli|server|backend|frontend|application|web\s+app|website|console\s+app|quicksort|linked\s+list|binary\s+search|binary\s+tree|data\s+structure|unit\s+test)\b/u;
+const REASONING_DIRECTIVE_PATTERN =
+  /\b(?:reason|think)\s+(?:through\s+|about\s+[^.!?;]{0,40}\s+)?step[\s-]?by[\s-]?step\b|\bstep[\s-]?by[\s-]?step\s+(?:reasoning|thinking|analysis|solution)\b|\bchain[\s-]of[\s-]thought\b|\b(?:prove|disprove|derive|deduce)\b|\banaly[sz]e\s+logically\b|\blogical(?:ly)?\s+(?:reason|derive|analy[sz]e|prove|proof|analysis)\b|\bformal\s+proof\b|\btheorem\b|\blemma\b|단계별로\s*(?:추론|생각|설명)|추론|증명|논리적으로\s*분석/u;
+const OUTPUT_LANGUAGE_DIRECTIVE_PATTERN =
+  /\b(?:respond|reply|answer|write|explain|output|translate)\b(?:\s+(?:to|me|us|this|that|it|them|everything|all|only|briefly|shortly|clearly|again|the|your|my|a|an|answer|response|text|output|content)){0,4}\s+(?:in|into)\s+(?:the\s+)?([a-z][a-z-]*|[\uAC00-\uD7A3]+)(?:\s+only)?/gu;
 const MUSICAL_KEY_PATTERN =
   /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
 // Match only a directly requested work. A program can store or generate a song in C.
@@ -811,9 +819,15 @@ export function classifyRoutingPrompt(
       else translationTargets.push(koreanTarget);
     }
   }
+  const outputLanguageCodes: string[] = [];
+  for (const match of inspection.matchAll(OUTPUT_LANGUAGE_DIRECTIVE_PATTERN)) {
+    const code = lookupLanguageCode(match[1] ?? '');
+    if (code !== null) outputLanguageCodes.push(code);
+  }
   if (hasHangul) addLanguage('ko');
   if (hasLatin) addLanguage('en');
   for (const target of translationTargets) addLanguage(target);
+  for (const code of outputLanguageCodes) addLanguage(code);
 
   let anchoredEasy: 'greeting_en' | 'greeting_ko' | 'translation' | 'arithmetic' | null = null;
   if (codePointLength <= ROUTING_EASY_MAX_CODE_POINTS) {
@@ -885,11 +899,14 @@ export function classifyRoutingPrompt(
     JSX_HTML_PATTERN.test(inspection) ||
     REACT_PATTERN.test(inspection) ||
     CODE_WORD_PATTERN.test(inspection) ||
+    CODE_ALGORITHM_PATTERN.test(inspection) ||
+    EXPLICIT_CODE_REQUEST_PATTERN.test(inspection) ||
     PROGRAMMING_LANGUAGE_CONTEXT_PATTERN.test(inspection) ||
     PROGRAMMING_REQUEST_PATTERN.test(inspection) ||
     hasProgrammingTarget(inspection) ||
     DEBUG_PATTERN.test(inspection) ||
     ARCHITECTURE_PATTERN.test(inspection);
+  const hasReasoningDirective = REASONING_DIRECTIVE_PATTERN.test(inspection);
   const sentenceEndCount = (inspection.match(/[.!?](?:\s|$)/gu) ?? []).length;
   const multiStep =
     NUMBERED_LIST_PATTERN.test(inspection) ||
@@ -908,6 +925,7 @@ export function classifyRoutingPrompt(
   if (input.hasTools === true) easyVetoes.push('tools');
   if (input.hasImages === true) easyVetoes.push('images');
   if (input.hasReasoning === true) easyVetoes.push('reasoning');
+  if (hasReasoningDirective) easyVetoes.push('reasoning_directive');
   if (input.truncated === true || inspectionTruncated) easyVetoes.push('truncated');
   if (hasCodeCue) easyVetoes.push('code_cue');
   if (multiStep) easyVetoes.push('multi_step');
@@ -927,6 +945,7 @@ export function classifyRoutingPrompt(
     complexity = 'easy';
   } else if (
     hasCodeCue ||
+    hasReasoningDirective ||
     multiStep ||
     input.hasReasoning === true ||
     input.hasImages === true ||
@@ -942,7 +961,7 @@ export function classifyRoutingPrompt(
     task = 'vision';
   } else if (hasCodeCue) {
     task = 'code';
-  } else if (input.hasReasoning === true) {
+  } else if (input.hasReasoning === true || hasReasoningDirective) {
     task = 'reasoning';
   } else if (easy) {
     task = 'easy';

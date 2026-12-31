@@ -512,23 +512,3 @@ export function resolveReviewedRoutingQualityCandidate(
   });
   return Object.freeze({ entry, benchmark, evidence, reason: 'ok' });
 }
-
-export function resolveReviewedRoutingQuality(input: {
-  readonly manifest?: readonly ReviewedRoutingQualitySeed[] | null | undefined;
-  readonly compiled?: CompiledReviewedRoutingQualityManifest | undefined;
-  readonly canonicalOrigin: string;
-  readonly basePath: string;
-  readonly upstreamModelId: string;
-  readonly task: ReviewedRoutingQualityTask;
-  readonly benchmark?: ReviewedRoutingQualityBenchmark | undefined;
-  readonly duplicateBenchmark?: boolean | undefined;
-  readonly nowMs: number;
-}): ReviewedRoutingQualityResolution {
-  const compiled =
-    input.compiled ??
-    compileReviewedRoutingQualityManifest(
-      input.manifest ?? REVIEWED_ROUTING_QUALITY_CATALOG,
-      input.nowMs,
-    );
-  return resolveReviewedRoutingQualityCandidate(compiled, input);
-}
