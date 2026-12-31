@@ -228,6 +228,9 @@ export function createTokenManagementCoordinator(ports: {
         if (error instanceof InvalidTokenManagementLifetime) {
           throw new InvalidTokenManagementLifetime();
         }
+        if (error instanceof InvalidTokenManagementInput) {
+          throw new InvalidTokenManagementInput();
+        }
         throw new TokenManagementUnavailable();
       }
     },

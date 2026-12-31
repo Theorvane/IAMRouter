@@ -276,6 +276,100 @@ for (const statements of [
     }
   });
 }
+test('public issuance maps authorized missing target to 400 while Deny precedes lookup', async () => {
+  const f = await fixture();
+  try {
+    const expiresAt = now() + day;
+    await f.db.exec("UPDATE iam_policies SET statements='[]'");
+    await error(
+      await f.handler(req(issuePath, { principalId: 'missing-principal', expiresAt })),
+      403,
+      'forbidden',
+    );
+    const ownerQuery = (sql: string) =>
+      sql.startsWith('SELECT principal_id, kind FROM iam_principals');
+    assert.equal(f.sqls.some(ownerQuery), false);
+    assert.deepEqual((await f.db.query('SELECT outcome FROM token_management_decisions')).rows, [
+      { outcome: 'denied' },
+    ]);
+    await f.db.exec(
+      'UPDATE iam_policies SET statements=\'[{"effect":"Allow","actions":["iam:Manage"],"resources":["principal:*"]}]\'',
+    );
+    await error(
+      await f.handler(req(issuePath, { principalId: 'missing-principal', expiresAt })),
+      400,
+      'invalid_request',
+    );
+    assert.equal(f.sqls.filter(ownerQuery).length, 1);
+    assert.equal(await f.count('proxy_credentials'), 0);
+    assert.equal(await f.count('proxy_credential_events'), 0);
+    assert.deepEqual(
+      (await f.db.query('SELECT outcome FROM token_management_decisions ORDER BY event_id')).rows,
+      [{ outcome: 'denied' }, { outcome: 'allowed' }],
+    );
+    assert.equal((await f.handler(req())).status, 201);
+    assert.equal(await f.count('proxy_credentials'), 1);
+    assert.equal(await f.count('proxy_credential_events'), 1);
+  } finally {
+    await f.db.close();
+  }
+});
+const targetFaults: readonly {
+  readonly label: string;
+  readonly query: () => Promise<{ readonly rows: readonly unknown[] }>;
+}[] = [
+  {
+    label: 'duplicate rows',
+    query: async () => ({
+      rows: [
+        { principal_id: 'human-owner', kind: 'human' },
+        { principal_id: 'human-owner', kind: 'service' },
+      ],
+    }),
+  },
+  {
+    label: 'malformed row',
+    query: async () => ({ rows: [{ principal_id: 'human-owner' }] }),
+  },
+  {
+    label: 'wrong principal row',
+    query: async () => ({ rows: [{ principal_id: 'service-owner', kind: 'service' }] }),
+  },
+  {
+    label: 'unknown kind',
+    query: async () => ({ rows: [{ principal_id: 'human-owner', kind: 'private-kind' }] }),
+  },
+  {
+    label: 'query fault',
+    query: async () => {
+      throw Error('private-database-secret');
+    },
+  },
+];
+for (const fault of targetFaults) {
+  test(`public issuance target lookup ${fault.label} remains 503 without minting`, async () => {
+    const f = await fixture();
+    try {
+      const handler = createPostgresRfc9068SsoManagementHandler({
+        ...f.config,
+        client: {
+          query: (sql, params) =>
+            sql.startsWith('SELECT principal_id, kind FROM iam_principals')
+              ? fault.query()
+              : f.client.query(sql, params),
+        },
+      });
+      await error(await handler(req()), 503, 'internal_error');
+      assert.equal(await f.count('proxy_credentials'), 0);
+      assert.equal(await f.count('proxy_credential_events'), 0);
+      assert.deepEqual((await f.db.query('SELECT outcome FROM token_management_decisions')).rows, [
+        { outcome: 'allowed' },
+      ]);
+    } finally {
+      await f.db.close();
+    }
+  });
+}
 for (const stage of ['binding', 'policy', 'decision', 'owner', 'mutation', 'auth-audit'] as const) {
   test(`public safe database failure at ${stage} never reports success or leaks data`, async () => {
     const f = await fixture();

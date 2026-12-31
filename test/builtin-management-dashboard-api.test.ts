@@ -192,16 +192,31 @@ test('health readback requires an explicit destination grant and current approve
   }
 });
 
-function connectionFor(db: PGlite): MigrationConnection & {
-  query: (sql: string, params: readonly unknown[]) => Promise<{ rows: unknown[] }>;
+type QueryResult = { readonly rows: readonly unknown[] };
+type InterceptQuery = (
+  sql: string,
+  params: readonly unknown[],
+  fallback: () => Promise<QueryResult>,
+) => Promise<QueryResult>;
+function connectionFor(
+  db: PGlite,
+  interceptQuery?: InterceptQuery,
+): MigrationConnection & {
+  query: (sql: string, params: readonly unknown[]) => Promise<QueryResult>;
 } {
   return {
-    query: (sql, params) => db.query(sql, [...params]),
+    query: (sql, params) => {
+      const fallback = () => db.query(sql, [...params]);
+      return interceptQuery ? interceptQuery(sql, params, fallback) : fallback();
+    },
     transaction: (callback) =>
       db.transaction((tx) =>
         callback({
           exec: (sql) => tx.exec(sql),
-          query: (sql, params = []) => tx.query(sql, [...params]),
+          query: (sql, params) => {
+            const fallback = () => tx.query(sql, [...params]);
+            return interceptQuery ? interceptQuery(sql, params, fallback) : fallback();
+          },
         }),
       ),
   };
@@ -328,6 +343,7 @@ async function fixture(
     clock?: () => number;
     readHealth?: (id: string) => Promise<unknown>;
     runtimeModelCatalog?: BuiltinManagementPorts['runtimeModelCatalog'];
+    interceptOwnerQuery?: InterceptQuery;
   } = {},
 ) {
   const db = new PGlite();
@@ -335,7 +351,7 @@ async function fixture(
   await db.exec(
     `INSERT INTO iam_principals VALUES ('${human}','human',true),('other-human','human',true),('service-a','service',true)`,
   );
-  const connection = connectionFor(db);
+  const connection = connectionFor(db, options.interceptOwnerQuery);
   await createBuiltinManagementStore(connection).enroll(
     'synthetic.user',
     human,
@@ -1015,6 +1031,119 @@ test('opt-in proxy token issue and revoke require CSRF and iam:Manage and audit 
     assert.equal(state.capabilities.routingWrites, false);
     const audit = await f.db.query('SELECT * FROM management_auth_audit');
     assert.doesNotMatch(JSON.stringify(audit.rows), new RegExp(body.token, 'u'));
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('proxy token issue maps missing target to 400 and target-state faults remain 503', async () => {
+  let ownerLookups = 0;
+  let ownerRows: readonly unknown[] | undefined;
+  let ownerFailure: Error | undefined;
+  const f = await fixture({
+    tokenWrites: true,
+    interceptOwnerQuery: async (sql, _params, fallback) => {
+      if (!sql.startsWith('SELECT principal_id, kind FROM iam_principals')) return fallback();
+      ownerLookups++;
+      if (ownerFailure) throw ownerFailure;
+      return ownerRows === undefined ? fallback() : { rows: ownerRows };
+    },
+  });
+  try {
+    const session = await f.login();
+    const expiresAt = 100000 + 86_400_000;
+    const issue = (principalId: string) =>
+      f.request('/management/v1/proxy-tokens', {
+        method: 'POST',
+        cookie: session.cookie,
+        csrf: session.csrf,
+        body: { principalId, expiresAt },
+      });
+    const counts = async () => ({
+      credentials: (
+        await f.db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM proxy_credentials')
+      ).rows[0]?.count,
+      events: (
+        await f.db.query<{ count: number }>(
+          'SELECT COUNT(*)::int AS count FROM proxy_credential_events',
+        )
+      ).rows[0]?.count,
+    });
+    const decisions = async () =>
+      (
+        await f.db.query<{ outcome: string }>(
+          'SELECT outcome FROM token_management_decisions ORDER BY event_id',
+        )
+      ).rows;
+
+    assert.equal((await issue('missing-principal')).status, 403);
+    assert.equal(ownerLookups, 0);
+    assert.deepEqual(await decisions(), [{ outcome: 'denied' }]);
+    assert.deepEqual(await counts(), { credentials: 0, events: 0 });
+
+    await f.grant([
+      { effect: 'Allow', actions: ['iam:Manage'], resources: ['principal:*'] },
+      { effect: 'Deny', actions: ['iam:Manage'], resources: ['principal:missing-principal'] },
+    ]);
+    assert.equal((await issue('missing-principal')).status, 403);
+    assert.equal(ownerLookups, 0);
+    assert.deepEqual(await decisions(), [{ outcome: 'denied' }, { outcome: 'denied' }]);
+    assert.deepEqual(await counts(), { credentials: 0, events: 0 });
+
+    await f.grant([{ effect: 'Allow', actions: ['iam:Manage'], resources: ['principal:*'] }]);
+    const missing = await issue('missing-principal');
+    assert.equal(missing.status, 400);
+    assert.deepEqual(await missing.json(), { error: 'invalid_request' });
+    assert.equal(ownerLookups, 1);
+    assert.deepEqual(await counts(), { credentials: 0, events: 0 });
+    assert.deepEqual(await decisions(), [
+      { outcome: 'denied' },
+      { outcome: 'denied' },
+      { outcome: 'allowed' },
+    ]);
+
+    const valid = await issue('service-a');
+    assert.equal(valid.status, 201);
+    assert.equal(ownerLookups, 2);
+    assert.deepEqual(await counts(), { credentials: 1, events: 1 });
+
+    const targetFaults: readonly {
+      readonly label: string;
+      readonly rows?: readonly unknown[];
+      readonly failure?: Error;
+    }[] = [
+      {
+        label: 'duplicate rows',
+        rows: [
+          { principal_id: 'service-a', kind: 'human' },
+          { principal_id: 'service-a', kind: 'service' },
+        ],
+      },
+      {
+        label: 'malformed row',
+        rows: [{ principal_id: 'service-a' }],
+      },
+      {
+        label: 'wrong principal row',
+        rows: [{ principal_id: 'other-human', kind: 'service' }],
+      },
+      {
+        label: 'unknown kind',
+        rows: [{ principal_id: 'service-a', kind: 'private-driver-value' }],
+      },
+      {
+        label: 'query fault',
+        failure: Error('private-database-secret'),
+      },
+    ];
+    for (const fault of targetFaults) {
+      ownerRows = fault.rows;
+      ownerFailure = fault.failure;
+      const response = await issue('service-a');
+      assert.equal(response.status, 503, fault.label);
+      assert.equal((await response.text()).includes('private-database-secret'), false);
+      assert.deepEqual(await counts(), { credentials: 1, events: 1 }, fault.label);
+    }
   } finally {
     await f.db.close();
   }
