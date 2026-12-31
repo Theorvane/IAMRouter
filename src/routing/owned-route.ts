@@ -129,7 +129,10 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly traceDeadlineSignal?: AbortSignal;
   readonly ports: {
     /** Optional atomic local admission before an attempt receives an accounting identity. */
-    readonly beforeAttempt?: (candidate: RouteCandidate) => Promise<ManagedAttemptAdmission>;
+    readonly beforeAttempt?: (
+      candidate: RouteCandidate,
+      hasRemainingAlternate: boolean,
+    ) => Promise<ManagedAttemptAdmission>;
     /** Atomic all-attempt budget admission, not a boolean check. Undefined denies admission. */
     readonly reserve: (request: {
       readonly requestId: string;
@@ -142,8 +145,6 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     readonly invokeDirect: (candidate: RouteCandidate) => Promise<T>;
     /** Optional bounded attempt-level Jev reply judgment telemetry. */
     readonly attemptJudgment?: (candidate: RouteCandidate) => JevJudgmentSummary | undefined;
-    /** Optional actual gated plan candidate IDs, after authorization, quality, health, quota and strategy. */
-    readonly onFinalPlan?: (candidateIds: readonly string[]) => void;
     /** Optional commit after usage handoff and attempt audit succeed for runtime soft cooldown. */
     readonly commitSoftCooldown?: (
       candidate: RouteCandidate,
@@ -527,8 +528,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       };
     }
 
-    ports.onFinalPlan?.(finalPlan.attempts.map((entry) => entry.id));
     const ordered = finalPlan.attempts.map((entry) => entry.owned);
+    // Account deferral can reorder the plan. Consume each unique slot before any
+    // probe or local admission can skip it. Locked quota checks still govern sends.
+    const remaining = new Set(
+      ordered
+        .filter((candidate) => candidate.localQuotaEligible !== false)
+        .map((candidate) => candidate.id),
+    );
     const primary = ordered[0];
     if (!primary) throw new Error('Empty admitted candidate set');
     const jevFallbackReason =
@@ -635,6 +642,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           ...(input.targetStateStore || ports.beforeAttempt
             ? {
                 beforeAttempt: async (candidate) => {
+                  remaining.delete(candidate.id);
                   const owned = ownedById.get(candidate.id);
                   const stateKey = owned?.stateKey ?? candidate.id;
                   const admission = input.targetStateStore?.acquireProbe(stateKey, nowFn());
@@ -643,7 +651,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
                       activeProbeStateKey = stateKey;
                     }
                     const local = ports.beforeAttempt
-                      ? await ports.beforeAttempt(candidate)
+                      ? await ports.beforeAttempt(candidate, remaining.size > 0)
                       : { allowed: true as const };
                     if (!local.allowed && admission?.allowed && admission.halfOpenProbe) {
                       input.targetStateStore?.releaseProbe(stateKey, nowFn());

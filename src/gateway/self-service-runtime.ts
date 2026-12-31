@@ -1449,7 +1449,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     if (playground) routeTimeout.addEventListener('abort', deadlineExpired, { once: true });
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
-    let plannedCandidateIds: readonly string[] = [];
+    let hasRemainingAlternate = false;
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     const judgments = new Map<string, JevJudgmentSummary>();
@@ -1667,7 +1667,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
       const hasUnattemptedAlternate = routingQualityEnforcementEnabled
-        ? plannedCandidateIds.some((id) => id !== model.id && !attempts.has(id))
+        ? hasRemainingAlternate
         : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
       if (!hasUnattemptedAlternate) return;
       if (observedStatus !== 200) return;
@@ -2074,9 +2074,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         });
         if (routingQualityEnforcementEnabled && !probing) {
           const rollingKey = rollingKeyByModelId.get(model.id);
-          const excluded = firstAbort !== undefined || input.signal.aborted || deadlineExpired();
+          const rollingAt = now();
+          const excluded =
+            firstAbort !== undefined ||
+            input.signal.aborted ||
+            deadlineExpired() ||
+            rollingAt - attemptStartedAt >= attemptTimeoutMs;
           if (rollingKey !== undefined && !excluded) {
-            const rollingAt = now();
             recordRollingAttempt(
               rollingKey,
               {
@@ -2988,9 +2992,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           kind: 'direct' as const,
         })),
         ports: {
-          onFinalPlan: (ids) => {
-            plannedCandidateIds = ids;
-          },
           now,
           writeAudit: async (event) => {
             if (event.kind === 'attempt') {
@@ -3083,7 +3084,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             };
           },
-          beforeAttempt: async (candidate) => {
+          beforeAttempt: async (candidate, remainingAlternate) => {
+            hasRemainingAlternate = remainingAlternate;
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             try {
               await fresh();

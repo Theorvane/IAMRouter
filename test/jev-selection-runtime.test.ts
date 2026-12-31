@@ -1977,7 +1977,9 @@ test('explicit coding and reasoning directives require matching high task benchm
     ]);
     const principal = await f.principal('user:explicit-task', ALLOW_ALL);
     const contacted: string[] = [];
+    const counted = countingConnection(f.connection);
     const runtime = countingRuntime(f, {
+      connection: counted.connection as never,
       manifest: [
         qualitySeed('org/mid-chat'),
         qualitySeed('org/high-code'),
@@ -1991,6 +1993,10 @@ test('explicit coding and reasoning directives require matching high task benchm
     });
 
     for (const [requestId, content] of [
+      ['req-hyphen', 'Implement quick-sort'],
+      ['req-spaced', 'Implement bubble sort'],
+      ['req-through', 'Reason through this step by step'],
+      ['req-explain', 'Explain your reasoning step by step'],
       ['req-implement-quicksort', 'Implement quicksort'],
       ['req-reason-step-by-step', 'Reason step by step about why the sky is blue'],
     ] as const) {
@@ -2000,6 +2006,10 @@ test('explicit coding and reasoning directives require matching high task benchm
       assert.deepEqual(denied, { status: 'denied', reason: 'no-eligible-model' }, content);
     }
     assert.deepEqual(contacted, []);
+    assert.doesNotMatch(
+      counted.statements.join('\n'),
+      /reservation_principals|routing_reservations|INSERT INTO self_service_attempt_liabilities|INSERT INTO usage_records/iu,
+    );
 
     const code = await invokeOwned(runtime, principal, 'router/high-code', 'req-implement-code', [
       { role: 'user', content: 'Implement quicksort' },
@@ -2053,7 +2063,9 @@ test('explicit Korean output directives require verified Korean coverage and hig
     ]);
     const principal = await f.principal('user:explicit-korean-output', ALLOW_ALL);
     const contacted: string[] = [];
+    const counted = countingConnection(f.connection);
     const runtime = countingRuntime(f, {
+      connection: counted.connection as never,
       manifest: [
         qualitySeed('org/high-en', { supportedLanguages: ['en'] }),
         qualitySeed('org/mid-ko'),
@@ -2065,19 +2077,45 @@ test('explicit Korean output directives require verified Korean coverage and hig
         return { status: 200, body: completion(model) };
       }),
     });
-    for (const text of ['Respond in Korean only', 'Reply in Korean', 'Output only in Korean']) {
+    for (const [index, text] of [
+      'Reply in English and Korean',
+      'Answer in "Korean" only',
+      'Write a short poem in Korean',
+      'Respond in Korean only',
+      'Reply in Korean',
+      'Output only in Korean',
+    ].entries()) {
       for (const routerId of ['router/high-en', 'router/mid-ko']) {
         const denied = await invokeOwned(
           runtime,
           principal,
           routerId,
-          `req-korean-output-${routerId}-${text.length}`,
+          `req-korean-output-${routerId}-${index}`,
           [{ role: 'user', content: text }],
         );
         assert.deepEqual(denied, { status: 'denied', reason: 'no-eligible-model' }, routerId);
       }
     }
+    for (const [index, content] of [
+      'Respond in Korean and French',
+      'Reply in Korean, Japanese, and French',
+      'Answer in Finnish',
+      'Reply in Klingon',
+    ].entries()) {
+      const denied = await invokeOwned(
+        runtime,
+        principal,
+        'router/high-ko-coverage',
+        `req-uncovered-${index}`,
+        [{ role: 'user', content }],
+      );
+      assert.deepEqual(denied, { status: 'denied', reason: 'no-eligible-model' }, content);
+    }
     assert.deepEqual(contacted, []);
+    assert.doesNotMatch(
+      counted.statements.join('\n'),
+      /reservation_principals|routing_reservations|INSERT INTO self_service_attempt_liabilities|INSERT INTO usage_records/iu,
+    );
     const allowed = await invokeOwned(
       runtime,
       principal,
@@ -2092,16 +2130,51 @@ test('explicit Korean output directives require verified Korean coverage and hig
   }
 });
 
-test('semantic retry judgment skips when the gated plan has no unattempted eligible alternate', async () => {
+for (const scenario of [
+  'excluded',
+  'spent first',
+  'spent last',
+  'spent during selection',
+] as const) {
+  test(`semantic retry preserves a sole usable 200 with backup ${scenario}`, () =>
+    checkSoleReply(scenario));
+}
+
+async function checkSoleReply(
+  scenario: 'excluded' | 'spent first' | 'spent last' | 'spent during selection',
+) {
+  const skipFirst = scenario === 'spent first' || scenario === 'spent during selection';
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
+    await f.addAccount({ accountId: 'two' });
     await writeQualityModels(f, [
       { id: 'primary', upstreamModelId: 'org/primary' },
-      { id: 'backup-unseeded', upstreamModelId: 'org/backup-unseeded' },
+      { id: 'spent', accountId: 'two', upstreamModelId: 'org/spent' },
     ]);
-    for (const upstreamModelId of ['org/primary', 'org/backup-unseeded'])
-      await seedBenchmark(f, { upstreamModelId, task: 'chat', tier: 'high' });
+    await seedBenchmark(f, { upstreamModelId: 'org/primary', task: 'chat', tier: 'high' });
+    await seedBenchmark(f, {
+      accountId: 'two',
+      upstreamModelId: 'org/spent',
+      task: 'chat',
+      tier: 'high',
+    });
+    const spend = () =>
+      f.connection.query(
+        "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms) VALUES('prior','prior','user:semantic-excluded','spent','two',1,1000)",
+        [],
+      );
+    if (scenario !== 'excluded') {
+      await f.accounts.write(actor, {
+        action: 'update',
+        accountId: 'two',
+        label: 'two',
+        enabled: true,
+        quotaUnit: 'RPD',
+        quotaLimit: 1,
+      });
+      if (scenario !== 'spent during selection') await spend();
+    }
     await writeQualityRouters(f, [
       {
         id: 'router/jev-excluded-alternate',
@@ -2109,7 +2182,7 @@ test('semantic retry judgment skips when the gated plan has no unattempted eligi
         maxAttempts: 2,
         candidates: [
           { modelId: 'primary', priority: 0 },
-          { modelId: 'backup-unseeded', priority: 0 },
+          { modelId: 'spent', priority: 0 },
         ],
       },
     ]);
@@ -2118,11 +2191,14 @@ test('semantic retry judgment skips when the gated plan has no unattempted eligi
     const contacted: string[] = [];
     const jevChoice: ManagementJevChoicePort = {
       origin: 'https://configured.synthetic.test',
-      decide: async () => ({
-        outcome: 'selected',
-        choice: 'primary',
-        fallbackStrategy: 'priority',
-      }),
+      decide: async () => {
+        if (scenario === 'spent during selection') await spend();
+        return {
+          outcome: 'selected',
+          choice: skipFirst ? 'spent' : 'primary',
+          fallbackStrategy: 'priority',
+        };
+      },
       judgeReply: async () => {
         judgeCalls++;
         return {
@@ -2135,7 +2211,10 @@ test('semantic retry judgment skips when the gated plan has no unattempted eligi
       },
     };
     const runtime = countingRuntime(f, {
-      manifest: [qualitySeed('org/primary')],
+      manifest:
+        scenario === 'excluded'
+          ? [qualitySeed('org/primary')]
+          : [qualitySeed('org/primary'), qualitySeed('org/spent')],
       jevChoice,
       allowSemanticNonAnswerRetry: true,
       httpsRequest: syntheticUpstream(({ body }) => {
@@ -2170,13 +2249,20 @@ test('semantic retry judgment skips when the gated plan has no unattempted eligi
     assert.equal(judgeCalls, 0);
     assert.deepEqual(contacted, ['claude/org/primary']);
     const trace = runtime.trace('req-semantic-excluded-alternate', true);
-    assert.equal(trace?.attempts.length, 1);
-    assert.equal(trace?.attempts[0]?.status, 'succeeded');
-    assert.equal(trace?.attempts[0]?.jevJudgment, undefined);
+    assert.deepEqual(
+      trace?.attempts.map((attempt) => attempt.status),
+      skipFirst ? ['skipped', 'succeeded'] : ['succeeded'],
+    );
+    const usage = await f.connection.query(
+      "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1",
+      ['req-semantic-excluded-alternate'],
+    );
+    assert.deepEqual(usage.rows, [{ outcome: 'succeeded' }]);
+    assert.equal(trace?.attempts.at(-1)?.jevJudgment, undefined);
   } finally {
     await f.close();
   }
-});
+}
 
 test('enforced selection rows use capped effective tier for ranking and compact evidence', async () => {
   const f = await selfServiceFixture();
@@ -2309,7 +2395,11 @@ test('known exhausted local quota is not reported as quality-only no_eligible_mo
   }
 });
 
-test('late Playground successes past the deadline stay out of rolling reliability', async () => {
+for (const elapsed of [6999, 7000, 7001, 30001]) {
+  test(`Playground rolling success respects attempt and overall budgets at ${elapsed}ms`, () =>
+    checkPlaygroundSuccess(elapsed));
+}
+async function checkPlaygroundSuccess(elapsed: number) {
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
@@ -2354,7 +2444,7 @@ test('late Playground successes past the deadline stay out of rolling reliabilit
             status: 200,
             body: completion(model),
             beforeEnd: () => {
-              time += 30_001;
+              time += elapsed;
             },
           };
         return { status: 200, body: completion(model) };
@@ -2378,12 +2468,13 @@ test('late Playground successes past the deadline stay out of rolling reliabilit
       [{ role: 'user', content: 'hello' }],
     );
     assert.equal(picked.status, 'invoked', JSON.stringify(picked));
-    assert.equal(picked.status === 'invoked' ? picked.candidate.id : '', 'a-normal');
-    assert.deepEqual(contacted, ['claude/org/z-late', 'claude/org/a-normal']);
+    const expected = elapsed < 7000 ? 'z-late' : 'a-normal';
+    assert.equal(picked.status === 'invoked' ? picked.candidate.id : '', expected);
+    assert.deepEqual(contacted, ['claude/org/z-late', `claude/org/${expected}`]);
   } finally {
     await f.close();
   }
-});
+}
 
 test('conflicting duplicate benchmark rows injected at the query boundary fail closed under enforcement', async () => {
   const f = await selfServiceFixture();

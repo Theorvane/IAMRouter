@@ -620,6 +620,11 @@ test('prompt classifier keeps short open questions standard and applies code, mu
 
 test('explicit coding verbs and reasoning directives require their matching high task', () => {
   for (const text of [
+    'Implement quick-sort',
+    'Implement bubble sort',
+    'Create an insertion-sort algorithm',
+    'Build a hash-map',
+    'Write tests',
     'Implement quicksort',
     'Write quicksort',
     'Build a binary search tree',
@@ -642,6 +647,12 @@ test('explicit coding verbs and reasoning directives require their matching high
 
   for (const text of [
     'Reason step by step about why the sky is blue',
+    'Reason through this step by step',
+    'Explain your reasoning step by step',
+    'Walk through your reasoning',
+    'Think carefully',
+    'Solve this step-by-step',
+    'Use chain-of-thought',
     'Think step by step and solve this puzzle',
     'Use chain of thought to solve this',
     'Prove that the square root of 2 is irrational',
@@ -671,6 +682,45 @@ test('explicit coding verbs and reasoning directives require their matching high
   );
 });
 
+test('output lists require every language and distinguish formats from unresolved names', () => {
+  for (const text of [
+    'Reply in brief',
+    'Answer in detail',
+    'Respond in JSON',
+    'Write in markdown',
+    'Write in short sentences',
+    'Reply in plain text',
+    'Answer in full',
+    'Write a short poem in English',
+    'Write an essay',
+    'Write an email',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.deepEqual(prompt.requiredLanguages, ['en'], text);
+    assert.equal(
+      evaluateCandidateTierAndLanguage({ prompt, evidence: midEnglish, nowMs: 1_000_000 }).allowed,
+      true,
+      text,
+    );
+  }
+  for (const text of [
+    'Answer in Finnish',
+    'Respond in Korean and Klingon',
+    'Write a concise summary in "Klingon"',
+  ]) {
+    assert.equal(classifyRoutingPrompt({ text }).language, 'unknown', text);
+  }
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Write a concise summary in French' }).requiredLanguages,
+    ['en', 'fr'],
+  );
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Reply in Korean, Japanese, and French' }).requiredLanguages,
+    ['en', 'ko', 'ja', 'fr'],
+  );
+});
+
 test('explicit output-language directives add required languages and keep Korean high-only', () => {
   for (const text of [
     'Respond in Korean only',
@@ -681,6 +731,12 @@ test('explicit output-language directives add required languages and keep Korean
     'Output only in Korean',
     'Respond only in Korean',
     'Please respond in Korean',
+    'Reply in English and Korean',
+    'Reply in JSON and Korean',
+    'Answer in "Korean" only',
+    "Reply in 'Korean'",
+    'Respond in `Korean`',
+    'Write a short poem in Korean',
   ]) {
     const prompt = classifyRoutingPrompt({ text });
     assert.equal(prompt.language, 'en', text);

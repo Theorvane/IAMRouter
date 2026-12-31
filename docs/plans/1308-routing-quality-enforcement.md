@@ -76,3 +76,11 @@
 - Red-first evidence: classifier tests and all six enabled runtime repro tests plus duplicate-boundary test failed before implementation; all passed afterward. Floor boundary runtime tests pin three-turn English history mid, `2+2`/`Translate cat to French` low with verified coverage, Korean greeting low, and non-greeting Korean high-only.
 - Risks and rollback or recovery: default-off flag means rollback is disabling the flag or reverting the owned files; process-local rolling history is intentionally lost on restart/eviction; empty reviewed catalog means enabling without approved seeds denies everything; public error wording/status requires owner approval before activation. No live infrastructure, DB, or deployment changes.
 - Verification evidence to include in the pull request: red-first failing assertion summaries, green targeted/full test pass/fail/skip/cancel counts, lint/typecheck/check/compatibility outputs, SQL parity evidence, forbidden-file diff verification, changed file list, head SHA, and remaining PR 3 / seed approval gate.
+
+## Round 2 regression plan
+
+- First reproduce both orders of a spent RPD slot and a usage-free 200. Require one send, no judgment and no failed sample. Check the remaining plan suffix against known demand without changing locked admission or adding queries.
+- Deny explicit coding and reasoning variants before reservation without matching high evidence. Cover punctuation, quoted and coordinated language targets, unresolved names, Korean output, and ordinary English prose and format controls.
+- Exercise elapsed Playground attempts just below, at and above 7 seconds. Exclude expired successes from rolling evidence while preserving delivery and accounting. Keep the existing seed, trace and compatibility contracts unchanged.
+
+The first focused run failed 9 of 12 tests. Mid chat admitted explicit tasks, output targets were lost, both quota orders discarded the response, and 7,000 and 7,001 ms successes changed the next selection. The 6,999 ms, overall deadline and excluded-backup controls passed. The owned route now reports whether any locally plausible slot remains at admission, superseding the Round 1 static plan callback. Tests also cover quota spent during selection and a format followed by a language.

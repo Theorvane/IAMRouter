@@ -620,8 +620,9 @@ const TRANSLATION_DIRECTION_PATTERN =
 const TRANSLATION_INFINITIVE_PATTERN =
   /\b(?:how|easy|simple|hard|difficult) to (?=read\b|understand\b|say\b|pronounce\b|use\b|follow\b|remember\b)/gu;
 // Keep quoted names whole so an unsupported name cannot resolve by its first word.
-const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
-const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
+const LANGUAGE_NAME_PATTERN =
+  /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|`([^`]*)`|([\w가-힣-]+))/u;
+const LANGUAGE_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
 const TRANSLATION_TERM_PATTERN = /'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|[\w-]+|[^\s]/gu;
 // Only unquoted modifiers of "translation" can describe style instead of a language.
 const TRANSLATION_STYLES = new Set(
@@ -659,7 +660,7 @@ function normalizeTranslationTargets(instructions: string): string {
       while (TRANSLATION_STYLES.has(term(first))) first--;
       const name = term(first);
       if (
-        !TRANSLATION_LANGUAGE_PATTERN.test(name) ||
+        !LANGUAGE_NAME_PATTERN.test(name) ||
         /^(?:a|an|the|this|that|your|my|its|translations?|and|in|into|to|from)$/u.test(name) ||
         (first < end && TRANSLATION_INSTRUCTION_PATTERN.test(name))
       ) {
@@ -711,13 +712,55 @@ const PROGRAMMING_SUBJECT_PATTERN =
   /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
 const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
 const CODE_ALGORITHM_PATTERN =
-  /\b(?:quicksort|quick\s+sort|mergesort|merge\s+sort|heapsort|heap\s+sort|binary\s+search(?:\s+tree)?|binary\s+tree|linked\s+list|data\s+structures?|hash\s+table|hash\s+map|dynamic\s+programming|recursion|recursive\s+function|pseudocode|unit\s+tests?|sorting\s+algorithm|search\s+algorithm)\b/u;
+  /\b(?:(?:quick|merge|heap|bubble|insertion|selection|radix|counting)\s*sort|binary\s+search(?:\s+tree)?|binary\s+tree|linked\s+list|data\s+structures?|hash\s+table|hash\s+map|dynamic\s+programming|recursion|recursive\s+function|pseudocode|unit\s+tests?|sorting\s+algorithm|search\s+algorithm)\b/u;
 const EXPLICIT_CODE_REQUEST_PATTERN =
-  /\b(?:implement|write|build|create|generate|develop|code|program|debug|refactor|optimi[sz]e|rewrite|compile|convert)\b[^.!?;]{0,60}\b(?:function|method|class|script|program|algorithm|query|component|module|interface|api|endpoint|snippet|regex|parser|compiler|database|schema|cli|server|backend|frontend|application|web\s+app|website|console\s+app|quicksort|linked\s+list|binary\s+search|binary\s+tree|data\s+structure|unit\s+test)\b/u;
+  /\b(?:implement|write|build|create|generate|develop|code|program|fix|debug|refactor|optimi[sz]e|rewrite|compile|convert)\b[^.!?;]{0,60}\b(?:function|method|class|script|program|algorithm|query|component|module|interface|api|endpoint|snippet|regex|parser|compiler|database|schema|cli|server|backend|frontend|application|web\s+app|website|console\s+app|quicksort|linked\s+list|binary\s+search|binary\s+tree|data\s+structure|tests?)\b/u;
 const REASONING_DIRECTIVE_PATTERN =
-  /\b(?:reason|think)\s+(?:through\s+|about\s+[^.!?;]{0,40}\s+)?step[\s-]?by[\s-]?step\b|\bstep[\s-]?by[\s-]?step\s+(?:reasoning|thinking|analysis|solution)\b|\bchain[\s-]of[\s-]thought\b|\b(?:prove|disprove|derive|deduce)\b|\banaly[sz]e\s+logically\b|\blogical(?:ly)?\s+(?:reason|derive|analy[sz]e|prove|proof|analysis)\b|\bformal\s+proof\b|\btheorem\b|\blemma\b|단계별로\s*(?:추론|생각|설명)|추론|증명|논리적으로\s*분석/u;
+  /\b(?:step\s*by\s*step|chain of thought|reason through|(?:explain|walk through) (?:your |the )?reasoning|think carefully|prove|disprove|derive|deduce|analy[sz]e logically|logical(?:ly)? (?:reason|derive|analy[sz]e|prove|proof|analysis)|formal proof|theorem|lemma)\b|단계별로\s*(?:추론|생각|설명)|추론|증명|논리적으로\s*분석/u;
 const OUTPUT_LANGUAGE_DIRECTIVE_PATTERN =
-  /\b(?:respond|reply|answer|write|explain|output|translate)\b(?:\s+(?:to|me|us|this|that|it|them|everything|all|only|briefly|shortly|clearly|again|the|your|my|a|an|answer|response|text|output|content)){0,4}\s+(?:in|into)\s+(?:the\s+)?([a-z][a-z-]*|[\uAC00-\uD7A3]+)(?:\s+only)?/gu;
+  /\b(?:respond|reply|answer|write|explain|output)\b(?: [\w-]+){0,6}? (?:in|into) (?:the )?/gu;
+const OUTPUT_FORMAT_PATTERN =
+  /^(?:brief|detail|depth|full|short sentences|short|words|plain text|simple terms|bullet points|json|xml|html|markdown|csv|yaml|text|key of|c|rust|ruby|go|swift|java|bash|python|javascript|typescript|sql)\b/u;
+
+function outputLanguages(inspection: string) {
+  const codes: string[] = [];
+  let unresolved = false;
+  let codeInspection = '';
+  let cursor = 0;
+  for (const directive of inspection.matchAll(OUTPUT_LANGUAGE_DIRECTIVE_PATTERN)) {
+    let offset = directive.index + directive[0].length;
+    let rest = inspection.slice(offset);
+    while (rest.length > 0) {
+      const format = OUTPUT_FORMAT_PATTERN.exec(rest);
+      const item = format ?? LANGUAGE_NAME_PATTERN.exec(rest);
+      if (!item) break;
+      if (!format) {
+        const name = item.slice(1).find((value) => value !== undefined) ?? '';
+        const code = lookupLanguageCode(name);
+        if (code === null) unresolved = true;
+        else codes.push(code);
+        // Backticks around a language name alone are not an inline code request.
+        if (item[0].startsWith('`')) {
+          codeInspection += inspection.slice(cursor, offset) + name;
+          cursor = offset + item[0].length;
+        }
+      }
+      rest = rest.slice(item[0].length);
+      const separator = LANGUAGE_LIST_SEPARATOR_PATTERN.exec(rest);
+      if (!separator) break;
+      rest = rest.slice(separator[0].length);
+      if (
+        TRANSLATION_CLOSING_PATTERN.test(rest) ||
+        TRANSLATION_INSTRUCTION_PATTERN.test(rest) ||
+        /^(?:reply|respond|answer|build|create|implement|debug|refactor|fix)\b/u.test(rest)
+      )
+        break;
+      rest = rest.replace(/^in /u, '');
+      offset = inspection.length - rest.length;
+    }
+  }
+  return { codes, unresolved, codeInspection: codeInspection + inspection.slice(cursor) };
+}
 const MUSICAL_KEY_PATTERN =
   /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
 // Match only a directly requested work. A program can store or generate a song in C.
@@ -787,7 +830,7 @@ export function classifyRoutingPrompt(
     for (const direction of instructions.matchAll(TRANSLATION_DIRECTION_PATTERN)) {
       let rest = instructions.slice(direction.index + direction[0].length);
       while (true) {
-        const item = TRANSLATION_LANGUAGE_PATTERN.exec(rest);
+        const item = LANGUAGE_NAME_PATTERN.exec(rest);
         if (item === null) {
           translationMissingPair = true;
           break;
@@ -798,7 +841,7 @@ export function classifyRoutingPrompt(
         else translationTargets.push(code);
 
         rest = rest.slice(item[0].length);
-        const separator = TRANSLATION_LIST_SEPARATOR_PATTERN.exec(rest);
+        const separator = LANGUAGE_LIST_SEPARATOR_PATTERN.exec(rest);
         if (separator === null) break;
         rest = rest.slice(separator[0].length);
         // Only unquoted clause starters can end a list. Unknown names still deny.
@@ -819,15 +862,11 @@ export function classifyRoutingPrompt(
       else translationTargets.push(koreanTarget);
     }
   }
-  const outputLanguageCodes: string[] = [];
-  for (const match of inspection.matchAll(OUTPUT_LANGUAGE_DIRECTIVE_PATTERN)) {
-    const code = lookupLanguageCode(match[1] ?? '');
-    if (code !== null) outputLanguageCodes.push(code);
-  }
+  const output = outputLanguages(inspection);
   if (hasHangul) addLanguage('ko');
   if (hasLatin) addLanguage('en');
   for (const target of translationTargets) addLanguage(target);
-  for (const code of outputLanguageCodes) addLanguage(code);
+  for (const code of output.codes) addLanguage(code);
 
   let anchoredEasy: 'greeting_en' | 'greeting_ko' | 'translation' | 'arithmetic' | null = null;
   if (codePointLength <= ROUTING_EASY_MAX_CODE_POINTS) {
@@ -878,7 +917,7 @@ export function classifyRoutingPrompt(
     language = 'unknown';
   }
 
-  if (translationIntent && translationMissingPair) language = 'unknown';
+  if (output.unresolved || (translationIntent && translationMissingPair)) language = 'unknown';
 
   const rawExplicit = input.explicitOutputLanguage;
   let explicitInvalid = false;
@@ -894,19 +933,20 @@ export function classifyRoutingPrompt(
   }
   if (inspectionTruncated) language = 'unknown';
 
+  const taskText = inspection.replace(/[-_‐‑–—,:]+/gu, ' ').replace(/\s+/gu, ' ');
   const hasCodeCue =
-    CODE_FENCE_PATTERN.test(inspection) ||
+    CODE_FENCE_PATTERN.test(output.codeInspection) ||
     JSX_HTML_PATTERN.test(inspection) ||
     REACT_PATTERN.test(inspection) ||
     CODE_WORD_PATTERN.test(inspection) ||
-    CODE_ALGORITHM_PATTERN.test(inspection) ||
-    EXPLICIT_CODE_REQUEST_PATTERN.test(inspection) ||
+    CODE_ALGORITHM_PATTERN.test(taskText) ||
+    EXPLICIT_CODE_REQUEST_PATTERN.test(taskText) ||
     PROGRAMMING_LANGUAGE_CONTEXT_PATTERN.test(inspection) ||
     PROGRAMMING_REQUEST_PATTERN.test(inspection) ||
     hasProgrammingTarget(inspection) ||
     DEBUG_PATTERN.test(inspection) ||
     ARCHITECTURE_PATTERN.test(inspection);
-  const hasReasoningDirective = REASONING_DIRECTIVE_PATTERN.test(inspection);
+  const hasReasoningDirective = REASONING_DIRECTIVE_PATTERN.test(taskText);
   const sentenceEndCount = (inspection.match(/[.!?](?:\s|$)/gu) ?? []).length;
   const multiStep =
     NUMBERED_LIST_PATTERN.test(inspection) ||
