@@ -1550,8 +1550,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     // that account. Each attempt has the same bounded request demand.
     const lockedQuotaEligibleByAccount = new Map<string, boolean>();
     const paymentRejectedAccountIds = new Set<string>();
-    // Admission can discover a durable 402 after planning. Reuse that read for
-    // sibling retry eligibility without extending the durable cooldown.
     const admissionPaymentUntil = new Map<string, number>();
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
@@ -1760,6 +1758,31 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       return undefined;
     }
 
+    // Read the unconsumed plan in one batch. A 402 on any model covers only
+    // its own account. A failed refresh leaves the last known expiry intact.
+    async function refreshPaymentHealth(currentAccountId?: string) {
+      const accountIds = new Set<string>();
+      if (currentAccountId !== undefined) accountIds.add(currentAccountId);
+      if (routingQualityEnforcementEnabled) {
+        for (const id of remainingCandidateIds) {
+          const candidate = resolvedById.get(id);
+          if (candidate) accountIds.add(candidate.accountId);
+        }
+      }
+      const latest = await healthStore.getHealthMap([...accountIds]);
+      for (const id of accountIds) admissionPaymentUntil.delete(id);
+      for (const record of latest.values()) {
+        softCooldowns.reconcileDurableAccount(record.accountId, record);
+        if (record.httpStatus === 402 && record.cooldownUntilMs !== null) {
+          admissionPaymentUntil.set(
+            record.accountId,
+            Math.max(admissionPaymentUntil.get(record.accountId) ?? 0, record.cooldownUntilMs),
+          );
+        }
+      }
+      return latest;
+    }
+
     async function tryJudgeBufferedReply(
       model: RegisteredModel,
       completion: ChatCompletion,
@@ -1892,14 +1915,29 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         now() - judgmentStartedAt,
         Math.round(performance.now() - judgmentStartedPerf),
       );
-      const aborted =
+      const aborted = () =>
         input.signal.aborted ||
         deadlineExpired() ||
         effectiveDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
+      // A durable payment rejection may have appeared while Jev was judging.
+      // Only a prospective semantic failure needs another health read.
+      if (
+        routingQualityEnforcementEnabled &&
+        retryEnabled &&
+        confident &&
+        !aborted() &&
+        healthMode !== 'unavailable'
+      ) {
+        try {
+          await refreshPaymentHealth();
+        } catch {
+          healthMapUnreadable = true;
+        }
+      }
       const retryTriggered =
         retryEnabled &&
         confident &&
-        !aborted &&
+        !aborted() &&
         (!routingQualityEnforcementEnabled || hasUnattemptedAlternate());
       const boundedProbability = (value: unknown): number | undefined =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
@@ -3282,7 +3320,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 return { allowed: false as const, reason: 'cooldown' as const };
               if (healthMode !== 'unavailable') {
                 try {
-                  const latest = await healthStore.getHealthMap([model.accountId]);
+                  const latest = await refreshPaymentHealth(model.accountId);
                   const latestRecord = latest.get(
                     modelHealthKey(model.accountId, model.upstreamModelId),
                   );
@@ -3291,16 +3329,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     model.upstreamModelId,
                     latestRecord,
                   );
-                  let paymentUntil = 0;
-                  for (const record of latest.values()) {
-                    softCooldowns.reconcileDurableAccount(record.accountId, record);
-                    if (record.httpStatus === 402 && isCooldownActive(record, now()))
-                      paymentUntil = Math.max(paymentUntil, record.cooldownUntilMs ?? 0);
-                  }
-                  if (routingQualityEnforcementEnabled)
-                    admissionPaymentUntil.set(model.accountId, paymentUntil);
                   if (
-                    paymentUntil > 0 ||
+                    (admissionPaymentUntil.get(model.accountId) ?? 0) > now() ||
                     !isHealthSelectable(latestRecord, now()) ||
                     softCooldowns.isAccountCooled(model.accountId, now())
                   )

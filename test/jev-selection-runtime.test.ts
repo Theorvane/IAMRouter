@@ -2156,22 +2156,39 @@ test('explicit Korean output directives require verified Korean coverage and hig
   }
 });
 
-for (const source of ['upstream', 'admission'] as const) {
-  test(`402-cooled siblings prevent semantic retry and quality-only denial after ${source}`, async () => {
+for (const source of [
+  'upstream',
+  'admission',
+  'primary first',
+  'two backups',
+  'during judgment',
+  'healthy third account',
+] as const) {
+  test(`402-cooled accounts and semantic retry eligibility (${source})`, async () => {
     const f = await selfServiceFixture();
     try {
+      const retry = source === 'healthy third account';
+      const rejectedFirst = source === 'upstream' || source === 'admission';
+      const twoBackups = rejectedFirst || source === 'two backups';
+      if (retry) await f.addAccount({ accountId: 'three' });
       for (const accountId of ['one', 'two']) await f.addAccount({ accountId });
-      if (source === 'admission')
+      if (source !== 'upstream')
         await f.exec(
           await readFile(new URL('../contracts/sql/model-health.sql', import.meta.url), 'utf8'),
         );
-      const models = ['payment', 'primary', 'sibling', 'unreviewed'].map((id) => ({
+      const models = [
+        'payment',
+        'primary',
+        ...(twoBackups ? ['sibling'] : []),
+        ...(retry ? ['third'] : []),
+        'unreviewed',
+      ].map((id) => ({
         id,
-        accountId: id === 'primary' ? 'one' : 'two',
+        accountId: id === 'primary' ? 'one' : id === 'third' ? 'three' : 'two',
         upstreamModelId: `org/${id}`,
       }));
       await writeQualityModels(f, models);
-      const reviewed = models.slice(0, 3);
+      const reviewed = models.slice(0, -1);
       for (const model of reviewed)
         await seedBenchmark(f, { ...model, task: 'chat', tier: 'high' });
       await writeQualityRouters(f, [
@@ -2180,7 +2197,7 @@ for (const source of ['upstream', 'admission'] as const) {
           strategy: 'jev',
           candidates: reviewed.map(({ id }) => ({
             modelId: id,
-            priority: id === 'sibling' ? 1 : 0,
+            priority: id === 'sibling' || id === 'third' ? 1 : 0,
           })),
         },
         {
@@ -2192,21 +2209,33 @@ for (const source of ['upstream', 'admission'] as const) {
       const principal = await f.principal('user:payment-quality', ALLOW_ALL);
       let judgments = 0;
       const calls: string[] = [];
+      let time = QUALITY_NOW;
+      const primaryRanks: (number | undefined)[] = [];
+      const blockBackup = () =>
+        f.connection.query(
+          "INSERT INTO model_health_state(account_id,model_id,status,cooldown_kind,cooldown_until_ms,http_status,last_checked_at_ms,updated_at_ms) VALUES('two','claude/org/payment','error','short',31000,402,1000,1000)",
+          [],
+        );
       const runtime = countingRuntime(f, {
+        now: () => time,
         manifest: reviewed.map((m) => qualitySeed(m.upstreamModelId)),
         allowSemanticNonAnswerRetry: true,
         jevChoice: {
           origin: 'https://configured.synthetic.test',
-          decide: async () => {
-            if (source === 'admission')
-              await f.connection.query(
-                "INSERT INTO model_health_state(account_id,model_id,status,cooldown_kind,cooldown_until_ms,http_status,last_checked_at_ms,updated_at_ms) VALUES('two','claude/org/payment','error','short',31000,402,1000,1000)",
-                [],
-              );
-            return { outcome: 'selected', choice: 'payment', fallbackStrategy: 'priority' };
+          decide: async ({ candidates }) => {
+            primaryRanks.push(candidates.find(({ id }) => id === 'primary')?.selectionRank);
+            if (time !== QUALITY_NOW)
+              return { outcome: 'error', choice: null, fallbackStrategy: 'priority' };
+            if (source !== 'upstream' && source !== 'during judgment') await blockBackup();
+            return {
+              outcome: 'selected',
+              choice: rejectedFirst ? 'payment' : 'primary',
+              fallbackStrategy: 'priority',
+            };
           },
           judgeReply: async () => {
             judgments++;
+            if (source === 'during judgment') await blockBackup();
             return {
               outcome: 'service_error_only',
               selectedProbability: 0.96,
@@ -2219,6 +2248,8 @@ for (const source of ['upstream', 'admission'] as const) {
         httpsRequest: syntheticUpstream(({ body }) => {
           const model = (JSON.parse(body) as { model: string }).model;
           calls.push(model);
+          if (model === 'claude/org/third' || time !== QUALITY_NOW)
+            return { status: 200, body: completion(model) };
           if (model === 'claude/org/payment')
             return { status: 402, body: '{"error":{"message":"Payment required"}}' };
           return {
@@ -2255,14 +2286,37 @@ for (const source of ['upstream', 'admission'] as const) {
         messages,
       );
       assert.deepEqual(cooled, { status: 'denied', reason: 'no-candidates' });
-      assert.deepEqual(
-        calls,
-        source === 'admission'
-          ? ['claude/org/primary']
-          : ['claude/org/payment', 'claude/org/primary'],
+      assert.deepEqual(calls, [
+        ...(source === 'upstream' ? ['claude/org/payment'] : []),
+        'claude/org/primary',
+        ...(retry ? ['claude/org/third'] : []),
+      ]);
+      assert.equal(judgments, retry || source === 'during judgment' ? 1 : 0);
+      const usage = await f.connection.query(
+        "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1 ORDER BY (record->>'attemptNumber')::int",
+        ['req-payment'],
       );
-      assert.equal(judgments, 0);
+      assert.deepEqual(usage.rows, [
+        ...(retry || source === 'upstream' ? [{ outcome: 'failed' }] : []),
+        { outcome: 'succeeded' },
+      ]);
       assert.equal(result.status, 'invoked', JSON.stringify(result));
+      if (result.status === 'invoked')
+        assert.equal(result.candidate.id, retry ? 'third' : 'primary');
+      if (!retry && !rejectedFirst) {
+        // After expiry the untouched "payment" wins an ASCII tie. Only a rolling
+        // success puts "primary" ahead on this same route with equal evidence.
+        time += 30_001;
+        const next = await invokeOwned(
+          runtime,
+          principal,
+          'router/payment',
+          'req-rolling',
+          messages,
+        );
+        assert.equal(next.status === 'invoked' && next.candidate.id, 'primary');
+        assert.deepEqual(primaryRanks, [1, 0]);
+      }
     } finally {
       await f.close();
     }
