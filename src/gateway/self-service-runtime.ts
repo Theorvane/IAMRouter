@@ -1449,7 +1449,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     if (playground) routeTimeout.addEventListener('abort', deadlineExpired, { once: true });
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
-    let hasRemainingAlternate = false;
+    let remainingCandidateIds: ReadonlySet<string> = new Set();
+    // A locked observation supersedes the selection snapshot for every model on
+    // that account. Each attempt has the same bounded request demand.
+    const lockedQuotaEligibleByAccount = new Map<string, boolean>();
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     const judgments = new Map<string, JevJudgmentSummary>();
@@ -1667,7 +1670,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
       const hasUnattemptedAlternate = routingQualityEnforcementEnabled
-        ? hasRemainingAlternate
+        ? [...remainingCandidateIds].some((id) => {
+            const candidate = resolvedById.get(id);
+            return (
+              candidate !== undefined &&
+              (lockedQuotaEligibleByAccount.get(candidate.accountId) ??
+                localQuotaEligibleByModelId.get(id) ??
+                true)
+            );
+          })
         : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
       if (!hasUnattemptedAlternate) return;
       if (observedStatus !== 200) return;
@@ -3084,8 +3095,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             };
           },
-          beforeAttempt: async (candidate, remainingAlternate) => {
-            hasRemainingAlternate = remainingAlternate;
+          beforeAttempt: async (candidate, remaining) => {
+            remainingCandidateIds = remaining;
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             try {
               await fresh();
@@ -3130,6 +3141,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               if (!current) return false;
               const tokens = ['TPD', 'TPM', 'TPM_MONTH'].includes(current.quotaUnit ?? '');
               const quotaUnits = tokens ? inputTokens + outputTokens : 1;
+              let canCoverAnotherAttempt = true;
               if (current.quotaLimit !== null) {
                 if (
                   !Number.isSafeInteger(current.quotaLimit) ||
@@ -3151,6 +3163,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 const units = Number(tokens ? row.tokens : row.requests);
                 if (!Number.isSafeInteger(units) || units + quotaUnits > current.quotaLimit)
                   return false;
+                canCoverAnotherAttempt = current.quotaLimit - units - quotaUnits >= quotaUnits;
               }
               if (deadlineExpired()) return 'deadline' as const;
               const attemptId = handle
@@ -3175,12 +3188,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   inputTokens + outputTokens,
                 ],
               );
-              return attemptId;
+              return { attemptId, canCoverAnotherAttempt };
             });
             if (admitted === 'deadline') return { allowed: false, reason: 'deadline' };
+            if (routingQualityEnforcementEnabled)
+              lockedQuotaEligibleByAccount.set(
+                model.accountId,
+                admitted ? admitted.canCoverAnotherAttempt : false,
+              );
             if (!admitted) return { allowed: false, reason: 'quota' };
             attemptNumber++;
-            attempts.set(model.id, { id: admitted, retryable: false, uncertain: false });
+            attempts.set(model.id, { id: admitted.attemptId, retryable: false, uncertain: false });
             return { allowed: true };
           },
           invokeDirect: async (candidate) =>

@@ -2024,6 +2024,26 @@ test('explicit coding and reasoning directives require matching high task benchm
     );
     assert.equal(reasoning.status, 'invoked', JSON.stringify(reasoning));
     assert.deepEqual(contacted, ['claude/org/high-code', 'claude/org/high-reasoning']);
+    for (const [index, [router, content]] of (
+      [
+        ['mid-chat', 'Reply in brief'],
+        ['mid-chat', 'Reply in two sentences'],
+        ['mid-chat', 'Explain what happened in 2024'],
+        ['mid-chat', 'Explain why leaves change color in autumn'],
+        ['high-code', 'Write a function in Kotlin'],
+        ['high-code', 'Write a query in PostgreSQL'],
+      ] as const
+    ).entries()) {
+      const result = await invokeOwned(
+        runtime,
+        principal,
+        `router/${router}`,
+        `req-language-control-${index}`,
+        [{ role: 'user', content }],
+      );
+      assert.equal(result.status, 'invoked', content);
+      assert.equal(contacted.at(-1), `claude/org/${router}`);
+    }
   } finally {
     await f.close();
   }
@@ -2078,6 +2098,9 @@ test('explicit Korean output directives require verified Korean coverage and hig
       }),
     });
     for (const [index, text] of [
+      'Reply in JSON in Korean',
+      'Reply in brief in Korean',
+      'Write a short poem about the blue sea in Korean',
       'Reply in English and Korean',
       'Answer in "Korean" only',
       'Write a short poem in Korean',
@@ -2101,6 +2124,9 @@ test('explicit Korean output directives require verified Korean coverage and hig
       'Reply in Korean, Japanese, and French',
       'Answer in Finnish',
       'Reply in Klingon',
+      'Respond in Klingon',
+      'Reply in Finnish',
+      'Answer in Elvish language',
     ].entries()) {
       const denied = await invokeOwned(
         runtime,
@@ -2130,31 +2156,35 @@ test('explicit Korean output directives require verified Korean coverage and hig
   }
 });
 
-for (const scenario of [
+const semanticRetryScenarios = [
+  'shared RPD 1',
+  'shared RPD 2',
+  'independent RPD 1',
   'excluded',
   'spent first',
   'spent last',
   'spent during selection',
-] as const) {
-  test(`semantic retry preserves a sole usable 200 with backup ${scenario}`, () =>
-    checkSoleReply(scenario));
+] as const;
+for (const scenario of semanticRetryScenarios) {
+  test(`semantic retry checks remaining capacity with backup ${scenario}`, () =>
+    checkSemanticRetry(scenario));
 }
 
-async function checkSoleReply(
-  scenario: 'excluded' | 'spent first' | 'spent last' | 'spent during selection',
-) {
+async function checkSemanticRetry(scenario: (typeof semanticRetryScenarios)[number]) {
+  const backupAccount = scenario.startsWith('shared') ? 'one' : 'two';
+  const expectRetry = scenario === 'shared RPD 2' || scenario === 'independent RPD 1';
   const skipFirst = scenario === 'spent first' || scenario === 'spent during selection';
   const f = await selfServiceFixture();
   try {
     await f.addAccount({ accountId: 'one' });
-    await f.addAccount({ accountId: 'two' });
+    if (backupAccount === 'two') await f.addAccount({ accountId: 'two' });
     await writeQualityModels(f, [
       { id: 'primary', upstreamModelId: 'org/primary' },
-      { id: 'spent', accountId: 'two', upstreamModelId: 'org/spent' },
+      { id: 'spent', accountId: backupAccount, upstreamModelId: 'org/spent' },
     ]);
     await seedBenchmark(f, { upstreamModelId: 'org/primary', task: 'chat', tier: 'high' });
     await seedBenchmark(f, {
-      accountId: 'two',
+      accountId: backupAccount,
       upstreamModelId: 'org/spent',
       task: 'chat',
       tier: 'high',
@@ -2164,7 +2194,16 @@ async function checkSoleReply(
         "INSERT INTO self_service_attempt_liabilities(attempt_id,request_id,principal_id,model_id,provider_id,ceiling_usd,occurred_at_ms) VALUES('prior','prior','user:semantic-excluded','spent','two',1,1000)",
         [],
       );
-    if (scenario !== 'excluded') {
+    if (scenario.includes('RPD')) {
+      await f.accounts.write(actor, {
+        action: 'update',
+        accountId: 'one',
+        label: 'one',
+        enabled: true,
+        quotaUnit: 'RPD',
+        quotaLimit: scenario === 'shared RPD 2' ? 2 : 1,
+      });
+    } else if (scenario !== 'excluded') {
       await f.accounts.write(actor, {
         action: 'update',
         accountId: 'two',
@@ -2220,6 +2259,7 @@ async function checkSoleReply(
       httpsRequest: syntheticUpstream(({ body }) => {
         const model = (JSON.parse(body) as { model: string }).model;
         contacted.push(model);
+        if (model === 'claude/org/spent') return { status: 200, body: completion(model) };
         return {
           status: 200,
           body: JSON.stringify({
@@ -2246,18 +2286,24 @@ async function checkSoleReply(
       [{ role: 'user', content: 'Explain how queues work' }],
     );
     assert.equal(result.status, 'invoked', JSON.stringify(result));
-    assert.equal(judgeCalls, 0);
-    assert.deepEqual(contacted, ['claude/org/primary']);
+    assert.equal(judgeCalls, expectRetry ? 1 : 0);
+    assert.deepEqual(
+      contacted,
+      expectRetry ? ['claude/org/primary', 'claude/org/spent'] : ['claude/org/primary'],
+    );
     const trace = runtime.trace('req-semantic-excluded-alternate', true);
     assert.deepEqual(
       trace?.attempts.map((attempt) => attempt.status),
-      skipFirst ? ['skipped', 'succeeded'] : ['succeeded'],
+      expectRetry ? ['failed', 'succeeded'] : skipFirst ? ['skipped', 'succeeded'] : ['succeeded'],
     );
     const usage = await f.connection.query(
-      "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1",
+      "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1 ORDER BY (record->>'attemptNumber')::int",
       ['req-semantic-excluded-alternate'],
     );
-    assert.deepEqual(usage.rows, [{ outcome: 'succeeded' }]);
+    assert.deepEqual(
+      usage.rows,
+      expectRetry ? [{ outcome: 'failed' }, { outcome: 'succeeded' }] : [{ outcome: 'succeeded' }],
+    );
     assert.equal(trace?.attempts.at(-1)?.jevJudgment, undefined);
   } finally {
     await f.close();

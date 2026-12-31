@@ -682,6 +682,24 @@ test('explicit coding verbs and reasoning directives require their matching high
   );
 });
 
+for (const text of [
+  'Reply in two sentences',
+  'Explain what happened in 2024',
+  'Explain why leaves change color in autumn',
+  'Reply in the morning',
+  'Reply in plain language',
+  'Write a function in Kotlin language',
+  'Write a function in Kotlin',
+  'Write a query in PostgreSQL',
+]) {
+  test(`ordinary context and programming targets preserve English coverage for ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en');
+    assert.deepEqual(prompt.requiredLanguages, ['en']);
+    assert.equal(prompt.task, text.startsWith('Write') ? 'code' : 'chat');
+  });
+}
+
 test('output lists require every language and distinguish formats from unresolved names', () => {
   for (const text of [
     'Reply in brief',
@@ -706,11 +724,24 @@ test('output lists require every language and distinguish formats from unresolve
   }
   for (const text of [
     'Answer in Finnish',
+    'Reply in Finnish',
+    'Respond in Klingon',
+    'Answer in Elvish language',
+    'Answer in Zorbish language',
+    'Respond in "Zorbish language"',
+    'Respond in English, Swahili and Welsh',
+    'Reply in JSON in Icelandic',
+    'Translate cat into Zorbish',
     'Respond in Korean and Klingon',
     'Write a concise summary in "Klingon"',
   ]) {
     assert.equal(classifyRoutingPrompt({ text }).language, 'unknown', text);
   }
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Reply in French in JSON in "Korean" and Japanese' })
+      .requiredLanguages,
+    ['en', 'fr', 'ko', 'ja'],
+  );
   assert.deepEqual(
     classifyRoutingPrompt({ text: 'Write a concise summary in French' }).requiredLanguages,
     ['en', 'fr'],
@@ -733,6 +764,11 @@ test('explicit output-language directives add required languages and keep Korean
     'Please respond in Korean',
     'Reply in English and Korean',
     'Reply in JSON and Korean',
+    'Reply in JSON in Korean',
+    'Reply in English language and Korean',
+    'Reply in brief in Korean',
+    'Write a short poem about the blue sea in Korean',
+    'Answer in brief in English and `Korean`',
     'Answer in "Korean" only',
     "Reply in 'Korean'",
     'Respond in `Korean`',

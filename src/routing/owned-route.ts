@@ -131,7 +131,7 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
     /** Optional atomic local admission before an attempt receives an accounting identity. */
     readonly beforeAttempt?: (
       candidate: RouteCandidate,
-      hasRemainingAlternate: boolean,
+      remainingCandidateIds: ReadonlySet<string>,
     ) => Promise<ManagedAttemptAdmission>;
     /** Atomic all-attempt budget admission, not a boolean check. Undefined denies admission. */
     readonly reserve: (request: {
@@ -531,11 +531,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     const ordered = finalPlan.attempts.map((entry) => entry.owned);
     // Account deferral can reorder the plan. Consume each unique slot before any
     // probe or local admission can skip it. Locked quota checks still govern sends.
-    const remaining = new Set(
-      ordered
-        .filter((candidate) => candidate.localQuotaEligible !== false)
-        .map((candidate) => candidate.id),
-    );
+    const remaining = new Set(ordered.map((candidate) => candidate.id));
     const primary = ordered[0];
     if (!primary) throw new Error('Empty admitted candidate set');
     const jevFallbackReason =
@@ -651,7 +647,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
                       activeProbeStateKey = stateKey;
                     }
                     const local = ports.beforeAttempt
-                      ? await ports.beforeAttempt(candidate, remaining.size > 0)
+                      ? await ports.beforeAttempt(candidate, remaining)
                       : { allowed: true as const };
                     if (!local.allowed && admission?.allowed && admission.halfOpenProbe) {
                       input.targetStateStore?.releaseProbe(stateKey, nowFn());

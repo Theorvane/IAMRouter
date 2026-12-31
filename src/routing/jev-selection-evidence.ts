@@ -717,45 +717,71 @@ const EXPLICIT_CODE_REQUEST_PATTERN =
   /\b(?:implement|write|build|create|generate|develop|code|program|fix|debug|refactor|optimi[sz]e|rewrite|compile|convert)\b[^.!?;]{0,60}\b(?:function|method|class|script|program|algorithm|query|component|module|interface|api|endpoint|snippet|regex|parser|compiler|database|schema|cli|server|backend|frontend|application|web\s+app|website|console\s+app|quicksort|linked\s+list|binary\s+search|binary\s+tree|data\s+structure|tests?)\b/u;
 const REASONING_DIRECTIVE_PATTERN =
   /\b(?:step\s*by\s*step|chain of thought|reason through|(?:explain|walk through) (?:your |the )?reasoning|think carefully|prove|disprove|derive|deduce|analy[sz]e logically|logical(?:ly)? (?:reason|derive|analy[sz]e|prove|proof|analysis)|formal proof|theorem|lemma)\b|단계별로\s*(?:추론|생각|설명)|추론|증명|논리적으로\s*분석/u;
-const OUTPUT_LANGUAGE_DIRECTIVE_PATTERN =
-  /\b(?:respond|reply|answer|write|explain|output)\b(?: [\w-]+){0,6}? (?:in|into) (?:the )?/gu;
-const OUTPUT_FORMAT_PATTERN =
-  /^(?:brief|detail|depth|full|short sentences|short|words|plain text|simple terms|bullet points|json|xml|html|markdown|csv|yaml|text|key of|c|rust|ruby|go|swift|java|bash|python|javascript|typescript|sql)\b/u;
+// Track output verbs across their clause, including repeated "in" phrases.
+// The caller already bounds the inspection to ROUTING_PROMPT_INSPECTION_CODE_POINTS.
+const OUTPUT_MARKER_PATTERN =
+  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into) (?:the )?|[.!?;](?= |$)/gu;
+// Names without a reviewed code cannot establish coverage. Other nouns after
+// "in" can be dates, styles, programming targets or the subject of the request.
+const UNSUPPORTED_LANGUAGE_NAMES = new Set(
+  [
+    'afrikaans albanian amharic armenian assamese azerbaijani basque bengali bangla bosnian bulgarian burmese',
+    'cantonese catalan croatian danish esperanto estonian farsi filipino finnish gaelic galician georgian',
+    'gujarati hausa hungarian icelandic igbo irish kannada kazakh khmer klingon kurdish lao latin latvian',
+    'lithuanian macedonian malay malayalam maltese mandarin maori marathi mongolian nepali norwegian',
+    'odia pashto persian punjabi romanian serbian sinhala slovak slovenian somali swahili tagalog tamil',
+    'telugu tibetan urdu uzbek welsh yiddish yoruba zulu elvish quenya sindarin dothraki',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+// "Plain language" and programming language names describe style or code.
+const NON_HUMAN_LANGUAGE_MODIFIER =
+  /^(?:plain|simple|natural|clear|everyday|formal|informal|casual|technical|concise|accessible|programming|query|markup|kotlin|postgresql|sql|typescript|javascript|rust|go|java|python|c|c#|c\+\+|swift|ruby|bash|php|scala|perl|r|html|xml)$/u;
 
 function outputLanguages(inspection: string) {
   const codes: string[] = [];
   let unresolved = false;
   let codeInspection = '';
   let cursor = 0;
-  for (const directive of inspection.matchAll(OUTPUT_LANGUAGE_DIRECTIVE_PATTERN)) {
-    let offset = directive.index + directive[0].length;
+  let outputClause = false;
+  for (const marker of inspection.matchAll(OUTPUT_MARKER_PATTERN)) {
+    if (!marker[2]) {
+      outputClause = marker[1] !== undefined;
+      continue;
+    }
+    if (!outputClause) continue;
+    let offset = marker.index + marker[0].length;
     let rest = inspection.slice(offset);
     while (rest.length > 0) {
-      const format = OUTPUT_FORMAT_PATTERN.exec(rest);
-      const item = format ?? LANGUAGE_NAME_PATTERN.exec(rest);
+      const item = LANGUAGE_NAME_PATTERN.exec(rest);
       if (!item) break;
-      if (!format) {
-        const name = item.slice(1).find((value) => value !== undefined) ?? '';
-        const code = lookupLanguageCode(name);
-        if (code === null) unresolved = true;
-        else codes.push(code);
+      const target = item.slice(1).find((value) => value !== undefined) ?? '';
+      rest = rest.slice(item[0].length);
+      const name = target.replace(/ language$/u, '');
+      const explicitLanguage = name !== target || /^ language\b/u.test(rest);
+      if (explicitLanguage) rest = rest.replace(/^ language\b/u, '');
+      const code = lookupLanguageCode(name);
+      if (code !== null) {
+        codes.push(code);
         // Backticks around a language name alone are not an inline code request.
         if (item[0].startsWith('`')) {
           codeInspection += inspection.slice(cursor, offset) + name;
           cursor = offset + item[0].length;
         }
+      } else if (
+        UNSUPPORTED_LANGUAGE_NAMES.has(name) ||
+        (explicitLanguage &&
+          /^[a-z][a-z -]*$/u.test(name) &&
+          !NON_HUMAN_LANGUAGE_MODIFIER.test(name))
+      ) {
+        unresolved = true;
       }
-      rest = rest.slice(item[0].length);
       const separator = LANGUAGE_LIST_SEPARATOR_PATTERN.exec(rest);
       if (!separator) break;
       rest = rest.slice(separator[0].length);
-      if (
-        TRANSLATION_CLOSING_PATTERN.test(rest) ||
-        TRANSLATION_INSTRUCTION_PATTERN.test(rest) ||
-        /^(?:reply|respond|answer|build|create|implement|debug|refactor|fix)\b/u.test(rest)
-      )
-        break;
-      rest = rest.replace(/^in /u, '');
+      if (/^(?:in|into) /u.test(rest)) break;
       offset = inspection.length - rest.length;
     }
   }
