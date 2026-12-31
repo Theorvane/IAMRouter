@@ -65,10 +65,20 @@ import {
   type JevOptionEvidence,
 } from '../routing/jev-request-state.ts';
 import {
+  appendRollingAttempt,
   buildJevSelectionRow,
+  classifyRoutingPrompt,
   compareJevSelectionRows,
+  compareJevSelectionRowsWithRolling,
+  evaluateCandidateTierAndLanguage,
   type JevSelectionRow,
+  type RollingAttemptOutcome,
+  type RollingAttemptSample,
+  type RollingReliabilitySummary,
+  type RoutingPromptClassification,
+  requestUsesReasoning,
   selectJevTask,
+  summarizeRollingReliability,
 } from '../routing/jev-selection-evidence.ts';
 import {
   classifyModelHealthFailure,
@@ -82,6 +92,12 @@ import type {
   StrategySelectionResult,
 } from '../routing/owned-strategy.ts';
 import { mapJevReplyDescriptors } from '../routing/owned-strategy.ts';
+import {
+  compileReviewedRoutingQualityManifest,
+  REVIEWED_ROUTING_QUALITY_CATALOG,
+  type ReviewedRoutingQualitySeed,
+  resolveReviewedRoutingQualityCandidate,
+} from '../routing/reviewed-routing-quality.ts';
 import {
   createRoutingTraceStore,
   type JevJudgmentSummary,
@@ -171,6 +187,10 @@ export interface SelfServiceRuntimePorts {
   readonly jevChoice?: ManagementJevChoicePort;
   /** Explicit owner opt-in (default false) for retrying a judged service-error 200 under unverified liability. */
   readonly allowSemanticNonAnswerRetry?: boolean;
+  /** Explicit owner opt-in (default false) for reviewed routing-quality gate and quarantine enforcement. */
+  readonly routingQualityEnforcementEnabled?: boolean;
+  /** Immutable reviewed routing-quality seed manifest injection; defaults to the empty catalog. */
+  readonly reviewedRoutingQuality?: readonly ReviewedRoutingQualitySeed[];
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
@@ -235,6 +255,38 @@ function canonicalOriginOf(origin: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+const ROUTING_PROMPT_INSPECTION_CODE_POINTS = 4096;
+function routingPromptText(request: ChatRequest): {
+  readonly text: string;
+  readonly truncated: boolean;
+} {
+  const chunks: string[] = [];
+  for (const message of request.messages) {
+    if (typeof message.content === 'string') chunks.push(message.content);
+    else if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (
+          part !== null &&
+          typeof part === 'object' &&
+          (part as { readonly type?: unknown }).type === 'text' &&
+          typeof (part as { readonly text?: unknown }).text === 'string'
+        )
+          chunks.push((part as { readonly text: string }).text);
+      }
+    }
+  }
+  const text = chunks.join('\n');
+  let codePoints = 0;
+  let truncated = false;
+  for (const _ of text) {
+    codePoints++;
+    if (codePoints > ROUTING_PROMPT_INSPECTION_CODE_POINTS) {
+      truncated = true;
+      break;
+    }
+  }
+  return { text, truncated };
 }
 function active402BlockedAccounts(
   health:
@@ -746,6 +798,9 @@ export interface ModelProbeResult {
 }
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
+  const routingQualityEnforcementEnabled = ports.routingQualityEnforcementEnabled === true;
+  const reviewedRoutingQualityManifest =
+    ports.reviewedRoutingQuality ?? REVIEWED_ROUTING_QUALITY_CATALOG;
   const scopes = new WeakMap<object, ProbeScope>();
   const cacheWarm = createCacheWarmStore({ now });
   const googleCacheScopes = new Map<
@@ -929,6 +984,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     readonly latencyMs?: number;
   }
   const recentOutcomes = new Map<string, readonly RecentOutcome[]>();
+  const rollingAttempts = new Map<string, readonly RollingAttemptSample[]>();
   const softCooldowns = createSoftCooldownStore();
   const softObservationSequences = new WeakMap<SoftCooldownObservation, number>();
   const recordRecentOutcome = (key: string, outcome: RecentOutcome) => {
@@ -940,6 +996,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const oldest = recentOutcomes.keys().next().value;
       if (oldest === undefined) break;
       recentOutcomes.delete(oldest);
+    }
+  };
+  const recordRollingAttempt = (key: string, sample: RollingAttemptSample, nowMs: number) => {
+    const existing = rollingAttempts.get(key) ?? [];
+    const next = appendRollingAttempt(existing, sample, nowMs);
+    rollingAttempts.delete(key);
+    rollingAttempts.set(key, next);
+    while (rollingAttempts.size > 1024) {
+      const oldest = rollingAttempts.keys().next().value;
+      if (oldest === undefined) break;
+      rollingAttempts.delete(oldest);
     }
   };
   /** Independent per-principal windows: catalogue loading and live tests never share capacity. */
@@ -1478,7 +1545,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     if (playground) routeTimeout.addEventListener('abort', deadlineExpired, { once: true });
     let handle: ReservationHandle | undefined;
     const attempts = new Map<string, { id: string; retryable: boolean; uncertain: boolean }>();
+    let remainingCandidateIds: ReadonlySet<string> = new Set();
+    // A locked observation supersedes the selection snapshot for every model on
+    // that account. Each attempt has the same bounded request demand.
+    const lockedQuotaEligibleByAccount = new Map<string, boolean>();
     const paymentRejectedAccountIds = new Set<string>();
+    const admissionPaymentUntil = new Map<string, number>();
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     const judgments = new Map<string, JevJudgmentSummary>();
@@ -1529,6 +1601,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     let selectionRowsById = new Map<string, JevSelectionRow>();
     let selectionRankById = new Map<string, number>();
+    let rollingKeyByModelId = new Map<string, string>();
+    let qualityEligibleByModelId = new Map<string, boolean>();
+    let localQuotaEligibleByModelId = new Map<string, boolean>();
     let accountUpdatedAtById = new Map<string, number>();
     function buildEvidenceFor(
       candidateId: string,
@@ -1683,6 +1758,42 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       return undefined;
     }
 
+    // Read the unconsumed plan in one batch. A 402 on any model covers only
+    // its own account. A failed refresh leaves the last known expiry intact.
+    async function refreshPaymentHealth(currentAccountId?: string) {
+      const accountIds = new Set<string>();
+      if (currentAccountId !== undefined) accountIds.add(currentAccountId);
+      if (routingQualityEnforcementEnabled) {
+        for (const id of remainingCandidateIds) {
+          const candidate = resolvedById.get(id);
+          if (candidate) accountIds.add(candidate.accountId);
+        }
+      }
+      let covered = [...accountIds];
+      let latest: Awaited<ReturnType<typeof healthStore.getHealthMap>>;
+      try {
+        latest = await healthStore.getHealthMap(covered);
+      } catch (error) {
+        if (currentAccountId === undefined || covered.length === 1) throw error;
+        // A malformed alternate must not suppress the current account's own
+        // admission check. Only reconcile the scope we could actually read.
+        healthMapUnreadable = true;
+        covered = [currentAccountId];
+        latest = await healthStore.getHealthMap(covered);
+      }
+      for (const id of covered) admissionPaymentUntil.delete(id);
+      for (const record of latest.values()) {
+        softCooldowns.reconcileDurableAccount(record.accountId, record);
+        if (record.httpStatus === 402 && record.cooldownUntilMs !== null) {
+          admissionPaymentUntil.set(
+            record.accountId,
+            Math.max(admissionPaymentUntil.get(record.accountId) ?? 0, record.cooldownUntilMs),
+          );
+        }
+      }
+      return latest;
+    }
+
     async function tryJudgeBufferedReply(
       model: RegisteredModel,
       completion: ChatCompletion,
@@ -1693,8 +1804,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (isToolContinuationRequest(request)) return;
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
-      if (!capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id)))
-        return;
+      const hasUnattemptedAlternate = () =>
+        routingQualityEnforcementEnabled
+          ? [...remainingCandidateIds].some((id) => {
+              const candidate = resolvedById.get(id);
+              return (
+                candidate !== undefined &&
+                !paymentRejectedAccountIds.has(candidate.accountId) &&
+                !softCooldowns.isAccountCooled(candidate.accountId, now()) &&
+                (admissionPaymentUntil.get(candidate.accountId) ?? 0) <= now() &&
+                (lockedQuotaEligibleByAccount.get(candidate.accountId) ??
+                  localQuotaEligibleByModelId.get(id) ??
+                  true)
+              );
+            })
+          : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
+      if (!hasUnattemptedAlternate()) return;
       if (observedStatus !== 200) return;
       if (completion.choices[0]?.finish_reason !== 'stop') return;
       if (completion.usage !== undefined) return;
@@ -1801,11 +1926,34 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         now() - judgmentStartedAt,
         Math.round(performance.now() - judgmentStartedPerf),
       );
-      const aborted =
+      const aborted = () =>
         input.signal.aborted ||
         deadlineExpired() ||
         effectiveDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
-      const retryTriggered = retryEnabled && confident && !aborted;
+      let retryRefreshFailed = false;
+      // A durable payment rejection may have appeared while Jev was judging.
+      // Only a prospective semantic failure needs another health read.
+      if (
+        routingQualityEnforcementEnabled &&
+        retryEnabled &&
+        confident &&
+        !aborted() &&
+        healthMode !== 'unavailable'
+      ) {
+        try {
+          await refreshPaymentHealth();
+        } catch {
+          healthMapUnreadable = true;
+          // Keep the buffered success when the alternate cannot be confirmed.
+          retryRefreshFailed = true;
+        }
+      }
+      const retryTriggered =
+        !retryRefreshFailed &&
+        retryEnabled &&
+        confident &&
+        !aborted() &&
+        (!routingQualityEnforcementEnabled || hasUnattemptedAlternate());
       const boundedProbability = (value: unknown): number | undefined =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
           ? value
@@ -2097,6 +2245,26 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           failed: false,
           latencyMs: Math.max(0, now() - attemptStartedAt),
         });
+        if (routingQualityEnforcementEnabled && !probing) {
+          const rollingKey = rollingKeyByModelId.get(model.id);
+          const rollingAt = now();
+          const excluded =
+            firstAbort !== undefined ||
+            input.signal.aborted ||
+            deadlineExpired() ||
+            rollingAt - attemptStartedAt >= attemptTimeoutMs;
+          if (rollingKey !== undefined && !excluded) {
+            recordRollingAttempt(
+              rollingKey,
+              {
+                at: rollingAt,
+                outcome: 'ok',
+                durationMs: Math.max(0, rollingAt - attemptStartedAt),
+              },
+              rollingAt,
+            );
+          }
+        }
         const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
         if (!probing && completionHealth.status === 'ok') {
           const observedAt = now();
@@ -2211,6 +2379,50 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             ok200: false,
             latencyMs: Math.max(0, now() - attemptStartedAt),
           });
+          if (routingQualityEnforcementEnabled && !probing) {
+            const rollingKey = rollingKeyByModelId.get(model.id);
+            const excluded =
+              abortCause === 'client-abort' ||
+              abortCause === 'deadline' ||
+              input.signal.aborted ||
+              deadlineHit ||
+              (effectiveError instanceof DirectProviderFailure && effectiveError.clientAborted);
+            if (rollingKey !== undefined && !excluded) {
+              const status =
+                observedStatus ??
+                (effectiveError instanceof DirectProviderFailure
+                  ? effectiveError.httpStatus
+                  : effectiveError instanceof OpenRouterChatFailure
+                    ? (effectiveError.httpStatus ?? effectiveError.upstreamStatus)
+                    : undefined);
+              const category =
+                effectiveError instanceof DirectProviderFailure
+                  ? effectiveError.classificationCategory
+                  : effectiveError instanceof OpenRouterChatFailure
+                    ? effectiveError.category
+                    : 'other';
+              let outcome: RollingAttemptOutcome;
+              if (status === 429 || category === 'rate-limit') outcome = 'rate_limited_429';
+              else if (
+                (typeof status === 'number' && status >= 500 && status <= 599) ||
+                category === 'server-error'
+              )
+                outcome = 'server_5xx';
+              else if (category === 'timeout' || abortCause === 'attempt-timeout')
+                outcome = 'timeout';
+              else outcome = 'other_failure';
+              const rollingAt = now();
+              recordRollingAttempt(
+                rollingKey,
+                {
+                  at: rollingAt,
+                  outcome,
+                  durationMs: Math.max(0, rollingAt - attemptStartedAt),
+                },
+                rollingAt,
+              );
+            }
+          }
         }
         if (probeCapture) {
           if (!started) {
@@ -2528,13 +2740,51 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         request,
         sharePrompt: router.sharePrompt,
       }).signals;
-      const evidenceTask = selectJevTask({
-        hasImage: visionRequired,
-        ...(request.reasoning_effort !== undefined
-          ? { reasoningEffort: request.reasoning_effort }
-          : {}),
-        ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
-      });
+      let promptClassification: RoutingPromptClassification | undefined;
+      let evidenceTask: ReturnType<typeof selectJevTask>;
+      if (routingQualityEnforcementEnabled) {
+        const promptText = routingPromptText(request);
+        const hasReasoning = requestUsesReasoning({
+          ...(request.reasoning_effort !== undefined
+            ? { reasoningEffort: request.reasoning_effort }
+            : {}),
+          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+        });
+        promptClassification = classifyRoutingPrompt({
+          text: promptText.text,
+          hasPriorHistory: request.messages.length > 1,
+          hasTools: signalsForEvidence.hasTools,
+          hasImages: visionRequired,
+          hasReasoning,
+          truncated: promptText.truncated,
+        });
+        const trustedTask =
+          promptClassification.task === 'code'
+            ? ('code' as const)
+            : promptClassification.task === 'reasoning'
+              ? ('reasoning' as const)
+              : undefined;
+        evidenceTask = selectJevTask({
+          hasImage: visionRequired,
+          ...(request.reasoning_effort !== undefined
+            ? { reasoningEffort: request.reasoning_effort }
+            : {}),
+          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+          ...(trustedTask === undefined ? {} : { trustedTask }),
+        });
+      } else {
+        evidenceTask = selectJevTask({
+          hasImage: visionRequired,
+          ...(request.reasoning_effort !== undefined
+            ? { reasoningEffort: request.reasoning_effort }
+            : {}),
+          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+        });
+      }
+      const qualityNow = routingQualityEnforcementEnabled ? now() : 0;
+      const compiledQualityManifest = routingQualityEnforcementEnabled
+        ? compileReviewedRoutingQualityManifest(reviewedRoutingQualityManifest, qualityNow)
+        : undefined;
       const evidenceCtx = signalsForEvidence.estimatedContextTokens;
       const evidenceOut = signalsForEvidence.requestedMaxOutput ?? 0;
       const evidenceDemandTokens = Math.min(Number.MAX_SAFE_INTEGER, inputTokens + outputTokens);
@@ -2636,6 +2886,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         selectionBindings.map((binding) => [binding.modelId, binding]),
       );
       const nextSelectionRows = new Map<string, JevSelectionRow>();
+      const nextRollingKeyByModelId = new Map<string, string>();
+      const nextRollingById = new Map<string, RollingReliabilitySummary>();
+      const nextQualityEligibleByModelId = new Map<string, boolean>();
+      const nextLocalQuotaEligibleByModelId = new Map<string, boolean>();
       for (const model of capable) {
         const binding = bindingByModelId.get(model.id);
         const bindingKey = binding
@@ -2647,12 +2901,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             })
           : undefined;
         const price = bindingKey ? runtimeEvidence.prices.get(bindingKey) : undefined;
-        const benchmarkRow = bindingKey
-          ? (runtimeEvidence.benchmarks.get(bindingKey) ?? []).find(
-              (row) => row.task === evidenceTask,
-            )
-          : undefined;
+        const benchmarkList = bindingKey ? (runtimeEvidence.benchmarks.get(bindingKey) ?? []) : [];
+        const matchingBenchmarks = benchmarkList.filter((row) => row.task === evidenceTask);
+        const benchmarkRow = matchingBenchmarks[0];
+        const duplicateBenchmark = matchingBenchmarks.length > 1;
         const localQuota = localQuotaByAccount.get(model.accountId);
+        const localQuotaDemand =
+          localQuota === undefined ? 0 : localQuota.unit === 'tokens' ? evidenceDemandTokens : 1;
+        const localQuotaEligible =
+          localQuota === undefined || localQuota.remaining >= localQuotaDemand;
+        nextLocalQuotaEligibleByModelId.set(model.id, localQuotaEligible);
+        let selectionBenchmarkTier: 'low' | 'mid' | 'high' | null = routingQualityEnforcementEnabled
+          ? null
+          : (benchmarkRow?.tier ?? null);
         const providerBounds = runtimeEvidence.quota
           .filter(
             (row) =>
@@ -2667,7 +2928,62 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             limit: row.limitUnits,
             unit: row.unit,
           }));
+        if (routingQualityEnforcementEnabled) {
+          let qualityAllowed = false;
+          if (
+            binding !== undefined &&
+            promptClassification !== undefined &&
+            compiledQualityManifest !== undefined
+          ) {
+            const resolution = resolveReviewedRoutingQualityCandidate(compiledQualityManifest, {
+              canonicalOrigin: binding.canonicalOrigin,
+              basePath: binding.basePath,
+              upstreamModelId: binding.upstreamModelId,
+              task: evidenceTask,
+              benchmark: benchmarkRow,
+              duplicateBenchmark,
+              nowMs: qualityNow,
+            });
+            const gate = evaluateCandidateTierAndLanguage({
+              prompt: promptClassification,
+              evidence: resolution.evidence,
+              nowMs: qualityNow,
+            });
+            selectionBenchmarkTier = gate.effectiveTier === 'unknown' ? null : gate.effectiveTier;
+            const bindingRevision =
+              resolution.reason === 'ok' &&
+              resolution.entry !== undefined &&
+              resolution.benchmark !== undefined
+                ? digest({
+                    accountId: model.accountId,
+                    canonicalOrigin: binding.canonicalOrigin,
+                    basePath: binding.basePath,
+                    upstreamModelId: binding.upstreamModelId,
+                    manifestRevision: resolution.entry.revision,
+                    benchmarkSourceId: resolution.benchmark.sourceId,
+                    benchmarkRevision: resolution.benchmark.revision,
+                  })
+                : undefined;
+            const rollingKey =
+              bindingRevision === undefined
+                ? undefined
+                : digest({
+                    routeFingerprint: requestFingerprint,
+                    bindingRevision,
+                    modelId: model.id,
+                  });
+            if (rollingKey !== undefined) nextRollingKeyByModelId.set(model.id, rollingKey);
+            const rollingSummary = summarizeRollingReliability(
+              rollingKey === undefined ? undefined : rollingAttempts.get(rollingKey),
+              qualityNow,
+            );
+            nextRollingById.set(model.id, rollingSummary);
+            qualityAllowed = gate.allowed && !rollingSummary.quarantined;
+          }
+          nextQualityEligibleByModelId.set(model.id, qualityAllowed);
+        }
         const recent = recentOutcomes.get(`${requestFingerprint}\0${model.id}`) ?? [];
+        const rowNowMs = routingQualityEnforcementEnabled ? qualityNow : now();
         nextSelectionRows.set(
           model.id,
           buildJevSelectionRow({
@@ -2676,8 +2992,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             messageCount: signalsForEvidence.messageCount,
             contextTokens: evidenceCtx,
             outputTokens: evidenceOut,
-            nowMs: now(),
-            benchmark: benchmarkRow?.tier ?? null,
+            nowMs: rowNowMs,
+            benchmark: selectionBenchmarkTier,
             price: price ? { inputRate: price.inputRate, outputRate: price.outputRate } : null,
             localQuota: localQuota ?? null,
             providerQuota: providerBounds,
@@ -2694,18 +3010,28 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         );
       }
       selectionRowsById = nextSelectionRows;
+      rollingKeyByModelId = nextRollingKeyByModelId;
+      qualityEligibleByModelId = nextQualityEligibleByModelId;
+      localQuotaEligibleByModelId = nextLocalQuotaEligibleByModelId;
+      const rankedSelectionRows = [...capable]
+        .map((model) => ({
+          id: model.id,
+          row: nextSelectionRows.get(model.id),
+        }))
+        .filter(
+          (entry): entry is { readonly id: string; readonly row: JevSelectionRow } =>
+            entry.row !== undefined,
+        );
       selectionRankById = new Map(
-        [...capable]
-          .map((model) => ({
-            id: model.id,
-            row: nextSelectionRows.get(model.id),
-          }))
-          .filter(
-            (entry): entry is { readonly id: string; readonly row: JevSelectionRow } =>
-              entry.row !== undefined,
-          )
-          .sort(compareJevSelectionRows)
-          .map((entry, index) => [entry.id, index]),
+        (routingQualityEnforcementEnabled
+          ? rankedSelectionRows.sort((left, right) =>
+              compareJevSelectionRowsWithRolling(
+                { ...left, rolling: nextRollingById.get(left.id) },
+                { ...right, rolling: nextRollingById.get(right.id) },
+              ),
+            )
+          : rankedSelectionRows.sort(compareJevSelectionRows)
+        ).map((entry, index) => [entry.id, index]),
       );
       accountUpdatedAtById = new Map();
       if (!probing && playground === undefined) {
@@ -2772,7 +3098,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                         research: { enabled: true, sharePrompt: router.sharePrompt },
                       },
                       candidates,
-                      requestState: { ...baseState, evidence },
+                      requestState: {
+                        ...baseState,
+                        ...(routingQualityEnforcementEnabled ? { task: evidenceTask } : {}),
+                        evidence,
+                      },
                       compact: true,
                       signal: decisionSignal,
                       now,
@@ -2837,6 +3167,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             !probing &&
             flexiblePool &&
             softCooldowns.isCooled(m.accountId, m.upstreamModelId, candidateAtMs);
+          const qualityAllowed = routingQualityEnforcementEnabled
+            ? (qualityEligibleByModelId.get(m.id) ?? false)
+            : true;
           return {
             id: m.id,
             registrationId: m.accountId,
@@ -2849,7 +3182,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               (verified ? 0 : 4) +
               (cooled ? 8 : 0),
             weight: rankingByModelId.get(m.id)?.weight ?? 1,
-            capabilityEligible: true,
+            capabilityEligible: routingQualityEnforcementEnabled ? qualityAllowed : true,
+            ...(routingQualityEnforcementEnabled
+              ? {
+                  qualityEligible: qualityAllowed,
+                  localQuotaEligible: localQuotaEligibleByModelId.get(m.id) ?? true,
+                }
+              : {}),
             healthy,
             quotaEligible: true,
             ...(() => {
@@ -2974,7 +3313,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               },
             };
           },
-          beforeAttempt: async (candidate) => {
+          beforeAttempt: async (candidate, remaining) => {
+            remainingCandidateIds = remaining;
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             try {
               await fresh();
@@ -2995,7 +3335,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 return { allowed: false as const, reason: 'cooldown' as const };
               if (healthMode !== 'unavailable') {
                 try {
-                  const latest = await healthStore.getHealthMap([model.accountId]);
+                  const latest = await refreshPaymentHealth(model.accountId);
                   const latestRecord = latest.get(
                     modelHealthKey(model.accountId, model.upstreamModelId),
                   );
@@ -3004,24 +3344,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     model.upstreamModelId,
                     latestRecord,
                   );
-                  let accountPaymentBlocked = false;
-                  for (const record of latest.values()) {
-                    softCooldowns.reconcileDurableAccount(record.accountId, record);
-                    if (record.httpStatus === 402 && isCooldownActive(record, now()))
-                      accountPaymentBlocked = true;
-                  }
-                  if (
-                    accountPaymentBlocked ||
-                    !isHealthSelectable(latestRecord, now()) ||
-                    softCooldowns.isAccountCooled(model.accountId, now())
-                  )
+                  if (!isHealthSelectable(latestRecord, now()))
                     return { allowed: false as const, reason: 'cooldown' as const };
                 } catch {
                   healthMapUnreadable = true;
-                  // Unreadable health storage falls back to bounded account soft cooldown.
                 }
               }
-              if (softCooldowns.isAccountCooled(model.accountId, now()))
+              // A failed refresh cannot erase a previously observed 402.
+              const admissionAt = now();
+              if (
+                (admissionPaymentUntil.get(model.accountId) ?? 0) > admissionAt ||
+                softCooldowns.isAccountCooled(model.accountId, admissionAt)
+              )
                 return { allowed: false as const, reason: 'cooldown' as const };
             }
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
@@ -3036,6 +3370,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               if (!current) return false;
               const tokens = ['TPD', 'TPM', 'TPM_MONTH'].includes(current.quotaUnit ?? '');
               const quotaUnits = tokens ? inputTokens + outputTokens : 1;
+              let canCoverAnotherAttempt = true;
               if (current.quotaLimit !== null) {
                 if (
                   !Number.isSafeInteger(current.quotaLimit) ||
@@ -3057,6 +3392,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 const units = Number(tokens ? row.tokens : row.requests);
                 if (!Number.isSafeInteger(units) || units + quotaUnits > current.quotaLimit)
                   return false;
+                canCoverAnotherAttempt = current.quotaLimit - units - quotaUnits >= quotaUnits;
               }
               if (deadlineExpired()) return 'deadline' as const;
               const attemptId = handle
@@ -3081,12 +3417,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   inputTokens + outputTokens,
                 ],
               );
-              return attemptId;
+              return { attemptId, canCoverAnotherAttempt };
             });
             if (admitted === 'deadline') return { allowed: false, reason: 'deadline' };
+            if (routingQualityEnforcementEnabled)
+              lockedQuotaEligibleByAccount.set(
+                model.accountId,
+                admitted ? admitted.canCoverAnotherAttempt : false,
+              );
             if (!admitted) return { allowed: false, reason: 'quota' };
             attemptNumber++;
-            attempts.set(model.id, { id: admitted, retryable: false, uncertain: false });
+            attempts.set(model.id, { id: admitted.attemptId, retryable: false, uncertain: false });
             return { allowed: true };
           },
           invokeDirect: async (candidate) =>
@@ -3267,7 +3608,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (result.status === 'denied')
         return {
           status: 'denied',
-          reason: result.reason === 'no-candidates' ? 'no-candidates' : 'limit',
+          reason:
+            result.reason === 'no-eligible-model'
+              ? 'no-eligible-model'
+              : result.reason === 'no-candidates'
+                ? 'no-candidates'
+                : 'limit',
         };
       return createdGoogleCache
         ? { ...result, google_cache_handle: createdGoogleCache.name }
@@ -3553,7 +3899,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             (code === 'limit_exceeded' && deadline.deadlineReached))
         )
           return { status: 504, body: playgroundTimeout(requestId, trace) };
-        return { status: result.status, body: { ...failure, ...(trace ? { trace } : {}) } };
+        return {
+          status: result.status,
+          body: {
+            ...failure,
+            ...(trace && code !== 'no_eligible_model' ? { trace } : {}),
+          },
+        };
       }
       const response: unknown = await result.json();
       return {

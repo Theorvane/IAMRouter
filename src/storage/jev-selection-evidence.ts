@@ -1183,8 +1183,9 @@ export function createJevSelectionEvidenceStore(ports: {
                   upstreamModelId: String(record.upstream_model_id),
                 });
                 if (row.status !== 'current' || !unique.has(key)) continue;
+                // Preserve every current row so enforced reads validate duplicates/conflicts fail-closed.
                 const list = benchmarks.get(key) ?? [];
-                if (!list.some((entry) => entry.task === row.task)) list.push(row);
+                list.push(row);
                 benchmarks.set(key, list);
               } catch {
                 // One malformed optional row degrades that candidate only.

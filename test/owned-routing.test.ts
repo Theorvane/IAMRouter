@@ -5,6 +5,7 @@ import { invokeOwnedRoute, type OwnedCandidate } from '../src/routing/owned-rout
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
 import { createRoutingTraceStore } from '../src/routing/routing-trace.ts';
+import { createRoutingTargetStateStore } from '../src/routing/target-state.ts';
 import { createNativeChatReplay } from './helpers/native-replay-invokers.ts';
 
 const candidateZ: OwnedCandidate = {
@@ -562,4 +563,131 @@ test('native transport fallback composes the real adapter and records distinct a
   );
   assert.equal(JSON.stringify(f.audit).includes('fixture-key'), false);
   assert.equal(JSON.stringify(f.audit).includes('fixture prompt'), false);
+});
+
+test('quality-only exhaustion is distinct internally while IAM, health, quota, runtime, and generic capability denials stay no-candidates', async () => {
+  const quality: OwnedCandidate = {
+    ...candidateZ,
+    id: 'quality',
+    capabilityEligible: false,
+    qualityEligible: false,
+  };
+  const { qualityEligible: _qualityEligible, ...genericCapability } = quality;
+  const cases: readonly [
+    string,
+    Partial<Parameters<typeof invokeOwnedRoute<string>>[0]>,
+    string,
+  ][] = [
+    ['quality', { candidates: [quality] }, 'no-eligible-model'],
+    ['iam', { candidates: [quality], statements: [] }, 'no-candidates'],
+    ['inactive principal', { candidates: [quality], principalActive: false }, 'no-candidates'],
+    ['quota', { candidates: [{ ...quality, quotaEligible: false }] }, 'no-candidates'],
+    ['health', { candidates: [{ ...quality, healthy: false }] }, 'no-candidates'],
+    ['generic capability', { candidates: [genericCapability] }, 'no-candidates'],
+  ];
+  for (const [label, override, reason] of cases) {
+    const traces = createRoutingTraceStore();
+    const f = fixture({ ...override, traceStore: traces });
+    const result = await invokeOwnedRoute(f.input);
+    assert.deepEqual(result, { status: 'denied', reason }, label);
+    assert.deepEqual(f.calls, [], label);
+    assert.equal(
+      f.audit.some(
+        (event) =>
+          (event as { kind: string; reason?: string }).kind === 'owned-denied' &&
+          (event as { reason?: string }).reason === 'no-candidates',
+      ),
+      true,
+      label,
+    );
+    assert.equal(traces.get('request')?.outcome, 'denied', label);
+    assert.equal(
+      traces
+        .get('request')
+        ?.excluded.some(
+          (entry) => entry.candidateId === 'quality' && entry.reason === 'capability',
+        ),
+      label !== 'iam' && label !== 'inactive principal',
+      label,
+    );
+  }
+
+  const targetStateStore = createRoutingTargetStateStore({ failureThreshold: 1 });
+  targetStateStore.recordFailure('quality', { cause: 'server-error' }, 1000);
+  const blocked = fixture({ candidates: [quality], targetStateStore });
+  const blockedResult = await invokeOwnedRoute({
+    ...blocked.input,
+    ports: { ...blocked.input.ports, now: () => 1000 },
+  });
+  assert.deepEqual(blockedResult, { status: 'denied', reason: 'no-candidates' });
+  assert.deepEqual(blocked.calls, []);
+});
+
+test('quality-only exhaustion preserves audit failure semantics before returning denial', async () => {
+  const quality: OwnedCandidate = {
+    ...candidateZ,
+    id: 'quality',
+    capabilityEligible: false,
+    qualityEligible: false,
+  };
+  const f = fixture({ candidates: [quality] });
+  const result = await invokeOwnedRoute({
+    ...f.input,
+    ports: {
+      ...f.input.ports,
+      writeAudit: async () => {
+        throw new Error('audit outage');
+      },
+    },
+  });
+  assert.deepEqual(result, { status: 'failed', reason: 'audit-unavailable' });
+  assert.deepEqual(f.calls, []);
+});
+
+test('invalid or timed-out Jev decisions cannot restore quality-excluded candidates', async () => {
+  const eligible: OwnedCandidate = { ...candidateZ, id: 'eligible' };
+  const excluded: OwnedCandidate = {
+    ...candidateZ,
+    id: 'excluded',
+    capabilityEligible: false,
+    qualityEligible: false,
+  };
+  for (const mode of ['invalid-choice', 'timeout'] as const) {
+    const contacted: string[] = [];
+    let seen: string[] = [];
+    const f = fixture({
+      candidates: [excluded, eligible],
+      routeStrategy: 'jev',
+      maxAttempts: 2,
+      strategy: {
+        id: 'fixture',
+        select: async () => undefined,
+        selectDetailed: async (metadata) => {
+          seen = metadata.map((candidate) => candidate.id);
+          if (mode === 'timeout') throw new Error('synthetic Jev timeout');
+          return {
+            candidateId: 'excluded',
+            jevDecision: {
+              outcome: 'selected',
+              choice: 'excluded',
+              fallbackStrategy: 'priority',
+            },
+          };
+        },
+      },
+    });
+    const result = await invokeOwnedRoute({
+      ...f.input,
+      ports: {
+        ...f.input.ports,
+        invokeDirect: async (candidate) => {
+          contacted.push(candidate.id);
+          return 'ok';
+        },
+      },
+    });
+    assert.equal(result.status, 'invoked', mode);
+    assert.deepEqual(seen, ['eligible'], mode);
+    assert.deepEqual(contacted, ['eligible'], mode);
+  }
 });

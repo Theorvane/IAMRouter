@@ -415,6 +415,48 @@ export function compareJevSelectionRows(
   );
 }
 
+export interface JevSelectionRollingRank {
+  readonly band: number;
+  readonly latencyBucket: RollingLatencyBucket;
+}
+
+const EMPTY_ROLLING_RANK: JevSelectionRollingRank = Object.freeze({
+  band: 5,
+  latencyBucket: 'unknown',
+});
+
+/** Total order for enforced routing: benchmark, rolling band, headroom, cost, p95, room, warmth, ID. */
+export function compareJevSelectionRowsWithRolling(
+  left: {
+    readonly id: string;
+    readonly row: JevSelectionRow;
+    readonly rolling?: JevSelectionRollingRank | undefined;
+  },
+  right: {
+    readonly id: string;
+    readonly row: JevSelectionRow;
+    readonly rolling?: JevSelectionRollingRank | undefined;
+  },
+): number {
+  const leftRolling = left.rolling ?? EMPTY_ROLLING_RANK;
+  const rightRolling = right.rolling ?? EMPTY_ROLLING_RANK;
+  const leftBand = Number.isFinite(leftRolling.band) ? leftRolling.band : EMPTY_ROLLING_RANK.band;
+  const rightBand = Number.isFinite(rightRolling.band)
+    ? rightRolling.band
+    : EMPTY_ROLLING_RANK.band;
+  return (
+    BENCH_RANK[left.row.bench] - BENCH_RANK[right.row.bench] ||
+    rightBand - leftBand ||
+    LEFT_RANK[left.row.localLeft] - LEFT_RANK[right.row.localLeft] ||
+    LEFT_RANK[left.row.provLeft] - LEFT_RANK[right.row.provLeft] ||
+    COST_RANK[left.row.cost] - COST_RANK[right.row.cost] ||
+    compareRollingLatencyBuckets(leftRolling.latencyBucket, rightRolling.latencyBucket) ||
+    ROOM_RANK[left.row.room] - ROOM_RANK[right.row.room] ||
+    CACHE_WARM_RANK[left.row.cacheWarm] - CACHE_WARM_RANK[right.row.cacheWarm] ||
+    compareAscii(left.id, right.id)
+  );
+}
+
 export function renderJevSelectionRow(row: JevSelectionRow): string {
   return [
     row.bench,
@@ -578,8 +620,9 @@ const TRANSLATION_DIRECTION_PATTERN =
 const TRANSLATION_INFINITIVE_PATTERN =
   /\b(?:how|easy|simple|hard|difficult) to (?=read\b|understand\b|say\b|pronounce\b|use\b|follow\b|remember\b)/gu;
 // Keep quoted names whole so an unsupported name cannot resolve by its first word.
-const TRANSLATION_LANGUAGE_PATTERN = /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|([\w-]+))/u;
-const TRANSLATION_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
+const LANGUAGE_NAME_PATTERN =
+  /^(?:'([^']*)'|"([^"]*)"|‘([^’]*)’|“([^”]*)”|`([^`]*)`|([\w가-힣-]+))/u;
+const LANGUAGE_LIST_SEPARATOR_PATTERN = /^\s*(?:,\s*(?:and\b)?|[&/]|\band\b)\s*/u;
 const TRANSLATION_TERM_PATTERN = /'[^']*'|"[^"]*"|‘[^’]*’|“[^”]*”|[\w-]+|[^\s]/gu;
 // Only unquoted modifiers of "translation" can describe style instead of a language.
 const TRANSLATION_STYLES = new Set(
@@ -617,7 +660,7 @@ function normalizeTranslationTargets(instructions: string): string {
       while (TRANSLATION_STYLES.has(term(first))) first--;
       const name = term(first);
       if (
-        !TRANSLATION_LANGUAGE_PATTERN.test(name) ||
+        !LANGUAGE_NAME_PATTERN.test(name) ||
         /^(?:a|an|the|this|that|your|my|its|translations?|and|in|into|to|from)$/u.test(name) ||
         (first < end && TRANSLATION_INSTRUCTION_PATTERN.test(name))
       ) {
@@ -668,6 +711,148 @@ const PROGRAMMING_REQUEST_PATTERN =
 const PROGRAMMING_SUBJECT_PATTERN =
   /\b(?:function|script|class|query|method|component|module|interface|program|write|implement|build|create|compile|rewrite|convert)\b/u;
 const PROGRAMMING_TARGET_PATTERN = /\b(?:in|using) (?:rust|ruby|go|swift|java|bash)\b/u;
+const CODE_ALGORITHM_PATTERN =
+  /\b(?:(?:quick|merge|heap|bubble|insertion|selection|radix|counting)\s*sort|binary\s+search(?:\s+tree)?|binary\s+tree|linked\s+list|data\s+structures?|hash\s+table|hash\s+map|dynamic\s+programming|recursion|recursive\s+function|pseudocode|unit\s+tests?|sorting\s+algorithm|search\s+algorithm)\b/u;
+const EXPLICIT_CODE_REQUEST_PATTERN =
+  /\b(?:implement|write|build|create|generate|develop|code|program|fix|debug|refactor|optimi[sz]e|rewrite|compile|convert)\b[^.!?;]{0,60}\b(?:function|method|class|script|program|algorithm|query|component|module|interface|api|endpoint|snippet|regex|parser|compiler|database|schema|cli|server|backend|frontend|application|web\s+app|website|console\s+app|quicksort|linked\s+list|binary\s+search|binary\s+tree|data\s+structure|tests?)\b/u;
+const REASONING_DIRECTIVE_PATTERN =
+  /\b(?:step\s*by\s*step|chain of thought|reason through|(?:explain|walk through) (?:your |the )?reasoning|think carefully|prove|disprove|derive|deduce|analy[sz]e logically|logical(?:ly)? (?:reason|derive|analy[sz]e|prove|proof|analysis)|formal proof|theorem|lemma)\b|단계별로\s*(?:추론|생각|설명)|추론|증명|논리적으로\s*분석/u;
+// Track output verbs across their clause, including repeated "in" phrases.
+// The caller already bounds the inspection to ROUTING_PROMPT_INSPECTION_CODE_POINTS.
+const OUTPUT_MARKER_PATTERN =
+  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into)\s|[.!?;](?=\s|$)/giu;
+// Strip modifiers per list item, leaving a standalone style before a conjunction
+// intact so that "in brief and Korean" still reaches the next target.
+const OUTPUT_LANGUAGE_PREFIX =
+  /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the)\s(?!and\b|or\b))+/iu;
+const OUTPUT_LANGUAGE_NOUN =
+  /^\s(language|script|dialect|translation|version|text|output|response|reply|answer|summary|format|tone|style)\b/iu;
+const OUTPUT_LIST_SEPARATOR = /^\s*(?:,\s*(?:(?:and|or)\b)?|[&/]|(?:and|or)\b)\s*/iu;
+
+// A recognized language is a target by default. Only positive evidence of
+// a place or subject makes an unquoted name a modifier, as in "Greek islands".
+const SUBJECT_NOUNS = new Set(
+  [
+    'america americas islands island peninsula coast border region territory province state country',
+    'kingdom republic federation dynasty empire mountains alps valley sea ocean river',
+    'war wars revolution crisis economy market currency yen won peso franc pound ruble auction',
+    'fries toast coffee tea wine cheese cuisine food dish dishes recipe culture history politics government',
+    'army navy society people citizens speakers population architecture temples ruins museums',
+    'literature cinema movie movies film films music art shepherd terrier flu wall grammar',
+    'mythology myth myths poetry prose theater theatre drama opera novel novels fiction folklore',
+    'legend legends philosophy religion tradition traditions customs calligraphy pottery sculpture',
+    'painting paintings garden gardens festival festivals proverb proverbs idiom idioms ritual rituals',
+    'ceremony ceremonies etiquette law laws medicine science cooking baking sports',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+// Capitalization alone is weak evidence when the next word can introduce
+// a request or qualify the answer. Lowercase suffixes need no such exception.
+const CAPITALIZED_INSTRUCTION_WORDS = new Set(
+  [
+    'only please kindly always never every each now today here there strictly exclusively regardless',
+    'starting going keep make use be do give return show explain summarize write reply answer respond',
+    'also too just even still then first next from to for with without by at on in and or but so if when',
+    'while thanks thank',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+// Join only a single soft wrap inside a known place or event in explanatory
+// prose. Direct instructions and paragraph breaks retain their boundaries.
+const WRAPPED_EXPLANATORY_SUBJECT =
+  /^(?:please )?explain ([^.!?;\n]+) in (?:latin\namerica|the (?:korean\nwar|greek\nislands|french\nrevolution|roman\nempire))\b/iu;
+
+function modifiesSubject(rest: string): boolean {
+  // A modifier and its noun must be on the same line.
+  const word = /^ ([a-z]+)\b/iu.exec(rest)?.[1];
+  if (!word) return false;
+  const normalized = word.toLowerCase();
+  if (SUBJECT_NOUNS.has(normalized)) return true;
+  return /^[A-Z][a-z]/u.test(word) && !CAPITALIZED_INSTRUCTION_WORDS.has(normalized);
+}
+
+// Names without a reviewed code cannot establish coverage. Other nouns after
+// "in" can be dates, styles, programming targets or the subject of the request.
+const UNSUPPORTED_LANGUAGE_NAMES = new Set(
+  [
+    'afrikaans albanian amharic armenian assamese azerbaijani basque bengali bangla bosnian bulgarian burmese',
+    'cantonese catalan croatian danish esperanto estonian farsi filipino finnish gaelic galician georgian',
+    'gujarati hausa hungarian icelandic igbo irish kannada kazakh khmer klingon kurdish lao latin latvian',
+    'lithuanian macedonian malay malayalam maltese mandarin maori marathi mongolian nepali norwegian',
+    'odia pashto persian punjabi romanian serbian sinhala slovak slovenian somali swahili tagalog tamil',
+    'telugu tibetan urdu uzbek welsh yiddish yoruba zulu elvish quenya sindarin dothraki',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+// "Plain language" and programming language names describe style or code.
+const NON_HUMAN_LANGUAGE_MODIFIER =
+  /^(?:plain|simple|natural|clear|everyday|formal|informal|casual|technical|concise|accessible|programming|query|markup|kotlin|postgresql|sql|typescript|javascript|rust|go|java|python|c|c#|c\+\+|swift|ruby|bash|php|scala|perl|r|html|xml)$/u;
+
+function outputLanguages(inspection: string) {
+  const codes: string[] = [];
+  let unresolved = false;
+  let codeInspection = '';
+  let cursor = 0;
+  let outputClause = false;
+  let hasTranslationTarget = false;
+  for (const marker of inspection.matchAll(OUTPUT_MARKER_PATTERN)) {
+    if (!marker[2]) {
+      outputClause = marker[1] !== undefined;
+      continue;
+    }
+    if (!outputClause) continue;
+    let rest = inspection.slice(marker.index + marker[0].length);
+    while (rest.length > 0) {
+      rest = rest.replace(OUTPUT_LANGUAGE_PREFIX, '');
+      const offset = inspection.length - rest.length;
+      const item = LANGUAGE_NAME_PATTERN.exec(rest);
+      if (!item) break;
+      const target = item.slice(1).find((value) => value !== undefined) ?? '';
+      rest = rest.slice(item[0].length);
+      const normalizedTarget = target.toLowerCase();
+      const name = normalizedTarget.replace(/ language$/u, '');
+      const noun = OUTPUT_LANGUAGE_NOUN.exec(rest);
+      const nounName = noun?.[1]?.toLowerCase();
+      const quoted = item[0] !== target;
+      if (!quoted && !noun && modifiesSubject(rest)) break;
+      const explicitLanguage = name !== normalizedTarget || nounName === 'language';
+      if (noun) rest = rest.slice(noun[0].length);
+      const code = lookupLanguageCode(name);
+      if (code !== null) {
+        codes.push(code);
+        if (nounName === 'translation') hasTranslationTarget = true;
+        // Backticks around a language name alone are not an inline code request.
+        if (item[0].startsWith('`')) {
+          codeInspection += inspection.slice(cursor, offset) + name;
+          cursor = offset + item[0].length;
+        }
+      } else if (
+        UNSUPPORTED_LANGUAGE_NAMES.has(name) ||
+        (explicitLanguage &&
+          /^[a-z][a-z -]*$/u.test(name) &&
+          !NON_HUMAN_LANGUAGE_MODIFIER.test(name))
+      ) {
+        unresolved = true;
+      }
+      const separator = OUTPUT_LIST_SEPARATOR.exec(rest);
+      if (!separator) break;
+      rest = rest.slice(separator[0].length);
+      if (/^(?:in|into)\s/iu.test(rest)) break;
+    }
+  }
+  return {
+    codes,
+    unresolved,
+    hasTranslationTarget,
+    codeInspection: codeInspection + inspection.slice(cursor),
+  };
+}
 const MUSICAL_KEY_PATTERN =
   /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
 // Match only a directly requested work. A program can store or generate a song in C.
@@ -711,7 +896,19 @@ export function classifyRoutingPrompt(
     codePointLength++;
   }
   const inspectionTruncated = codePointLength > ROUTING_PROMPT_INSPECTION_CODE_POINTS;
-  inspection = inspection.replace(/\s+/gu, ' ').trim().toLowerCase();
+  // Preserve line boundaries and case until output modifiers have been resolved.
+  inspection = inspection
+    .replace(/\r\n|[\r\u2028\u2029]/gu, '\n')
+    .replace(/[^\S\n]+/gu, ' ')
+    .replace(/ ?\n ?/gu, '\n')
+    .trim();
+  const explanation = WRAPPED_EXPLANATORY_SUBJECT.exec(inspection)?.[1];
+  if (explanation && !/\b(?:reply|respond|answer|write|output)\b/iu.test(explanation)) {
+    inspection = inspection.replace('\n', ' ');
+  }
+  inspection = inspection.replace(/\n+/gu, '\n');
+  const output = outputLanguages(inspection);
+  inspection = inspection.replaceAll('\n', ' ').toLowerCase();
 
   const hasHangul = HANGUL_PATTERN.test(text);
   const hasLatin = LATIN_PATTERN.test(text);
@@ -737,7 +934,7 @@ export function classifyRoutingPrompt(
     for (const direction of instructions.matchAll(TRANSLATION_DIRECTION_PATTERN)) {
       let rest = instructions.slice(direction.index + direction[0].length);
       while (true) {
-        const item = TRANSLATION_LANGUAGE_PATTERN.exec(rest);
+        const item = LANGUAGE_NAME_PATTERN.exec(rest);
         if (item === null) {
           translationMissingPair = true;
           break;
@@ -748,7 +945,7 @@ export function classifyRoutingPrompt(
         else translationTargets.push(code);
 
         rest = rest.slice(item[0].length);
-        const separator = TRANSLATION_LIST_SEPARATOR_PATTERN.exec(rest);
+        const separator = LANGUAGE_LIST_SEPARATOR_PATTERN.exec(rest);
         if (separator === null) break;
         rest = rest.slice(separator[0].length);
         // Only unquoted clause starters can end a list. Unknown names still deny.
@@ -765,13 +962,14 @@ export function classifyRoutingPrompt(
     if (translationTargets.length === 0) {
       const koreanTargetMatch = TRANSLATION_KOREAN_TARGET_PATTERN.exec(inspection);
       const koreanTarget = lookupLanguageCode(koreanTargetMatch?.[1] ?? '');
-      if (koreanTarget === null) translationMissingPair = true;
-      else translationTargets.push(koreanTarget);
+      if (koreanTarget !== null) translationTargets.push(koreanTarget);
+      else if (!output.hasTranslationTarget) translationMissingPair = true;
     }
   }
   if (hasHangul) addLanguage('ko');
   if (hasLatin) addLanguage('en');
   for (const target of translationTargets) addLanguage(target);
+  for (const code of output.codes) addLanguage(code);
 
   let anchoredEasy: 'greeting_en' | 'greeting_ko' | 'translation' | 'arithmetic' | null = null;
   if (codePointLength <= ROUTING_EASY_MAX_CODE_POINTS) {
@@ -822,7 +1020,7 @@ export function classifyRoutingPrompt(
     language = 'unknown';
   }
 
-  if (translationIntent && translationMissingPair) language = 'unknown';
+  if (output.unresolved || (translationIntent && translationMissingPair)) language = 'unknown';
 
   const rawExplicit = input.explicitOutputLanguage;
   let explicitInvalid = false;
@@ -838,16 +1036,20 @@ export function classifyRoutingPrompt(
   }
   if (inspectionTruncated) language = 'unknown';
 
+  const taskText = inspection.replace(/[-_‐‑–—,:]+/gu, ' ').replace(/\s+/gu, ' ');
   const hasCodeCue =
-    CODE_FENCE_PATTERN.test(inspection) ||
+    CODE_FENCE_PATTERN.test(output.codeInspection) ||
     JSX_HTML_PATTERN.test(inspection) ||
     REACT_PATTERN.test(inspection) ||
     CODE_WORD_PATTERN.test(inspection) ||
+    CODE_ALGORITHM_PATTERN.test(taskText) ||
+    EXPLICIT_CODE_REQUEST_PATTERN.test(taskText) ||
     PROGRAMMING_LANGUAGE_CONTEXT_PATTERN.test(inspection) ||
     PROGRAMMING_REQUEST_PATTERN.test(inspection) ||
     hasProgrammingTarget(inspection) ||
     DEBUG_PATTERN.test(inspection) ||
     ARCHITECTURE_PATTERN.test(inspection);
+  const hasReasoningDirective = REASONING_DIRECTIVE_PATTERN.test(taskText);
   const sentenceEndCount = (inspection.match(/[.!?](?:\s|$)/gu) ?? []).length;
   const multiStep =
     NUMBERED_LIST_PATTERN.test(inspection) ||
@@ -866,6 +1068,7 @@ export function classifyRoutingPrompt(
   if (input.hasTools === true) easyVetoes.push('tools');
   if (input.hasImages === true) easyVetoes.push('images');
   if (input.hasReasoning === true) easyVetoes.push('reasoning');
+  if (hasReasoningDirective) easyVetoes.push('reasoning_directive');
   if (input.truncated === true || inspectionTruncated) easyVetoes.push('truncated');
   if (hasCodeCue) easyVetoes.push('code_cue');
   if (multiStep) easyVetoes.push('multi_step');
@@ -885,6 +1088,7 @@ export function classifyRoutingPrompt(
     complexity = 'easy';
   } else if (
     hasCodeCue ||
+    hasReasoningDirective ||
     multiStep ||
     input.hasReasoning === true ||
     input.hasImages === true ||
@@ -900,7 +1104,7 @@ export function classifyRoutingPrompt(
     task = 'vision';
   } else if (hasCodeCue) {
     task = 'code';
-  } else if (input.hasReasoning === true) {
+  } else if (input.hasReasoning === true || hasReasoningDirective) {
     task = 'reasoning';
   } else if (easy) {
     task = 'easy';

@@ -45,6 +45,10 @@ export interface OwnedCandidate {
   readonly priority: number;
   /** Trusted request-specific capability, fresh health, and quota evidence; never caller fields. */
   readonly capabilityEligible: boolean;
+  /** Explicit false when an enforced routing-quality gate or quarantine excluded this candidate. */
+  readonly qualityEligible?: boolean;
+  /** Explicit false when already-fetched local balance cannot cover this request; counterfactual only. */
+  readonly localQuotaEligible?: boolean;
   readonly healthy: boolean;
   readonly quotaEligible: boolean;
   /** Verified final-provider slug for this exact OpenRouter model/provider pair. */
@@ -127,7 +131,10 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly traceDeadlineSignal?: AbortSignal;
   readonly ports: {
     /** Optional atomic local admission before an attempt receives an accounting identity. */
-    readonly beforeAttempt?: (candidate: RouteCandidate) => Promise<ManagedAttemptAdmission>;
+    readonly beforeAttempt?: (
+      candidate: RouteCandidate,
+      remainingCandidateIds: ReadonlySet<string>,
+    ) => Promise<ManagedAttemptAdmission>;
     /** Atomic all-attempt budget admission, not a boolean check. Undefined denies admission. */
     readonly reserve: (request: {
       readonly requestId: string;
@@ -312,7 +319,31 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       finalCandidateId: null,
       finalProviderId: null,
     });
-    return deny('no-candidates');
+    const runtimeEligible = (entry: (typeof plannedInputs)[number]): boolean => {
+      const state = targetStateSnapshot?.get(entry.stateKey ?? entry.id);
+      if (!state) return true;
+      if (
+        state.circuit === 'open' &&
+        state.blockedUntilMs !== null &&
+        startedAtMs < state.blockedUntilMs
+      )
+        return false;
+      if (state.circuit === 'half-open' && state.probeInFlight) return false;
+      return true;
+    };
+    const qualityOnlyExhausted = plannedInputs.some(
+      (entry) =>
+        entry.owned.qualityEligible === false &&
+        authorizedIds.has(entry.id) &&
+        entry.quotaEligible !== false &&
+        entry.owned.localQuotaEligible !== false &&
+        entry.healthy !== false &&
+        runtimeEligible(entry),
+    );
+    const denied = await deny('no-candidates');
+    if (qualityOnlyExhausted && denied.status === 'denied' && denied.reason === 'no-candidates')
+      return { status: 'denied', reason: 'no-eligible-model' };
+    return denied;
   }
 
   const maxAttempts =
@@ -500,6 +531,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     }
 
     const ordered = finalPlan.attempts.map((entry) => entry.owned);
+    // Account deferral can reorder the plan. Consume each unique slot before any
+    // probe or local admission can skip it. Locked quota checks still govern sends.
+    const remaining = new Set(ordered.map((candidate) => candidate.id));
     const primary = ordered[0];
     if (!primary) throw new Error('Empty admitted candidate set');
     const jevFallbackReason =
@@ -607,6 +641,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
           ...(input.targetStateStore || ports.beforeAttempt
             ? {
                 beforeAttempt: async (candidate) => {
+                  remaining.delete(candidate.id);
                   const owned = ownedById.get(candidate.id);
                   const stateKey = owned?.stateKey ?? candidate.id;
                   const admission = input.targetStateStore?.acquireProbe(stateKey, nowFn());
@@ -615,7 +650,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
                       activeProbeStateKey = stateKey;
                     }
                     const local = ports.beforeAttempt
-                      ? await ports.beforeAttempt(candidate)
+                      ? await ports.beforeAttempt(candidate, remaining)
                       : { allowed: true as const };
                     if (!local.allowed && admission?.allowed && admission.halfOpenProbe) {
                       input.targetStateStore?.releaseProbe(stateKey, nowFn());

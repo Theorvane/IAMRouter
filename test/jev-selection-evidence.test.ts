@@ -17,6 +17,7 @@ import {
   classifyRoutingPrompt,
   combineLeftBuckets,
   compareJevSelectionRows,
+  compareJevSelectionRowsWithRolling,
   compareRollingLatencyBuckets,
   emptyJevSelectionRow,
   evaluateCandidateTierAndLanguage,
@@ -37,6 +38,12 @@ import {
   summarizeRollingReliability,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
+import {
+  compileReviewedRoutingQualityManifest,
+  REVIEWED_ROUTING_QUALITY_CATALOG,
+  resolveReviewedRoutingQualityCandidate,
+  validateReviewedRoutingQualityManifest,
+} from '../src/routing/reviewed-routing-quality.ts';
 import { serializeJevDecisionWireBody } from '../src/routing/sanhouse-choice.ts';
 
 test('selection buckets stay closed-set and unknown never rewards a candidate', () => {
@@ -609,6 +616,384 @@ test('prompt classifier keeps short open questions standard and applies code, mu
   const truncated = classifyRoutingPrompt({ text: 'hello', truncated: true });
   assert.ok(truncated.easyVetoes.includes('truncated'));
   assert.notEqual(truncated.complexity, 'easy');
+});
+
+test('explicit coding verbs and reasoning directives require their matching high task', () => {
+  for (const text of [
+    'Implement quick-sort',
+    'Implement bubble sort',
+    'Create an insertion-sort algorithm',
+    'Build a hash-map',
+    'Write tests',
+    'Implement quicksort',
+    'Write quicksort',
+    'Build a binary search tree',
+    'Implement a linked list',
+    'Debug this sorting algorithm',
+    'Refactor my module',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'code', text);
+    assert.equal(prompt.complexity, 'complex', text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+  }
+
+  for (const text of [
+    'Reason step by step about why the sky is blue',
+    'Reason through this step by step',
+    'Explain your reasoning step by step',
+    'Walk through your reasoning',
+    'Think carefully',
+    'Solve this step-by-step',
+    'Use chain-of-thought',
+    'Think step by step and solve this puzzle',
+    'Use chain of thought to solve this',
+    'Prove that the square root of 2 is irrational',
+    'Derive the quadratic formula',
+    'Analyze logically whether this argument holds',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'reasoning', text);
+    assert.equal(prompt.complexity, 'complex', text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+  }
+
+  const sky = classifyRoutingPrompt({ text: 'why is the sky blue?' });
+  assert.equal(sky.task, 'chat');
+  assert.equal(sky.complexity, 'standard');
+  assert.equal(
+    evaluateCandidateTierAndLanguage({ prompt: sky, evidence: midEnglish, nowMs: 1_000_000 })
+      .allowed,
+    true,
+  );
+});
+
+for (const text of [
+  'Reply in two sentences',
+  'Explain what happened in 2024',
+  'Explain why leaves change color in autumn',
+  'Reply in the morning',
+  'Reply in plain language',
+  'Write a function in Kotlin language',
+  'Write a function in Kotlin',
+  'Write a query in PostgreSQL',
+]) {
+  test(`ordinary context and programming targets preserve English coverage for ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en');
+    assert.deepEqual(prompt.requiredLanguages, ['en']);
+    assert.equal(prompt.task, text.startsWith('Write') ? 'code' : 'chat');
+  });
+}
+
+for (const text of [
+  'Explain what happened in the Korean\nWar',
+  'Explain why so many different languages are spoken in Latin\nAmerica',
+  'Explain why so many ancient temples are located in the Greek\r\n  islands',
+  'Explain the role of women in the French\nRevolution',
+  'Explain daily life in the Roman\nEmpire',
+  'Explain the role of Zeus in Greek mythology',
+  'Explain how rhyme works in Latin poetry',
+  'Explain the role of masks in Japanese theater',
+  'Explain Latin poetry in English',
+  'Explain the forms used in Korean calligraphy',
+  'Explain how precedent works in French law',
+  'Explain the costumes in Japanese theatre',
+  'Explain why so many different languages are spoken in Latin America',
+  'Explain why so many ancient temples are located in the Greek islands',
+  'Explain what happened in the Korean War',
+  'Explain the role of women in the French Revolution',
+  'Explain the symptoms seen in Spanish flu',
+  'Explain pricing in Japanese yen',
+  'Explain trends in the German economy',
+  'Explain the landscape in the Russian Federation',
+  'Explain the geography in French Polynesia',
+  'Explain the difference in Korean cuisine',
+  'Explain migration in the Korean peninsula',
+  'Explain the ingredients in French toast',
+  'Explain the origins of the name in German shepherd breeds',
+  'Explain irregular verbs in English grammar',
+  'Explain case endings in Greek grammar',
+  'Explain history of the Roman Empire',
+  'Explain the Korean War in English',
+  'Reply in plain English',
+]) {
+  test(`English chat needs no additional language coverage for ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en');
+    assert.deepEqual(prompt.requiredLanguages, ['en']);
+    assert.equal(
+      evaluateCandidateTierAndLanguage({ prompt, evidence: midEnglish, nowMs: 1_000_000 }).allowed,
+      true,
+    );
+  });
+}
+
+const outputSuffixes = [
+  'every time',
+  'each time',
+  'exclusively',
+  'starting now',
+  'regardless of the input language',
+];
+
+for (const text of [
+  ...outputSuffixes.map((suffix) => `Reply in Finnish ${suffix}`),
+  'Reply in "Finnish" War',
+  'Reply in Finnish\nPlease keep it short.',
+  'Respond in English\ntext and Finnish text.',
+  'Respond in English\r\n  text and Finnish text.',
+  'Reply in Latin\nAmerica',
+  'Explain the background and reply in Latin\nAmerica is the subject.',
+  'Explain what happened in Latin\n\nAmerica',
+  'Reply in Finnish Only',
+  'Reply in Finnish\r\nPoetry is the topic.',
+  'Explain how rhyme works in Latin',
+  'Reply in formal Finnish',
+  'Reply in Finnish to this question',
+  'Reply in Finnish from now on',
+  'REPLY IN FINNISH EXCLUSIVELY',
+  'Reply in English and Finnish throughout this conversation',
+  'Reply in Latin',
+  'Answer in English and polite Finnish',
+]) {
+  test(`unsupported language targets deny for ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown');
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high' },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false);
+    assert.equal(gate.reason, 'language_unknown');
+  });
+}
+
+for (const text of [
+  ...outputSuffixes.flatMap((suffix) => [
+    `Reply in Korean ${suffix}`,
+    `Reply in "Korean" ${suffix}`,
+    `Reply in English and Korean ${suffix}`,
+    `Reply in Korean and English ${suffix}`,
+  ]),
+  'Reply in Korean\nPlease keep it short.',
+  'Reply in Korean\nHistory is the topic.',
+  'Reply in Korean\nWar',
+  'Explain in Korean\nWar is the topic.',
+  'Explain what happened in the Korean\nHistory',
+  'Explain what happened in the Korean\n\nWar',
+  'Reply in Korean Only',
+  'Reply in Korean\nKeep it formal',
+  'Reply in Korean\r\n  History is the topic.',
+  'Reply in Korean\u2028Poetry is the topic.',
+  'Reply in Korean\nmythology is the topic.',
+  'Reply in Korean Please keep it short.',
+  'Reply in Korean Strictly',
+  'Reply in English and Korean Every time',
+  'Reply in English and\nKorean',
+  'Reply in\nKorean',
+  'Explain Greek mythology in Korean',
+  'Reply in Korean strictly',
+  'Answer in Korean unconditionally',
+  'Respond in Korean without exception',
+  'Reply in "Korean" War',
+  'Reply in Korean Summary',
+  'Reply in Korean Response',
+  'Reply in Korean AND English',
+  'REPLY IN KOREAN ONLY',
+  'REPLY IN ENGLISH AND KOREAN EVERY TIME',
+  'Reply in Korean to this question',
+  'Reply in Korean from now on',
+  'Reply in English and Korean from now on',
+  'Reply in Korean and English from now on',
+  'Reply in Korean at all times',
+  'Answer in Korean during this chat',
+  'Respond in Korean going forward',
+  'Reply in Korean here',
+  'Answer in formal Korean whenever possible',
+  'Reply in "Korean" until tomorrow',
+  'Reply in Korean this time',
+  'Respond in Korean kindly',
+]) {
+  test(`output language survives a following phrase in ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en');
+    assert.deepEqual(prompt.requiredLanguages, ['en', 'ko']);
+    const evidence = { ...midEnglish, supportedLanguages: ['en', 'ko'] };
+    const mid = evaluateCandidateTierAndLanguage({ prompt, evidence, nowMs: 1_000_000 });
+    assert.equal(mid.requiredTier, 'high');
+    assert.equal(mid.allowed, false);
+    assert.equal(mid.reason, 'tier_below_required');
+    assert.equal(
+      evaluateCandidateTierAndLanguage({
+        prompt,
+        evidence: { ...evidence, tier: 'high' },
+        nowMs: 1_000_000,
+      }).allowed,
+      true,
+    );
+  });
+}
+
+test('output language heads include direct, modified, quoted and coordinated names', () => {
+  assert.deepEqual(classifyRoutingPrompt({ text: 'Explain in Greek' }).requiredLanguages, [
+    'en',
+    'el',
+  ]);
+  assert.deepEqual(classifyRoutingPrompt({ text: 'Reply in Greek' }).requiredLanguages, [
+    'en',
+    'el',
+  ]);
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Reply in either polite French or formal Greek' })
+      .requiredLanguages,
+    ['en', 'fr', 'el'],
+  );
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Answer in both standard "Greek" and simple `Korean`' })
+      .requiredLanguages,
+    ['en', 'el', 'ko'],
+  );
+});
+
+test('output lists require every language and distinguish formats from unresolved names', () => {
+  for (const text of [
+    'Reply in brief',
+    'Answer in detail',
+    'Respond in JSON',
+    'Write in markdown',
+    'Write in short sentences',
+    'Reply in plain text',
+    'Answer in full',
+    'Write a short poem in English',
+    'Write an essay',
+    'Write an email',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.deepEqual(prompt.requiredLanguages, ['en'], text);
+    assert.equal(
+      evaluateCandidateTierAndLanguage({ prompt, evidence: midEnglish, nowMs: 1_000_000 }).allowed,
+      true,
+      text,
+    );
+  }
+  for (const text of [
+    'Answer in Finnish',
+    'Reply in Finnish',
+    'Respond in Klingon',
+    'Answer in Elvish language',
+    'Answer in Zorbish language',
+    'Respond in "Zorbish language"',
+    'Respond in English, Swahili and Welsh',
+    'Reply in JSON in Icelandic',
+    'Translate cat into Zorbish',
+    'Translate cat into Zorbish and reply in formal Korean translation',
+    'Respond in Korean and Klingon',
+    'Write a concise summary in "Klingon"',
+  ]) {
+    assert.equal(classifyRoutingPrompt({ text }).language, 'unknown', text);
+  }
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Reply in French in JSON in "Korean" and Japanese' })
+      .requiredLanguages,
+    ['en', 'fr', 'ko', 'ja'],
+  );
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Write a concise summary in French' }).requiredLanguages,
+    ['en', 'fr'],
+  );
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Reply in Korean, Japanese, and French' }).requiredLanguages,
+    ['en', 'ko', 'ja', 'fr'],
+  );
+});
+
+test('explicit output-language directives add required languages and keep Korean high-only', () => {
+  for (const text of [
+    'Respond in English\ntext and Korean text.',
+    'Respond in English\r\n  text and Korean text.',
+    'Respond in English\nlanguage and Korean language.',
+    'Respond in English\nsummary and "Korean" text.',
+    'Reply in formal Korean',
+    'Answer in simple Korean only',
+    'Reply in both English and Korean',
+    'Answer in plain formal Korean please',
+    'Reply in formal Korean translation',
+    'Reply in brief and Korean',
+    'Reply in natural Korean script',
+    'Reply in both clear English and polite Korean',
+    'Reply in concise Korean for beginners',
+    'Explain the Korean War in Korean',
+    'Respond in Korean only',
+    'Reply in Korean',
+    'Answer in Korean',
+    'Write the answer in Korean',
+    'Explain this in Korean',
+    'Output only in Korean',
+    'Respond only in Korean',
+    'Please respond in Korean',
+    'Reply in English and Korean',
+    'Reply in JSON and Korean',
+    'Reply in JSON in Korean',
+    'Reply in English language and Korean',
+    'Reply in brief in Korean',
+    'Write a short poem about the blue sea in Korean',
+    'Answer in brief in English and `Korean`',
+    'Answer in "Korean" only',
+    "Reply in 'Korean'",
+    'Respond in `Korean`',
+    'Write a short poem in Korean',
+  ]) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en', text);
+    assert.ok(prompt.requiredLanguages.includes('en'), text);
+    assert.ok(prompt.requiredLanguages.includes('ko'), text);
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    assert.ok(prompt.easyVetoes.includes('korean'), text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, supportedLanguages: ['en', 'ko'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+    const missing = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(missing.allowed, false, text);
+    assert.equal(missing.reason, 'language_unsupported', text);
+    const high = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high', supportedLanguages: ['en', 'ko'] },
+      nowMs: 1_000_000,
+    });
+    assert.equal(high.allowed, true, text);
+    assert.equal(high.requiredTier, 'high', text);
+  }
+
+  const detail = classifyRoutingPrompt({ text: 'Explain in detail' });
+  assert.deepEqual(detail.requiredLanguages, ['en']);
+  assert.equal(detail.task, 'chat');
 });
 
 test('small dense model detection ignores MoE active fragments and known large models', () => {
@@ -1514,6 +1899,356 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     assert.equal(gate.requiredTier, 'mid', text);
     assert.equal(gate.allowed, true, text);
   }
+});
+
+test('tightened musical C and C# requests are documented high false-positive regressions alongside mid controls', () => {
+  const falsePositives = [
+    'Write a very short sad piano melody in C#.',
+    'Write a musical piece in C.',
+    'Write a chord in C.',
+    'Write a score in C.',
+    'Write a piece in C.',
+    'Write a verse in C.',
+  ];
+  for (const text of falsePositives) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'code', text);
+    assert.equal(prompt.complexity, 'complex', text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+    const high = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high' },
+      nowMs: 1_000_000,
+    });
+    assert.equal(high.allowed, true, text);
+  }
+  const midControls = [
+    'Write a short sad piano melody in C#.',
+    'Write a musical piece in C major.',
+    'Write a chord progression in C.',
+    'Write a score in C minor.',
+    'Write a verse in the key of C.',
+    'Write a melody in C.',
+  ];
+  for (const text of midControls) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.requiredTier, 'mid', text);
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+const reviewedSeed = {
+  canonicalOrigin: 'https://api.cerebras.ai',
+  basePath: '/v1',
+  upstreamModelId: 'zai/glm-4.6',
+  revision: 'rev-1',
+  supportedLanguages: ['en', 'ko'],
+  verifiedAtMs: 900,
+  expiresAtMs: 5_000,
+  sourceRef: 'reviewed-rubric-1',
+} as const;
+
+const reviewedBenchmark = {
+  sourceId: 'bench-1',
+  revision: 'bench-rev-1',
+  task: 'chat',
+  tier: 'high',
+  reviewedAtMs: 950,
+  expiresAtMs: 4_000,
+  status: 'current',
+} as const;
+
+test('reviewed routing quality manifest stays immutable and validates missing, duplicate, conflicting, future, expired, and mismatched records', () => {
+  assert.equal(Object.isFrozen(REVIEWED_ROUTING_QUALITY_CATALOG), true);
+  assert.deepEqual(REVIEWED_ROUTING_QUALITY_CATALOG, []);
+
+  const nowMs = 1_000;
+  const valid = validateReviewedRoutingQualityManifest([reviewedSeed], nowMs);
+  assert.equal(valid.ok, true, JSON.stringify(valid.issues));
+  assert.equal(valid.issues.length, 0);
+
+  const cases: readonly [string, unknown, string][] = [
+    ['missing sourceRef', { ...reviewedSeed, sourceRef: undefined }, 'missing_record'],
+    ['empty languages', { ...reviewedSeed, supportedLanguages: [] }, 'invalid_record'],
+    ['malformed language', { ...reviewedSeed, supportedLanguages: ['EN'] }, 'invalid_record'],
+    ['duplicate language', { ...reviewedSeed, supportedLanguages: ['en', 'en'] }, 'invalid_record'],
+    ['future verifiedAt', { ...reviewedSeed, verifiedAtMs: 1_001 }, 'future_record'],
+    ['expired expiry', { ...reviewedSeed, expiresAtMs: 1_000 }, 'expired_record'],
+    [
+      'mismatched origin',
+      { ...reviewedSeed, canonicalOrigin: 'https://api.cerebras.ai/' },
+      'mismatched_record',
+    ],
+    ['mismatched basePath', { ...reviewedSeed, basePath: '/v1/' }, 'mismatched_record'],
+    ['invalid revision', { ...reviewedSeed, revision: 'bad revision' }, 'invalid_record'],
+    ['weak must be boolean', { ...reviewedSeed, explicitWeak: 'yes' }, 'invalid_record'],
+  ];
+  for (const [label, record, reason] of cases) {
+    const validation = validateReviewedRoutingQualityManifest([record as never], nowMs);
+    assert.equal(validation.ok, false, label);
+    assert.equal(
+      validation.issues.some((issue) => issue.reason === reason),
+      true,
+      label,
+    );
+    const resolved = resolveReviewedRoutingQualityCandidate(
+      compileReviewedRoutingQualityManifest([record as never], nowMs),
+      {
+        canonicalOrigin: reviewedSeed.canonicalOrigin,
+        basePath: reviewedSeed.basePath,
+        upstreamModelId: reviewedSeed.upstreamModelId,
+        task: 'chat',
+        benchmark: reviewedBenchmark,
+        nowMs,
+      },
+    );
+    assert.notEqual(resolved.reason, 'ok', label);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: resolved.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false, label);
+  }
+
+  const duplicate = validateReviewedRoutingQualityManifest(
+    [reviewedSeed, { ...reviewedSeed }],
+    nowMs,
+  );
+  assert.equal(duplicate.ok, false);
+  assert.equal(
+    duplicate.issues.some((issue) => issue.reason === 'duplicate_record'),
+    true,
+  );
+
+  const conflicting = validateReviewedRoutingQualityManifest(
+    [reviewedSeed, { ...reviewedSeed, revision: 'rev-2' }],
+    nowMs,
+  );
+  assert.equal(conflicting.ok, false);
+  assert.equal(
+    conflicting.issues.some((issue) => issue.reason === 'conflicting_record'),
+    true,
+  );
+  for (const manifests of [
+    [reviewedSeed, { ...reviewedSeed }],
+    [reviewedSeed, { ...reviewedSeed, revision: 'rev-2' }],
+  ]) {
+    const resolved = resolveReviewedRoutingQualityCandidate(
+      compileReviewedRoutingQualityManifest(manifests, nowMs),
+      {
+        canonicalOrigin: reviewedSeed.canonicalOrigin,
+        basePath: reviewedSeed.basePath,
+        upstreamModelId: reviewedSeed.upstreamModelId,
+        task: 'chat',
+        benchmark: reviewedBenchmark,
+        nowMs,
+      },
+    );
+    assert.equal(resolved.evidence.conflicting, true);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: resolved.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false);
+    assert.equal(gate.reason, 'evidence_conflicting');
+  }
+});
+
+test('reviewed routing quality joins account-bound current benchmark by task and intersects validity', () => {
+  const nowMs = 1_000;
+  const compiled = compileReviewedRoutingQualityManifest([reviewedSeed], nowMs);
+  const resolved = resolveReviewedRoutingQualityCandidate(compiled, {
+    canonicalOrigin: reviewedSeed.canonicalOrigin,
+    basePath: reviewedSeed.basePath,
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    nowMs,
+  });
+  assert.equal(resolved.reason, 'ok');
+  assert.equal(resolved.entry?.revision, 'rev-1');
+  assert.equal(resolved.benchmark?.tier, 'high');
+  assert.deepEqual(resolved.evidence, {
+    tier: 'high',
+    supportedLanguages: ['en', 'ko'],
+    verifiedAtMs: 950,
+    expiresAtMs: 4_000,
+    upstreamModelId: 'zai/glm-4.6',
+  });
+  const allowed = evaluateCandidateTierAndLanguage({
+    prompt: classifyRoutingPrompt({ text: 'Hello' }),
+    evidence: resolved.evidence,
+    nowMs,
+  });
+  assert.equal(allowed.allowed, true);
+
+  const emptyResolved = resolveReviewedRoutingQualityCandidate(
+    compileReviewedRoutingQualityManifest([], nowMs),
+    {
+      canonicalOrigin: reviewedSeed.canonicalOrigin,
+      basePath: reviewedSeed.basePath,
+      upstreamModelId: reviewedSeed.upstreamModelId,
+      task: 'chat',
+      benchmark: reviewedBenchmark,
+      nowMs,
+    },
+  );
+  assert.equal(emptyResolved.reason, 'missing_record');
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: emptyResolved.evidence,
+      nowMs,
+    }).allowed,
+    false,
+  );
+
+  for (const [label, benchmark, reason] of [
+    ['missing benchmark', undefined, 'missing_benchmark'],
+    ['wrong task', { ...reviewedBenchmark, task: 'code' }, 'mismatched_benchmark'],
+    [
+      'expired benchmark',
+      { ...reviewedBenchmark, reviewedAtMs: 100, expiresAtMs: 1_000 },
+      'expired_benchmark',
+    ],
+    [
+      'future benchmark',
+      { ...reviewedBenchmark, reviewedAtMs: 1_001, expiresAtMs: 9_000 },
+      'future_benchmark',
+    ],
+    ['invalid benchmark tier', { ...reviewedBenchmark, tier: 'ultra' }, 'invalid_benchmark'],
+  ] as const) {
+    const candidate = resolveReviewedRoutingQualityCandidate(compiled, {
+      canonicalOrigin: reviewedSeed.canonicalOrigin,
+      basePath: reviewedSeed.basePath,
+      upstreamModelId: reviewedSeed.upstreamModelId,
+      task: 'chat',
+      benchmark,
+      nowMs,
+    });
+    assert.equal(candidate.reason, reason, label);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: candidate.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false, label);
+  }
+
+  const duplicateBenchmark = resolveReviewedRoutingQualityCandidate(compiled, {
+    canonicalOrigin: reviewedSeed.canonicalOrigin,
+    basePath: reviewedSeed.basePath,
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    duplicateBenchmark: true,
+    nowMs,
+  });
+  assert.equal(duplicateBenchmark.reason, 'conflicting_benchmark');
+  assert.equal(duplicateBenchmark.evidence.conflicting, true);
+
+  const wrongBinding = resolveReviewedRoutingQualityCandidate(compiled, {
+    canonicalOrigin: 'https://api.openai.com',
+    basePath: '/v1',
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    nowMs,
+  });
+  assert.equal(wrongBinding.reason, 'missing_record');
+});
+
+test('rolling comparator orders by effective benchmark, descending band, headroom, cost, p95 bucket, room, warmth, and ASCII ID', () => {
+  const baseRow = emptyJevSelectionRow();
+  const rolling = (band: number, latencyBucket: ReturnType<typeof bucketRollingLatency>) => ({
+    band,
+    latencyBucket,
+  });
+  const left = {
+    id: 'a',
+    row: { ...baseRow, bench: 'high' as const },
+    rolling: rolling(6, 'le_1s'),
+  };
+  const right = {
+    id: 'z',
+    row: { ...baseRow, bench: 'mid' as const },
+    rolling: rolling(9, 'le_1s'),
+  };
+  assert.ok(compareJevSelectionRowsWithRolling(left, right) < 0);
+
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: baseRow, rolling: rolling(7, 'le_1s') },
+      { id: 'z', row: baseRow, rolling: rolling(6, 'le_1s') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, localLeft: 'high' }, rolling: rolling(6, 'gt_4s') },
+      { id: 'z', row: { ...baseRow, localLeft: 'low' }, rolling: rolling(6, 'le_1s') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, cost: 'low' }, rolling: rolling(6, 'gt_4s') },
+      { id: 'z', row: { ...baseRow, cost: 'high' }, rolling: rolling(6, 'le_1s') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: baseRow, rolling: rolling(6, 'le_2s') },
+      { id: 'z', row: baseRow, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, room: 'wide' }, rolling: rolling(6, 'unknown') },
+      { id: 'z', row: { ...baseRow, room: 'near' }, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, cacheWarm: 'yes' }, rolling: rolling(6, 'unknown') },
+      { id: 'z', row: { ...baseRow, cacheWarm: 'no' }, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: baseRow, rolling: rolling(6, 'unknown') },
+      { id: 'z', row: baseRow, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  // Stale five-sample reliability/speed buckets no longer break ties before ASCII ID.
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      {
+        id: 'a',
+        row: { ...baseRow, reliability: 'poor', speed: 'slow' },
+        rolling: rolling(6, 'unknown'),
+      },
+      {
+        id: 'z',
+        row: { ...baseRow, reliability: 'good', speed: 'fast' },
+        rolling: rolling(6, 'unknown'),
+      },
+    ) < 0,
+  );
 });
 
 for (const text of [

@@ -239,7 +239,10 @@ export interface JevManagedRouteInput<T>
 }
 
 export type JevManagedRouteResult<T> =
-  | { readonly status: 'denied'; readonly reason: 'no-candidates' | 'limit' | 'secret-unavailable' }
+  | {
+      readonly status: 'denied';
+      readonly reason: 'no-candidates' | 'limit' | 'secret-unavailable' | 'no-eligible-model';
+    }
   | {
       readonly status: 'failed';
       readonly reason: 'audit-unavailable' | 'usage-unavailable';
