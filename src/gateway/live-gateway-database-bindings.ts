@@ -34,6 +34,7 @@ const schema = z
     providerCredentialRefs: z.array(reference).max(1024),
     selfServiceModels: z.boolean().optional(),
     embeddingsEnabled: z.boolean().optional(),
+    routingQualityEnforcementEnabled: z.boolean().optional(),
   })
   .refine(
     (value) =>
@@ -172,6 +173,7 @@ export async function createPostgresLiveGatewayBindings(
         ? {
             selfServiceRuntime: createSelfServiceRuntime({
               embeddingsEnabled: config.embeddingsEnabled === true,
+              routingQualityEnforcementEnabled: config.routingQualityEnforcementEnabled === true,
               connection,
               wrappingKeyFile: config.wrappingKeyFile,
               now,

@@ -24,7 +24,7 @@ export function SelfServicePanel({
   readonly onUnauthenticated: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
-  const { locale } = useI18n();
+  const { locale, tDynamic } = useI18n();
   useEffect(() => {
     if (!root.current) return;
     const abort = new AbortController();
@@ -34,6 +34,7 @@ export function SelfServicePanel({
       mode,
       canWrite,
       locale,
+      translate: tDynamic,
       providerCatalog: PROVIDER_CATALOG,
       unauthorized: onUnauthenticated,
       ...(onNavigate ? { openRouting: () => onNavigate('routing') } : {}),
@@ -45,6 +46,6 @@ export function SelfServicePanel({
       abort.abort();
       controller.dispose();
     };
-  }, [mode, request, canWrite, locale, onNavigate, onAccountIssues, onUnauthenticated]);
+  }, [mode, request, canWrite, locale, tDynamic, onNavigate, onAccountIssues, onUnauthenticated]);
   return <div ref={root} className="flex flex-col gap-4 mb-6" />;
 }

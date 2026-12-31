@@ -129,6 +129,37 @@ test('i18n dictionaries maintain 100% key parity, non-empty values, placeholder 
   assert.equal(DICTIONARIES.ko, ko);
 });
 
+test('Option A deferred UI cleanup removes obsolete modality keys and keeps embedding copy localized', () => {
+  for (const key of [
+    'models.fieldInputModalities',
+    'models.fieldOutputModalities',
+    'models.anyInputModality',
+    'models.anyOutputModality',
+    'models.colModalities',
+    'models.filterInputModality',
+    'models.filterOutputModality',
+  ]) {
+    assert.equal(Object.hasOwn(en, key), false, `en must not define ${key}`);
+    assert.equal(Object.hasOwn(ko, key), false, `ko must not define ${key}`);
+  }
+  for (const [key, enValue, koValue] of [
+    [
+      'models.embedding.catalogEndpoints',
+      'Catalog: GET /v1/embeddings/models · Execution: POST /v1/embeddings',
+      '카탈로그: GET /v1/embeddings/models · 실행: POST /v1/embeddings',
+    ],
+    [
+      'models.embedding.loadedBindingHint',
+      'Selecting a loaded binding appends it; manual entry remains available.',
+      '불러온 바인딩을 선택하면 추가됩니다. 직접 입력도 가능합니다.',
+    ],
+    ['models.embedding.selectLoadedBinding', 'Select a loaded binding', '불러온 바인딩 선택'],
+  ] as const) {
+    assert.equal((en as Record<string, string>)[key], enValue, key);
+    assert.equal((ko as Record<string, string>)[key], koValue, key);
+  }
+});
+
 test('locale normalization, resolution precedence, interpolation, persistence, and error-code mapping', () => {
   assert.equal(normalizeLocale('ko'), 'ko');
   assert.equal(normalizeLocale('ko-KR'), 'ko');

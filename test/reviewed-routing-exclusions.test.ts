@@ -307,3 +307,72 @@ test('expired exclusion entries stop blocking and future entries are not active 
     false,
   );
 });
+
+test('isReviewedRoutingExcluded keeps one clock when input timestamp disagrees with a compiled snapshot', () => {
+  const compiledActive = compileReviewedRoutingExclusionManifest(
+    REVIEWED_ROUTING_EXCLUSIONS,
+    ALLAM_ACTIVE_NOW_MS,
+  );
+  const compiledFuture = compileReviewedRoutingExclusionManifest(
+    REVIEWED_ROUTING_EXCLUSIONS,
+    ALLAM_VERIFIED_AT_MS - 1,
+  );
+  const compiledExpired = compileReviewedRoutingExclusionManifest(
+    REVIEWED_ROUTING_EXCLUSIONS,
+    ALLAM_EXPIRES_AT_MS,
+  );
+
+  // Exact 1 ms-before-verifiedAtMs boundary: input.nowMs is authoritative even when the
+  // precompiled snapshot was built at a later active timestamp.
+  assert.equal(
+    isReviewedRoutingExcluded({ ...query, nowMs: ALLAM_VERIFIED_AT_MS - 1 }, compiledActive),
+    false,
+  );
+  assert.equal(
+    isReviewedRoutingExcluded(
+      {
+        ...query,
+        nowMs: ALLAM_VERIFIED_AT_MS - 1,
+        exclusions: REVIEWED_ROUTING_EXCLUSIONS,
+      },
+      compiledActive,
+    ),
+    false,
+  );
+  assert.equal(
+    isReviewedRoutingExcluded({ ...query, nowMs: ALLAM_VERIFIED_AT_MS }, compiledActive),
+    true,
+  );
+  assert.equal(
+    isReviewedRoutingExcluded({ ...query, nowMs: ALLAM_VERIFIED_AT_MS }, compiledFuture),
+    true,
+  );
+  assert.equal(
+    isReviewedRoutingExcluded({ ...query, nowMs: ALLAM_EXPIRES_AT_MS - 1 }, compiledExpired),
+    true,
+  );
+  assert.equal(
+    isReviewedRoutingExcluded({ ...query, nowMs: ALLAM_EXPIRES_AT_MS }, compiledExpired),
+    false,
+  );
+});
+
+test('duplicate and conflicting records fail closed even when expired or future', () => {
+  const expired = { ...seed, verifiedAtMs: 100, expiresAtMs: 500 };
+  const future = { ...seed, verifiedAtMs: 2_000, expiresAtMs: 3_000 };
+  for (const [label, manifest] of [
+    ['identical expired', [expired, { ...expired }]],
+    ['conflicting expired', [expired, { ...expired, revision: 'rev-2' }]],
+    ['identical future', [future, { ...future }]],
+    ['conflicting future', [future, { ...future, reason: 'low-quality' as const }]],
+  ] as const) {
+    const validation = validateReviewedRoutingExclusionManifest(manifest, 1_000);
+    assert.equal(validation.ok, false, label);
+    const resolved = resolveReviewedRoutingExclusion(validation.compiled, query);
+    assert.equal(resolved.excluded, true, label);
+  }
+  const singleExpired = validateReviewedRoutingExclusionManifest([expired], 1_000);
+  assert.equal(resolveReviewedRoutingExclusion(singleExpired.compiled, query).excluded, false);
+  const singleFuture = validateReviewedRoutingExclusionManifest([future], 1_000);
+  assert.equal(resolveReviewedRoutingExclusion(singleFuture.compiled, query).excluded, false);
+});
