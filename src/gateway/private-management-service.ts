@@ -40,6 +40,8 @@ export function validBuiltinManagementPorts(
       (row.readHealth !== undefined && typeof row.readHealth !== 'function') ||
       typeof row.origin !== 'string' ||
       managementOrigin(row.origin) !== row.origin ||
+      (row.routingQualityEnforcementEnabled !== undefined &&
+        typeof row.routingQualityEnforcementEnabled !== 'boolean') ||
       (row.bootstrapSignup !== undefined && !isValidBootstrapSignupPort(row.bootstrapSignup)) ||
       (row.tokenWrites !== undefined && !isValidWriterPort(row.tokenWrites)) ||
       (row.routingWrites !== undefined && !isValidWriterPort(row.routingWrites, true)) ||

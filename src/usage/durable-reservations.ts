@@ -269,15 +269,65 @@ export function createDurableReservations(ports: {
     );
     await audit(tx, saved.data, action, now);
   }
+  function start(handle: ReservationHandle, candidateId: string): Promise<string>;
+  function start(
+    handle: ReservationHandle,
+    candidateId: string,
+    allowStart: (atMs: number) => boolean,
+  ): Promise<string | undefined>;
+  async function start(
+    handle: ReservationHandle,
+    candidateId: string,
+    allowStart?: (atMs: number) => boolean,
+  ): Promise<string | undefined> {
+    const captured = {
+      requestId: id(handle.requestId),
+      principalId: principalReference(handle.principalId),
+      ownerToken: id(handle.ownerToken),
+    };
+    const selected = id(candidateId);
+    return transact(async (tx) => {
+      const saved = await owned(tx, captured);
+      const now = saved.now;
+      // A veto leaves the slot untouched, with no intent or accounting identity.
+      if (allowStart && !allowStart(now)) return undefined;
+      const state = await tx.query(
+        'SELECT candidate_id,attempt_id,handed_off,allow_fallback FROM routing_reservation_attempts WHERE request_id=$1',
+        [captured.requestId],
+      );
+      const rows = state.rows.map(object);
+      const slot = rows.find((r) => r.candidate_id === selected);
+      if (
+        !slot ||
+        slot.attempt_id !== null ||
+        rows.some(
+          (r) => r.attempt_id !== null && (r.handed_off !== true || r.allow_fallback !== true),
+        )
+      )
+        throw new ReservationFailure();
+      const attemptId = `${captured.requestId}/managed/${rows.filter((r) => r.attempt_id !== null).length + 1}`;
+      await tx.query(
+        'UPDATE routing_reservation_attempts SET attempt_id=$3,started_at_ms=$4 WHERE request_id=$1 AND candidate_id=$2',
+        [captured.requestId, selected, attemptId, now],
+      );
+      await audit(tx, saved.data, 'intent', now, attemptId);
+      return attemptId;
+    });
+  }
   return {
     async reserve(
       input: ReservationInput,
+      eligibleAt?: (atMs: number) => (candidateId: string) => boolean,
     ): Promise<
-      | { readonly status: 'denied' | 'existing' }
-      | { readonly status: 'admitted'; readonly handle: ReservationHandle }
+      | { readonly status: 'denied' | 'existing'; readonly vetoed?: boolean }
+      | {
+          readonly status: 'admitted';
+          readonly handle: ReservationHandle;
+          readonly admittedCandidateIds?: readonly string[];
+        }
     > {
       // Capture before the first await. Statements are evaluated now, never retained as mutable authority.
-      const data = binding(input);
+      const captured = binding(input);
       const expectedPolicyVersion =
         input.expectedPolicyVersion === undefined ? undefined : id(input.expectedPolicyVersion);
       const permitted = (action: string, resource: string) =>
@@ -288,15 +338,16 @@ export function createDurableReservations(ports: {
           resource,
         }).effect === 'Allow';
       const authorized =
-        permitted('llm:InvokeModel', `model:${data.modelAlias}`) &&
-        data.candidates.every(
+        permitted('llm:InvokeModel', `model:${captured.modelAlias}`) &&
+        captured.candidates.every(
           (c) =>
             permitted('llm:UseProvider', `provider:${c.providerId}`) &&
             permitted('llm:UseProvider', `provider:${c.transportProviderId}`),
         );
       return transact(async (tx) => {
-        const policy = await lock(tx, data.principalId);
+        const policy = await lock(tx, captured.principalId);
         const now = integer(ports.now());
+        let data = captured;
         const deny = async () => {
           await audit(tx, data, 'denied', now);
           return { status: 'denied' as const };
@@ -307,6 +358,12 @@ export function createDurableReservations(ports: {
           (expectedPolicyVersion !== undefined && policy.version !== expectedPolicyVersion)
         )
           return deny();
+        const eligible = eligibleAt?.(now);
+        if (eligible) {
+          const candidates = captured.candidates.filter((candidate) => eligible(candidate.id));
+          if (!candidates.length) return { ...(await deny()), vetoed: true };
+          if (candidates.length !== captured.candidates.length) data = { ...captured, candidates };
+        }
         const snapshot = admissionPolicy(policy);
         const previous = await tx.query(
           'SELECT binding,policy_version,policy_snapshot FROM routing_reservations WHERE request_id=$1',
@@ -392,6 +449,9 @@ export function createDurableReservations(ports: {
         await audit(tx, data, 'admitted', now);
         return {
           status: 'admitted' as const,
+          ...(data === captured
+            ? {}
+            : { admittedCandidateIds: data.candidates.map(({ id }) => id) }),
           handle: { requestId: data.requestId, principalId: data.principalId, ownerToken: token },
         };
       });
@@ -407,39 +467,7 @@ export function createDurableReservations(ports: {
         await owned(tx, captured);
       });
     },
-    async start(handle: ReservationHandle, candidateId: string): Promise<string> {
-      const captured = {
-        requestId: id(handle.requestId),
-        principalId: principalReference(handle.principalId),
-        ownerToken: id(handle.ownerToken),
-      };
-      const selected = id(candidateId);
-      return transact(async (tx) => {
-        const saved = await owned(tx, captured);
-        const now = saved.now;
-        const state = await tx.query(
-          'SELECT candidate_id,attempt_id,handed_off,allow_fallback FROM routing_reservation_attempts WHERE request_id=$1',
-          [captured.requestId],
-        );
-        const rows = state.rows.map(object);
-        const slot = rows.find((r) => r.candidate_id === selected);
-        if (
-          !slot ||
-          slot.attempt_id !== null ||
-          rows.some(
-            (r) => r.attempt_id !== null && (r.handed_off !== true || r.allow_fallback !== true),
-          )
-        )
-          throw new ReservationFailure();
-        const attemptId = `${captured.requestId}/managed/${rows.filter((r) => r.attempt_id !== null).length + 1}`;
-        await tx.query(
-          'UPDATE routing_reservation_attempts SET attempt_id=$3,started_at_ms=$4 WHERE request_id=$1 AND candidate_id=$2',
-          [captured.requestId, selected, attemptId, now],
-        );
-        await audit(tx, saved.data, 'intent', now, attemptId);
-        return attemptId;
-      });
-    },
+    start,
     async handoff(
       principalId: string,
       requestId: string,

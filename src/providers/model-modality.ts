@@ -928,7 +928,9 @@ const EMBEDDING_ID =
 const VIDEO_ID =
   /(?:^|[^a-z])(?:sora|veo|kling|runway|wan(?=-?[0-9])|luma|hailuo|pika|seedance|cogvideo|hunyuan-video|mochi|vidu|pixverse|text-to-video|image-to-video|t2v|i2v|video-gen|video)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
-  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|diffusion|midjourney|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|playground-v|nano-banana|text-to-image|image-to-image|image-gen|image-generation|t2i|i2i|inpaint|upscale|image(?!-(?:to-)?text(?=$|[^a-z])))(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|diffusion|midjourney|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|playground-v|text-to-image|image-to-image|image-gen|image-generation|t2i|i2i|inpaint|upscale|image(?!-(?:to-)?text(?=$|[^a-z])))(?:[^a-z]|$)/iu;
+const NANO_BANANA_IMAGE_LEAF = /(?:^|[^a-z])nano-banana(?:[^a-z]|$)/iu;
+
 const TRANSCRIPTION_ID =
   /(?:^|[^a-z])(?:whisper|transcrib(?:e|er|ing)|transcription|deepgram|parakeet|canary(?=-?[0-9])|asr|stt|speech-to-text|speech2text)(?:[^a-z]|$)/iu;
 const SPEECH_ID =
@@ -966,7 +968,10 @@ function classifyNonChatModelId(value: string): ModelClassification | undefined 
       outputModalities: Object.freeze(['video'] as const),
     });
   }
-  if (IMAGE_ID.test(value)) {
+  if (
+    IMAGE_ID.test(value) ||
+    NANO_BANANA_IMAGE_LEAF.test(value.slice(value.lastIndexOf('/') + 1))
+  ) {
     return buildClassification('image', 'heuristic', {
       outputModalities: Object.freeze(['image'] as const),
     });

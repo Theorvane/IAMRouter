@@ -79,6 +79,8 @@ export type OwnedProviderRegistration =
     };
 
 export interface OwnedReservation {
+  /** A locked admission may narrow the proposed pool. Empty means a veto without a hold. */
+  readonly admittedCandidateIds?: readonly string[];
   /** Reconcile all attempt usage before release; retain funds for uncertain/possibly billed attempts. */
   complete(outcome: { readonly status: string; readonly possiblyBilled: boolean }): Promise<void>;
 }
@@ -304,8 +306,8 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     now: startedAtMs,
     ...(input.random ? { random: input.random } : {}),
   });
-  const eligible = Object.freeze(administratorOrder(prePlan.attempts.map((entry) => entry.owned)));
-  if (eligible.length === 0) {
+  const proposed = Object.freeze(administratorOrder(prePlan.attempts.map((entry) => entry.owned)));
+  if (proposed.length === 0) {
     input.traceStore?.record({
       requestId: base.requestId,
       occurredAtMs: startedAtMs,
@@ -351,31 +353,49 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     return denied;
   }
 
-  const maxAttempts =
+  const requestedAttempts =
     input.maxAttempts !== undefined &&
     Number.isSafeInteger(input.maxAttempts) &&
     input.maxAttempts > 0
-      ? Math.min(input.maxAttempts, eligible.length)
-      : eligible.length;
+      ? Math.min(input.maxAttempts, proposed.length)
+      : proposed.length;
 
   let reservation: OwnedReservation | undefined;
   try {
     reservation = await ports.reserve({
       requestId: base.requestId,
       principalId: base.principalId,
-      candidates: eligible,
-      maximumAttempts: maxAttempts,
+      candidates: proposed,
+      maximumAttempts: requestedAttempts,
     });
   } catch {
     return deny('reservation');
   }
   if (!reservation) return deny('reservation');
+  const admitted = reservation.admittedCandidateIds && new Set(reservation.admittedCandidateIds);
+  const eligible = admitted ? proposed.filter((entry) => admitted.has(entry.id)) : proposed;
+  if (!eligible.length) {
+    const denied = await deny('no-candidates');
+    return denied.status === 'denied' ? { status: 'denied', reason: 'no-eligible-model' } : denied;
+  }
+  const maxAttempts = Math.min(requestedAttempts, eligible.length);
 
   let attempted = false;
   let result: OwnedRouteResult<T>;
   let jevDecision: JevDecisionSummary | undefined;
   let jevCandidateCount: number | undefined;
-  let finalPlan = prePlan;
+  let finalPlan = admitted
+    ? {
+        ...prePlan,
+        attempts: prePlan.attempts.filter((entry) => admitted.has(entry.id)),
+        stages: prePlan.stages
+          .map((stage) => ({
+            ...stage,
+            candidates: stage.candidates.filter((entry) => admitted.has(entry.id)),
+          }))
+          .filter((stage) => stage.candidates.length),
+      }
+    : prePlan;
   const attemptTraces: RoutingAttemptTrace[] = [];
   function recordTrace(outcome?: OwnedRouteResult<T>) {
     input.traceStore?.record({
@@ -420,7 +440,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     });
 
     // Project only strategy metadata: no credential references, routing slug, or request bodies.
-    const firstStage = prePlan.stages[0]?.candidates.map((item) => item.owned) ?? eligible;
+    const firstStage = finalPlan.stages[0]?.candidates.map((item) => item.owned) ?? eligible;
     let strategyCandidates: readonly OwnedCandidate[];
     if (normalizedStrategy === 'jev' && input.accountDiversity === true) {
       const minPriority = Math.min(...eligible.map((candidate) => candidate.priority));
@@ -515,7 +535,9 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
 
     if (normalizedStrategy === 'jev' || input.routeStrategy !== undefined) {
       finalPlan = planRoute({
-        candidates: plannedInputs,
+        candidates: admitted
+          ? plannedInputs.filter((entry) => admitted.has(entry.id))
+          : plannedInputs,
         authorizedIds,
         strategy: effectiveRouteStrategy,
         ...(jevDecision === undefined ? {} : { jevDecision }),
@@ -534,7 +556,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         maxAttempts,
       );
       finalPlan = {
-        ...prePlan,
+        ...finalPlan,
         attempts: orderedOwned
           .map((owned) => plannedInputs.find((p) => p.id === owned.id))
           .filter((entry): entry is PlannedCandidate & { readonly owned: OwnedCandidate } =>
