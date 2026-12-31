@@ -12,6 +12,10 @@ import { createSelfServiceModels } from '../src/gateway/self-service-models.ts';
 import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import type { HttpsRequestPort } from '../src/providers/public-endpoint-network.ts';
 import { REVIEWED_VISION_CATALOG } from '../src/providers/reviewed-vision-catalog.ts';
+import {
+  REVIEWED_ROUTING_EXCLUSIONS,
+  type ReviewedRoutingExclusionSeed,
+} from '../src/routing/reviewed-routing-exclusions.ts';
 import type { ReviewedRoutingQualitySeed } from '../src/routing/reviewed-routing-quality.ts';
 import {
   createRoutingTargetStateStore,
@@ -278,6 +282,7 @@ function countingRuntime(
     readonly now?: () => number;
     readonly enabled?: boolean;
     readonly manifest?: readonly ReviewedRoutingQualitySeed[];
+    readonly exclusions?: readonly ReviewedRoutingExclusionSeed[];
     readonly jevChoice?: ManagementJevChoicePort;
     readonly httpsRequest?: HttpsRequestPort;
     readonly targetStateStore?: RoutingTargetStateStore;
@@ -292,6 +297,7 @@ function countingRuntime(
     resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
     routingQualityEnforcementEnabled: options.enabled ?? true,
     reviewedRoutingQuality: options.manifest ?? [],
+    ...(options.exclusions === undefined ? {} : { reviewedRoutingExclusions: options.exclusions }),
     ...(options.jevChoice === undefined ? {} : { jevChoice: options.jevChoice }),
     ...(options.httpsRequest === undefined ? {} : { httpsRequest: options.httpsRequest }),
     ...(options.targetStateStore === undefined
@@ -1231,6 +1237,464 @@ test('active reviewed exclusion veto blocks allam-2-7b on easy prompts with a po
     );
     assert.equal(control.status, 200, JSON.stringify(control.body));
     assert.deepEqual(contacted, ['openai/gpt-4o-mini']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('default reviewed exclusion veto blocks allam-2-7b with enforcement disabled across fallback and Jev while other bindings run', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const verifiedAtMs = 1_798_710_120_000;
+    const activeNowMs = verifiedAtMs + 1_000;
+    await f.addAccount({
+      accountId: 'groq-one',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+    });
+    await f.addAccount({ accountId: 'cerebras-one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'weak-allam',
+          accountId: 'groq-one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/openai/v1',
+        },
+        {
+          id: 'control-groq',
+          accountId: 'groq-one',
+          upstreamModelId: 'openai/gpt-4o-mini',
+          basePath: '/openai/v1',
+        },
+        {
+          id: 'control-cerebras',
+          accountId: 'cerebras-one',
+          upstreamModelId: 'gpt-4o',
+          basePath: '/v1',
+        },
+        {
+          id: 'other-origin-allam',
+          accountId: 'cerebras-one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/openai/v1',
+        },
+        {
+          id: 'other-basepath-allam',
+          accountId: 'groq-one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/v1',
+        },
+      ],
+    });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/fallback-veto',
+        strategy: 'priority',
+        maxAttempts: 2,
+        candidates: [
+          { modelId: 'weak-allam', priority: 0 },
+          { modelId: 'control-cerebras', priority: 1 },
+        ],
+      },
+      {
+        id: 'router/jev-veto',
+        strategy: 'jev',
+        maxAttempts: 2,
+        candidates: [
+          { modelId: 'weak-allam', priority: 0 },
+          { modelId: 'control-groq', priority: 0 },
+          { modelId: 'control-cerebras', priority: 0 },
+        ],
+      },
+      {
+        id: 'router/other-origin',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'other-origin-allam', priority: 0 }],
+      },
+      {
+        id: 'router/other-basepath',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'other-basepath-allam', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:veto-default', ALLOW_ALL);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
+      [principal.id],
+    );
+    const contacted: string[] = [];
+    let jevCandidateIds: string[] = [];
+    const jevChoice: ManagementJevChoicePort = {
+      origin: 'https://configured.synthetic.test',
+      decide: async ({ candidates }) => {
+        jevCandidateIds = candidates.map((candidate) => candidate.id);
+        return { outcome: 'selected', choice: 'control-cerebras', fallbackStrategy: 'priority' };
+      },
+    };
+    // Omitted routingQualityEnforcementEnabled and omitted reviewedRoutingExclusions use defaults.
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => activeNowMs,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+
+    const fallback = await invokeOwned(
+      runtime,
+      principal,
+      'router/fallback-veto',
+      'req-veto-fallback',
+      [{ role: 'user', content: 'Explain how queues work' }],
+    );
+    assert.equal(fallback.status, 'invoked', JSON.stringify(fallback));
+    assert.equal(fallback.status === 'invoked' ? fallback.candidate.id : '', 'control-cerebras');
+    assert.deepEqual(contacted, ['gpt-4o']);
+    const fallbackReserved = await f.connection.query(
+      'SELECT candidate_id FROM routing_reservation_attempts WHERE request_id=$1 ORDER BY candidate_id',
+      ['req-veto-fallback'],
+    );
+    assert.deepEqual(
+      fallbackReserved.rows.map((row) => (row as { candidate_id: string }).candidate_id),
+      ['control-cerebras'],
+    );
+    const fallbackLiabilities = await f.connection.query(
+      'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1 ORDER BY model_id',
+      ['req-veto-fallback'],
+    );
+    assert.deepEqual(
+      fallbackLiabilities.rows.map((row) => (row as { model_id: string }).model_id),
+      ['control-cerebras'],
+    );
+
+    contacted.length = 0;
+    jevCandidateIds = [];
+    const jevResult = await invokeOwned(runtime, principal, 'router/jev-veto', 'req-veto-jev', [
+      { role: 'user', content: 'Explain how queues work' },
+    ]);
+    assert.equal(jevResult.status, 'invoked', JSON.stringify(jevResult));
+    assert.equal(jevResult.status === 'invoked' ? jevResult.candidate.id : '', 'control-cerebras');
+    assert.deepEqual([...jevCandidateIds].sort(), ['control-cerebras', 'control-groq']);
+    assert.deepEqual(contacted, ['gpt-4o']);
+    const jevReserved = await f.connection.query(
+      'SELECT candidate_id FROM routing_reservation_attempts WHERE request_id=$1 ORDER BY candidate_id',
+      ['req-veto-jev'],
+    );
+    assert.deepEqual(
+      jevReserved.rows.map((row) => (row as { candidate_id: string }).candidate_id),
+      ['control-cerebras', 'control-groq'],
+    );
+    const jevLiabilities = await f.connection.query(
+      'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1 ORDER BY model_id',
+      ['req-veto-jev'],
+    );
+    assert.deepEqual(
+      jevLiabilities.rows.map((row) => (row as { model_id: string }).model_id),
+      ['control-cerebras'],
+    );
+
+    contacted.length = 0;
+    for (const [routerId, requestId] of [
+      ['router/other-origin', 'req-veto-other-origin'],
+      ['router/other-basepath', 'req-veto-other-basepath'],
+    ] as const) {
+      const result = await invokeOwned(runtime, principal, routerId, requestId, [
+        { role: 'user', content: 'Hello' },
+      ]);
+      assert.equal(result.status, 'invoked', `${routerId}: ${JSON.stringify(result)}`);
+      assert.equal(
+        result.status === 'invoked' ? result.candidate.id : '',
+        routerId === 'router/other-origin' ? 'other-origin-allam' : 'other-basepath-allam',
+      );
+    }
+    assert.deepEqual(contacted, ['allam-2-7b', 'allam-2-7b']);
+
+    // Explicit empty injection disables the default catalog only where explicitly requested.
+    const overrideSends: string[] = [];
+    const overrideRuntime = countingRuntime(f, {
+      enabled: false,
+      exclusions: [],
+      now: () => activeNowMs,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        overrideSends.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+    const override = await invokeOwned(
+      overrideRuntime,
+      principal,
+      'router/fallback-veto',
+      'req-veto-override',
+      [{ role: 'user', content: 'Hello' }],
+    );
+    assert.equal(override.status, 'invoked', JSON.stringify(override));
+    assert.equal(override.status === 'invoked' ? override.candidate.id : '', 'weak-allam');
+    assert.deepEqual(overrideSends, ['allam-2-7b']);
+    assert.equal(REVIEWED_ROUTING_EXCLUSIONS.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('only vetoed binding returns 403 no_eligible_model without leakage or reservation lookups while IAM Deny stays forbidden', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const verifiedAtMs = 1_798_710_120_000;
+    const activeNowMs = verifiedAtMs + 1_000;
+    await f.addAccount({
+      accountId: 'groq-one',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'weak-allam',
+          accountId: 'groq-one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/openai/v1',
+        },
+      ],
+    });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/allam-only',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'weak-allam', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:veto-only', ALLOW_ALL);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
+      [principal.id],
+    );
+    const contacted: string[] = [];
+    const counted = countingConnection(f.connection);
+    const runtime = countingRuntime(f, {
+      connection: counted.connection as never,
+      enabled: false,
+      now: () => activeNowMs,
+      httpsRequest: syntheticUpstream(({ body }) => {
+        contacted.push((JSON.parse(body) as { model: string }).model);
+        return { status: 200, body: completion('allam-2-7b') };
+      }),
+    });
+    const denied = await runtime.playground(
+      principal,
+      { model: 'router/allam-only', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      'req-veto-only',
+    );
+    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    assert.equal(
+      (denied.body as { error?: { code?: string } }).error?.code,
+      'no_eligible_model',
+      JSON.stringify(denied.body),
+    );
+    const serialized = JSON.stringify(denied.body);
+    for (const leaked of [
+      'weak-allam',
+      'allam-2-7b',
+      'language-mismatch',
+      'claude/',
+      'capability',
+      'exclusion',
+    ]) {
+      assert.equal(serialized.includes(leaked), false, leaked);
+    }
+    assert.deepEqual(contacted, []);
+    for (const statement of counted.statements) {
+      assert.doesNotMatch(
+        statement,
+        /reservation_principals|routing_reservations|INSERT INTO self_service_attempt_liabilities|INSERT INTO usage_records/iu,
+        statement,
+      );
+    }
+    const audit = await f.connection.query(
+      "SELECT details FROM gateway_audit_events WHERE kind='owned-denied' AND request_id=$1",
+      ['req-veto-only'],
+    );
+    assert.equal(audit.rows.length, 1);
+    assert.equal(
+      (audit.rows[0] as { details: { reason: string } }).details.reason,
+      'no-candidates',
+    );
+
+    const deniedPrincipal = await f.principal('user:veto-iam-denied', [
+      ...ALLOW_ALL,
+      {
+        effect: 'Deny' as const,
+        actions: ['llm:InvokeModel'],
+        resources: ['model:weak-allam'],
+      },
+    ]);
+    const forbidden = await runtime.playground(
+      deniedPrincipal,
+      { model: 'router/allam-only', messages: [{ role: 'user', content: 'Hello' }] },
+      new AbortController().signal,
+      'req-veto-iam-denied',
+    );
+    assert.equal(forbidden.status, 403, JSON.stringify(forbidden.body));
+    assert.equal(
+      (forbidden.body as { error?: { code?: string } }).error?.code,
+      'forbidden',
+      JSON.stringify(forbidden.body),
+    );
+    assert.deepEqual(contacted, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('admission rechecks reviewed exclusions across verifiedAtMs and expiresAtMs boundaries before liability or send', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const verifiedAtMs = 1_798_710_120_000;
+    const expiresAtMs = 1_814_262_120_000;
+    await f.addAccount({
+      accountId: 'groq-one',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+    });
+    await f.addAccount({ accountId: 'cerebras-one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'weak-allam',
+          accountId: 'groq-one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/openai/v1',
+        },
+        {
+          id: 'control-cerebras',
+          accountId: 'cerebras-one',
+          upstreamModelId: 'gpt-4o',
+          basePath: '/v1',
+        },
+      ],
+    });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/allam-admission',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'weak-allam', priority: 0 }],
+      },
+      {
+        id: 'router/midflight',
+        strategy: 'jev',
+        maxAttempts: 2,
+        candidates: [
+          { modelId: 'weak-allam', priority: 0 },
+          { modelId: 'control-cerebras', priority: 0 },
+        ],
+      },
+    ]);
+    const principal = await f.principal('user:veto-admission', ALLOW_ALL);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
+      [principal.id],
+    );
+    let currentTime = verifiedAtMs - 1;
+    const contacted: string[] = [];
+    const jevCandidateIds: string[] = [];
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => currentTime,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice: {
+        origin: 'https://configured.synthetic.test',
+        decide: async ({ candidates }) => {
+          for (const candidate of candidates) jevCandidateIds.push(candidate.id);
+          currentTime = verifiedAtMs;
+          return { outcome: 'selected', choice: 'weak-allam', fallbackStrategy: 'priority' };
+        },
+      },
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+
+    const route = await runtime.resolveRoute('router/allam-admission', principal);
+    assert.ok(route);
+    currentTime = verifiedAtMs;
+    const denied = await runtime.invokeOwned({
+      route,
+      principal,
+      requestId: 'req-admission-active',
+      request: { model: 'router/allam-admission', messages: [{ role: 'user', content: 'Hello' }] },
+      signal: new AbortController().signal,
+    });
+    assert.equal(denied.status, 'denied', JSON.stringify(denied));
+    assert.equal(denied.status === 'denied' ? denied.reason : '', 'no-eligible-model');
+    assert.deepEqual(contacted, []);
+    const deniedLiabilities = await f.connection.query(
+      'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1',
+      ['req-admission-active'],
+    );
+    assert.equal(deniedLiabilities.rows.length, 0);
+    const deniedReservations = await f.connection.query(
+      'SELECT candidate_id FROM routing_reservation_attempts WHERE request_id=$1',
+      ['req-admission-active'],
+    );
+    assert.equal(deniedReservations.rows.length, 0);
+
+    const routeAtActive = await runtime.resolveRoute('router/allam-admission', principal);
+    assert.ok(routeAtActive);
+    currentTime = expiresAtMs;
+    const expired = await runtime.invokeOwned({
+      route: routeAtActive,
+      principal,
+      requestId: 'req-admission-expired',
+      request: { model: 'router/allam-admission', messages: [{ role: 'user', content: 'Hello' }] },
+      signal: new AbortController().signal,
+    });
+    assert.equal(expired.status, 'invoked', JSON.stringify(expired));
+    assert.equal(expired.status === 'invoked' ? expired.candidate.id : '', 'weak-allam');
+    assert.deepEqual(contacted, ['allam-2-7b']);
+
+    contacted.length = 0;
+    currentTime = verifiedAtMs - 1;
+    const midflight = await invokeOwned(
+      runtime,
+      principal,
+      'router/midflight',
+      'req-midflight-veto',
+      [{ role: 'user', content: 'Hello' }],
+    );
+    assert.equal(midflight.status, 'invoked', JSON.stringify(midflight));
+    assert.equal(midflight.status === 'invoked' ? midflight.candidate.id : '', 'control-cerebras');
+    assert.deepEqual([...jevCandidateIds].sort(), ['control-cerebras', 'weak-allam']);
+    assert.deepEqual(contacted, ['gpt-4o']);
+    const midflightLiabilities = await f.connection.query(
+      'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1 ORDER BY model_id',
+      ['req-midflight-veto'],
+    );
+    assert.deepEqual(
+      midflightLiabilities.rows.map((row) => (row as { model_id: string }).model_id),
+      ['control-cerebras'],
+    );
   } finally {
     await f.close();
   }

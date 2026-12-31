@@ -93,6 +93,12 @@ import type {
 } from '../routing/owned-strategy.ts';
 import { mapJevReplyDescriptors } from '../routing/owned-strategy.ts';
 import {
+  normalizeReviewedRoutingExclusions,
+  REVIEWED_ROUTING_EXCLUSIONS,
+  type ReviewedRoutingExclusionRecord,
+  resolveReviewedRoutingExclusion,
+} from '../routing/reviewed-routing-exclusions.ts';
+import {
   compileReviewedRoutingQualityManifest,
   REVIEWED_ROUTING_QUALITY_CATALOG,
   type ReviewedRoutingQualitySeed,
@@ -197,6 +203,8 @@ export interface SelfServiceRuntimePorts {
   readonly routingQualityEnforcementEnabled?: boolean;
   /** Immutable reviewed routing-quality seed manifest injection; defaults to the empty catalog. */
   readonly reviewedRoutingQuality?: readonly ReviewedRoutingQualitySeed[];
+  /** Immutable reviewed exact-binding exclusion manifest injection; defaults to the server catalog. */
+  readonly reviewedRoutingExclusions?: readonly ReviewedRoutingExclusionRecord[];
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
@@ -807,6 +815,23 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const routingQualityEnforcementEnabled = ports.routingQualityEnforcementEnabled === true;
   const reviewedRoutingQualityManifest =
     ports.reviewedRoutingQuality ?? REVIEWED_ROUTING_QUALITY_CATALOG;
+  const reviewedRoutingExclusions = ports.reviewedRoutingExclusions ?? REVIEWED_ROUTING_EXCLUSIONS;
+  function compileRoutingExclusions(atMs: number) {
+    return normalizeReviewedRoutingExclusions(reviewedRoutingExclusions, atMs);
+  }
+  function isBindingExcludedAt(
+    compiled: ReturnType<typeof compileRoutingExclusions>,
+    model: RegisteredModel,
+    account: SelfServiceAccount,
+  ): boolean {
+    const canonicalOrigin = canonicalOriginOf(account.origin);
+    if (canonicalOrigin === undefined) return false;
+    return resolveReviewedRoutingExclusion(compiled, {
+      canonicalOrigin,
+      basePath: model.basePath,
+      upstreamModelId: model.upstreamModelId,
+    }).excluded;
+  }
   const scopes = new WeakMap<object, ProbeScope>();
   const cacheWarm = createCacheWarmStore({ now });
   const googleCacheScopes = new Map<
@@ -1308,6 +1333,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       });
       return { status: 'denied' as const, reason };
     };
+    const vetoDenied = async () => {
+      await denial('no-candidates');
+      return { status: 'denied' as const, reason: 'no-eligible-model' as const };
+    };
     if (!scope.resolved.models.length) {
       if (sessionHandle !== undefined)
         cacheWarm.invalidate({
@@ -1398,6 +1427,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     const accountsById = new Map<string, SelfServiceAccount>();
     const missingAccountIds = new Set<string>();
     const compatible: RegisteredModel[] = [];
+    const admissionExclusions = compileRoutingExclusions(now());
+    let explicitlyExcluded = 0;
     for (const model of capable) {
       if (cacheScope?.hasFunctions === true && !model.capabilities.includes('tools')) continue;
       let account = accountsById.get(model.accountId);
@@ -1412,6 +1443,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         else missingAccountIds.add(model.accountId);
       }
       if (!account) continue;
+      if (isBindingExcludedAt(admissionExclusions, model, account)) {
+        explicitlyExcluded++;
+        continue;
+      }
       if (
         cacheScope &&
         (cacheScope.accountId !== model.accountId ||
@@ -1439,6 +1474,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     if (!compatible.length) {
       invalidateCacheWarm();
+      if (explicitlyExcluded > 0) return vetoDenied();
       throw new OwnedRequestUnsupported('invalid_request');
     }
     capable = compatible;
@@ -3265,6 +3301,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const rankingByModelId = new Map(
         router.candidates.map((candidate) => [candidate.modelId, candidate]),
       );
+      const finalAdmissionExclusions = compileRoutingExclusions(now());
+      const remainingForReservation = capable.filter((model) => {
+        const account = accountsById.get(model.accountId);
+        return (
+          account !== undefined && !isBindingExcludedAt(finalAdmissionExclusions, model, account)
+        );
+      });
+      if (remainingForReservation.length !== capable.length) {
+        capable = remainingForReservation;
+        if (!capable.length) return vetoDenied();
+      }
       const flexiblePool = router.strategy === 'priority' || router.strategy === 'jev';
       if (deadlineExpired()) throw new SelfServiceError(503);
       const candidateAtMs = now();
@@ -3467,6 +3514,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             const account = await models.account(model.accountId);
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             if (!account) throw new SelfServiceError(503);
+            if (isBindingExcludedAt(compileRoutingExclusions(now()), model, account))
+              return { allowed: false as const, reason: 'capability' as const };
             if (visionRequired && !(await visionSupported(model, account)))
               return { allowed: false as const, reason: 'capability' as const };
             if (!probing) {

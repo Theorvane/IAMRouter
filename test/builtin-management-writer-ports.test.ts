@@ -119,6 +119,79 @@ test('runtime opens, probes and closes writer connections and rejects malformed 
   assert.deepEqual([runtime.closed, tokens.closed, routing.closed], [1, 1, 1]);
 });
 
+test('routing quality enforcement env switch defaults off, accepts exact true, and ignores invalid values', () => {
+  const envs: readonly [Record<string, string>, boolean][] = [
+    [{ IAMROUTER_MANAGEMENT_ORIGIN: origin }, false],
+    [
+      { IAMROUTER_MANAGEMENT_ORIGIN: origin, IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: '' },
+      false,
+    ],
+    [
+      {
+        IAMROUTER_MANAGEMENT_ORIGIN: origin,
+        IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: 'false',
+      },
+      false,
+    ],
+    [
+      { IAMROUTER_MANAGEMENT_ORIGIN: origin, IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: '1' },
+      false,
+    ],
+    [
+      {
+        IAMROUTER_MANAGEMENT_ORIGIN: origin,
+        IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: 'TRUE',
+      },
+      false,
+    ],
+    [
+      {
+        IAMROUTER_MANAGEMENT_ORIGIN: origin,
+        IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: ' true ',
+      },
+      false,
+    ],
+    [
+      {
+        IAMROUTER_MANAGEMENT_ORIGIN: origin,
+        IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: 'yes',
+      },
+      false,
+    ],
+    [
+      {
+        IAMROUTER_MANAGEMENT_ORIGIN: origin,
+        IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED: 'true',
+      },
+      true,
+    ],
+  ];
+  for (const [env, expected] of envs) {
+    const ports = createBuiltinManagementPortsFromEnv(env);
+    assert.equal(ports.routingQualityEnforcementEnabled, expected, JSON.stringify(env));
+  }
+});
+
+test('builtin management runtime rejects non-boolean routing quality enforcement flag before opening connections', async () => {
+  let opened = 0;
+  const counter = { opened: 0, closed: 0, queries: [] as string[] };
+  await assert.rejects(
+    startBuiltinManagementRuntime({
+      origin,
+      host: '127.0.0.1',
+      port: 0,
+      now: Date.now,
+      openConnection: () => {
+        opened++;
+        return connection(counter);
+      },
+      routingQualityEnforcementEnabled: 'true' as never,
+    }),
+    /Invalid management routing quality/,
+  );
+  assert.equal(opened, 0);
+});
+
 test('private launcher rejects malformed writer ports before opening any connection', async () => {
   let opened = 0;
   const exits: number[] = [];

@@ -45,6 +45,7 @@ import { createSelfServiceRuntime } from './self-service-runtime.ts';
 
 export interface BuiltinManagementBootstrapPorts extends ManagementHealthPort {
   readonly embeddingsEnabled?: boolean;
+  readonly routingQualityEnforcementEnabled?: boolean;
   readonly runtimeModelCatalog?: RuntimeModelCatalog;
   readonly openConnection: () => PostgresConnection | Promise<PostgresConnection>;
   readonly origin: string;
@@ -111,6 +112,11 @@ export async function startBuiltinManagementRuntime(
     throw new Error('Invalid management Jev configuration');
   if (ports.jevConfig !== undefined && !isValidJevConfigBootstrapPort(ports.jevConfig))
     throw new Error('Invalid management Jev configuration');
+  if (
+    ports.routingQualityEnforcementEnabled !== undefined &&
+    typeof ports.routingQualityEnforcementEnabled !== 'boolean'
+  )
+    throw new Error('Invalid management routing quality enforcement configuration');
   if (ports.readHealth !== undefined && typeof ports.readHealth !== 'function')
     throw new Error('Invalid management health reader');
   const jevChoicePort: ManagementJevChoicePort | undefined =
@@ -234,6 +240,7 @@ export async function startBuiltinManagementRuntime(
               models,
               runtime: createSelfServiceRuntime({
                 embeddingsEnabled: ports.embeddingsEnabled === true,
+                routingQualityEnforcementEnabled: ports.routingQualityEnforcementEnabled === true,
                 connection: providerWriter,
                 models,
                 wrappingKeyFile: providerWrappingKeyFile,

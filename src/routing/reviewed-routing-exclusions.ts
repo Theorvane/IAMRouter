@@ -28,6 +28,9 @@ export interface ReviewedRoutingExclusionSeed {
   readonly expiresAtMs: number;
 }
 
+/** Descriptive alias for runtime injection ports. */
+export type ReviewedRoutingExclusionRecord = ReviewedRoutingExclusionSeed;
+
 export type ReviewedRoutingExclusionIssue =
   | 'missing_record'
   | 'invalid_record'
@@ -370,7 +373,9 @@ export function resolveReviewedRoutingExclusion(
     return Object.freeze({ excluded: true, entry, reason: entry.reason });
   }
   const issue = compiledBinding.reason;
-  // Future or expired exclusions are inactive and never block. All other issues fail closed
+  // For a single valid record, future or expired exclusions are inactive and never block.
+  // Duplicate/conflicting multi-record bindings carry their own fail-closed issue and take
+  // precedence even when the records are future or expired. All other issues fail closed
   // conservatively for a matching binding, mirroring reviewed-routing-quality conventions.
   if (issue === 'future_record' || issue === 'expired_record') {
     return Object.freeze({ excluded: false, issue });
@@ -394,11 +399,12 @@ export function isReviewedRoutingExcluded(
   if ('byBinding' in first) {
     return resolveReviewedRoutingExclusion(first, second as ReviewedRoutingExclusionQuery).excluded;
   }
-  const compiled =
-    (second as CompiledReviewedRoutingExclusionManifest | undefined) ??
-    normalizeReviewedRoutingExclusions(
-      first.exclusions ?? first.manifest ?? REVIEWED_ROUTING_EXCLUSIONS,
-      first.nowMs,
-    );
-  return resolveReviewedRoutingExclusion(compiled, first).excluded;
+  const compiled = second as CompiledReviewedRoutingExclusionManifest | undefined;
+  // Single clock per call: input.nowMs is authoritative. The input manifest (or the one carried
+  // by a precompiled snapshot) is validated at that exact timestamp instead of mixing clocks.
+  const effectiveCompiled = normalizeReviewedRoutingExclusions(
+    first.exclusions ?? first.manifest ?? compiled?.manifest ?? REVIEWED_ROUTING_EXCLUSIONS,
+    first.nowMs,
+  );
+  return resolveReviewedRoutingExclusion(effectiveCompiled, first).excluded;
 }
