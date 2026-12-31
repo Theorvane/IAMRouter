@@ -35,6 +35,7 @@ import {
   isModelChatEligible,
   type ModelClassification,
 } from '../providers/model-modality.ts';
+import { EMBEDDING_ALIAS } from '../providers/openai-embeddings.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import {
   isFreeCatalogOnlyProviderKind,
@@ -157,6 +158,7 @@ import { createEmbeddingConfiguration } from './embedding-configuration.ts';
 import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
 import { hasInlineImages } from './inline-image-parts.ts';
+import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
 import {
   createModelHealthProber,
   type ModelHealthProbeOutcome,
@@ -1094,6 +1096,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       [],
     );
     return new Set([
+      EMBEDDING_ALIAS,
       ...legacy.rows.map((row) => (row as { alias: string }).alias),
       ...owned.rows.flatMap((row) => {
         const { configuration } = row as { configuration: { routes?: { alias: string }[] } };
@@ -1256,7 +1259,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             .inputModalities ?? [])
             inputs.add(input);
         }
-        result.push({
+        const published: PublishedModel = {
           alias,
           enabled: true,
           created: 0,
@@ -1272,7 +1275,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               })),
             },
           ],
-        });
+        };
+        if (isStrictChatPublishedModel(published)) result.push(published);
       }
     }
     return result;

@@ -6,7 +6,8 @@ import { createChatHandler, type PublishedModel } from '../src/gateway/chat-hand
 import { createEmbeddingConfiguration } from '../src/gateway/embedding-configuration.ts';
 import { createEmbeddingRuntime } from '../src/gateway/embedding-runtime.ts';
 import { createNodeRequestServer } from '../src/gateway/node-request-server.ts';
-import { actor, selfServiceFixture } from './helpers/self-service-fixture.ts';
+import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
+import { actor, selfServiceFixture, syntheticUpstream } from './helpers/self-service-fixture.ts';
 
 const principal = {
   id: 'user:embedding-catalog',
@@ -560,4 +561,69 @@ test('public chat catalog rejects reserved embedding alias collisions and chat r
       policyVersions: principal.policyVersions,
     },
   ]);
+});
+
+test('chat resolution and listing reserve embedding/default while the separate embedding catalog stays untouched', async () => {
+  const { f, configuration } = await embeddingFixture();
+  try {
+    await f.addAccount({ accountId: 'chat-account' });
+    for (const alias of ['embedding/default', 'chat-ok']) {
+      await f.connection.query(
+        'INSERT INTO self_service_registered_models(model_id, account_id, definition, updated_at_ms) VALUES($1,$2,$3::jsonb,1000)',
+        [
+          alias,
+          'chat-account',
+          JSON.stringify({
+            id: alias,
+            accountId: 'chat-account',
+            upstreamModelId: 'meta/llama-3.3-70b-instruct',
+            basePath: '/v1',
+            enabled: true,
+            capabilities: ['text'],
+            maxInputTokens: 32768,
+            maxOutputTokens: 4096,
+            liabilityCeilingUsd: '1',
+            timeoutMs: 30000,
+          }),
+        ],
+      );
+    }
+    const collisionPrincipal = await f.principal('user:embedding-alias-collision', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(() => ({ body: '{}' })),
+    });
+    await assert.rejects(
+      runtime.resolveRoute('embedding/default', collisionPrincipal),
+      (error: unknown) => (error as { status?: number }).status === 503,
+    );
+    await assert.rejects(
+      runtime.listPublishedModels(collisionPrincipal),
+      (error: unknown) => (error as { status?: number }).status === 503,
+    );
+    const embedding = createEmbeddingRuntime({
+      configuration,
+      connection: f.connection,
+      now: () => 1000,
+      wrappingKeyFile: f.keyFile,
+      assertPrincipal: async () => {},
+      resolveHost: async () => assert.fail('embedding catalog must not resolve DNS'),
+      httpsRequest: () => assert.fail('embedding catalog must not contact upstream'),
+    });
+    assert.deepEqual(
+      await embedding.listModels({
+        principal: collisionPrincipal,
+        signal: new AbortController().signal,
+      }),
+      [{ id: 'embedding/default', object: 'model', created: 0, owned_by: 'iamrouter' }],
+    );
+  } finally {
+    await f.close();
+  }
 });
