@@ -935,7 +935,7 @@ test('outer deadline and caller cancellation discard late choices while preservi
       ],
     });
     const provider = providerPort();
-    let mode: 'timeout' | 'caller' = 'timeout';
+    let mode: 'timeout' | 'caller' | 'invalid-latency' | 'mismatched-shortlist' = 'timeout';
     let resolveStarted: () => void = () => {};
     let started = new Promise<void>((resolve) => {
       resolveStarted = resolve;
@@ -946,6 +946,36 @@ test('outer deadline and caller cancellation discard late choices while preservi
         if (mode === 'caller') resolveStarted();
         await waitForAbort(signal);
         await Promise.resolve();
+        if (mode === 'invalid-latency')
+          return {
+            outcome: 'selected',
+            choice: 'b',
+            fallbackStrategy: 'priority',
+            latencyMs: Number.MAX_SAFE_INTEGER + 1,
+            thresholds: { minProbability: 0.7, minMargin: 0.2 },
+            minProbability: 0.7,
+            minMargin: 0.2,
+            httpStatus: 200,
+            shortlistCount: 2,
+          };
+        if (mode === 'mismatched-shortlist')
+          return {
+            outcome: 'selected',
+            choice: 'b',
+            fallbackStrategy: 'priority',
+            latencyMs: 17,
+            thresholds: { minProbability: 0.7, minMargin: 0.2 },
+            minProbability: 0.7,
+            minMargin: 0.2,
+            httpStatus: 200,
+            shortlistCount: 1,
+            shortlist: {
+              eligibleCount: 2,
+              shortlistedCount: 1,
+              omittedCount: 1,
+              reason: 'candidate-limit',
+            },
+          };
         return mode === 'timeout'
           ? {
               outcome: 'selected',
@@ -1023,6 +1053,38 @@ test('outer deadline and caller cancellation discard late choices while preservi
     assert.equal(abortTrace?.jev?.choice, null);
     assert.equal(abortTrace?.jev?.fallbackReason, 'jev-error');
     assert.equal(abortTrace?.jev?.jevFailureStage, 'abort');
+
+    for (const invalidMode of ['invalid-latency', 'mismatched-shortlist'] as const) {
+      mode = invalidMode;
+      const requestId = `req-${invalidMode}`;
+      const invalidResult = await invokeRoute(f, runtime, routerId, requestId, [
+        { role: 'user', content: 'Hello' },
+      ]);
+      assert.equal(invalidResult.status, 'invoked', JSON.stringify(invalidResult));
+      assert.equal(invalidResult.status === 'invoked' ? invalidResult.candidate.id : '', 'a');
+      const invalidDetails = await selectionDetails(f, requestId);
+      assert.equal(invalidDetails.selection, 'deterministic-fallback');
+      assert.equal(invalidDetails.candidateId, 'a');
+      assert.equal(invalidDetails.jevFallbackReason, 'timeout');
+      assert.equal(invalidDetails.jevFailureStage, 'timeout');
+      assert.equal(invalidDetails.minProbability, 0.7);
+      assert.equal(invalidDetails.minMargin, 0.2);
+      assert.equal(invalidDetails.jevHttpStatus, 200);
+      if (invalidMode === 'invalid-latency') {
+        assert.equal(invalidDetails.latencyMs, undefined);
+        assert.equal(invalidDetails.shortlistCount, 2);
+      } else {
+        assert.equal(invalidDetails.latencyMs, 17);
+        assert.equal(invalidDetails.shortlist, undefined);
+        assert.equal(invalidDetails.shortlistCount, 1);
+      }
+      const invalidTrace = runtime.trace(requestId, true);
+      assert.equal(invalidTrace?.jev?.outcome, 'timeout');
+      assert.equal(invalidTrace?.jev?.fallbackReason, 'timeout');
+      assert.equal(invalidTrace?.jev?.jevFailureStage, 'timeout');
+      assert.equal(invalidTrace?.jev?.shortlist, undefined);
+      if (invalidMode === 'invalid-latency') assert.equal(invalidTrace?.jev?.latencyMs, undefined);
+    }
   } finally {
     await f.close();
   }
@@ -1371,6 +1433,26 @@ test('owned audit validators accept bounded diagnostics and reject malformed, ou
       shortlistCount: 2,
     });
   }
+  for (const historical of [
+    { strategy: 'administrator-priority' as const, selection: 'deterministic-fallback' as const },
+    { strategy: 'custom' as const, selection: 'deterministic-fallback' as const },
+    {
+      strategy: 'jev-research' as const,
+      selection: 'deterministic-fallback' as const,
+      jevFallbackReason: 'single-candidate' as const,
+    },
+    { strategy: 'jev-research' as const, selection: 'deterministic-fallback' as const },
+    { strategy: 'jev-research' as const, selection: 'strategy' as const },
+  ]) {
+    const projected = projectGatewayAuditEvent({ ...base, ...historical }, 1000);
+    assert.equal(projected.details.jevFailureStage, undefined);
+    validateOwnedAuditDetails('owned-selection', {
+      routeVersion: 'route-v1',
+      modelAlias: 'chat',
+      candidateId: 'candidate-1',
+      ...historical,
+    });
+  }
   const invalidCases = [
     { jevCandidateCount: -1 },
     { jevCandidateCount: 1.5 },
@@ -1388,6 +1470,33 @@ test('owned audit validators accept bounded diagnostics and reject malformed, ou
     { jevFailureStage: 'config-read', prompt: 'private prompt' },
     { jevFailureStage: 'transport', selection: 'strategy' },
     { jevFailureStage: 'transport', selection: 'strategy', jevFallbackReason: 'jev-error' },
+    {
+      strategy: 'administrator-priority',
+      selection: 'deterministic-fallback',
+      jevFailureStage: 'transport',
+    },
+    {
+      strategy: 'custom',
+      selection: 'deterministic-fallback',
+      jevFailureStage: 'transport',
+    },
+    {
+      strategy: 'administrator-priority',
+      selection: 'deterministic-fallback',
+      jevFallbackReason: 'jev-error',
+      jevFailureStage: 'transport',
+    },
+    {
+      strategy: 'custom',
+      selection: 'deterministic-fallback',
+      jevFallbackReason: 'jev-error',
+      jevFailureStage: 'transport',
+    },
+    {
+      strategy: 'jev-research',
+      selection: 'deterministic-fallback',
+      jevFailureStage: 'transport',
+    },
     { jevFailureStage: 'transport', jevFallbackReason: 'single-candidate' },
     { jevFailureStage: 'transport', jevFallbackReason: 'tool-continuation' },
     { jevFailureStage: 'transport', jevFallbackReason: 'below-threshold' },

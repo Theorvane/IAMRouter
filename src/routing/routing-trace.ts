@@ -4,6 +4,7 @@ import {
   AUDIT_HTTP404_DIAGNOSTIC_REASONS,
   JEV_FAILURE_STAGES,
   type JevFailureStage,
+  validJevShortlistInvariant,
 } from '../shared/audit/event-projection.ts';
 import { type JevBudgetCap, MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
 import type {
@@ -132,12 +133,10 @@ export function cancelledJevFailureDecision(
   let budgetCap: JevBudgetCap | undefined;
   let firstRejectedCount: number | undefined;
   if (decision) {
-    if (
-      typeof decision.latencyMs === 'number' &&
-      Number.isFinite(decision.latencyMs) &&
-      decision.latencyMs >= 0
-    )
-      latencyMs = decision.latencyMs;
+    if (typeof decision.latencyMs === 'number' && Number.isFinite(decision.latencyMs)) {
+      const rounded = Math.round(decision.latencyMs);
+      if (Number.isSafeInteger(rounded) && rounded >= 0) latencyMs = rounded;
+    }
     if (
       typeof decision.httpStatus === 'number' &&
       Number.isSafeInteger(decision.httpStatus) &&
@@ -155,18 +154,14 @@ export function cancelledJevFailureDecision(
       const candidateShortlist = decision.shortlist;
       if (
         Number.isSafeInteger(candidateShortlist.eligibleCount) &&
-        candidateShortlist.eligibleCount >= 2 &&
-        candidateShortlist.eligibleCount <= 8192 &&
         Number.isSafeInteger(candidateShortlist.shortlistedCount) &&
-        candidateShortlist.shortlistedCount >= 0 &&
-        candidateShortlist.shortlistedCount <= MAX_LEGACY_JEV_OPTIONS &&
         Number.isSafeInteger(candidateShortlist.omittedCount) &&
-        candidateShortlist.omittedCount >= 1 &&
-        candidateShortlist.shortlistedCount + candidateShortlist.omittedCount ===
-          candidateShortlist.eligibleCount &&
-        (candidateShortlist.reason === 'candidate-limit' ||
-          candidateShortlist.reason === 'state-limit' ||
-          candidateShortlist.reason === 'candidate-and-state-limit')
+        validJevShortlistInvariant(
+          candidateShortlist.eligibleCount,
+          candidateShortlist.shortlistedCount,
+          candidateShortlist.omittedCount,
+          candidateShortlist.reason,
+        )
       )
         shortlist = Object.freeze({
           eligibleCount: candidateShortlist.eligibleCount,

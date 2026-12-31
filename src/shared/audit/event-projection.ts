@@ -306,21 +306,69 @@ export const JEV_FAILURE_STAGES = [
 
 export type JevFailureStage = (typeof JEV_FAILURE_STAGES)[number];
 
-const OWNED_JEV_NON_FAILURE_FALLBACK_REASONS = [
-  'single-candidate',
-  'tool-continuation',
-  'below-threshold',
-  'disabled',
-  'circuit-open',
+const OWNED_JEV_SHORTLIST_REASONS = [
+  'candidate-limit',
+  'state-limit',
+  'candidate-and-state-limit',
 ] as const;
 
-function validJevFailureStageSelection(selection: unknown, fallbackReason: unknown): boolean {
+export function validJevShortlistInvariant(
+  eligibleCount: number,
+  shortlistedCount: number,
+  omittedCount: number,
+  reason: unknown,
+): boolean {
+  if (
+    reason !== 'candidate-limit' &&
+    reason !== 'state-limit' &&
+    reason !== 'candidate-and-state-limit'
+  )
+    return false;
+  if (
+    !Number.isSafeInteger(eligibleCount) ||
+    !Number.isSafeInteger(shortlistedCount) ||
+    !Number.isSafeInteger(omittedCount) ||
+    eligibleCount < 2 ||
+    eligibleCount > 8192 ||
+    shortlistedCount < 0 ||
+    shortlistedCount > MAX_LEGACY_JEV_OPTIONS ||
+    shortlistedCount > eligibleCount ||
+    omittedCount < 1 ||
+    shortlistedCount + omittedCount !== eligibleCount
+  )
+    return false;
+  const isValidForCap = (cap: number) =>
+    (reason === 'candidate-limit' && eligibleCount > cap && shortlistedCount === cap) ||
+    (reason === 'state-limit' && eligibleCount <= cap && shortlistedCount < eligibleCount) ||
+    (reason === 'candidate-and-state-limit' && eligibleCount > cap && shortlistedCount < cap);
+  return isValidForCap(MAX_JEV_OPTIONS) || isValidForCap(MAX_LEGACY_JEV_OPTIONS);
+}
+
+const OWNED_JEV_FAILURE_REASONS = [
+  'invalid-request',
+  'unauthorized',
+  'rate-limited',
+  'upstream-error',
+  'unavailable',
+  'state-limit',
+  'invalid-options',
+  'invalid-response',
+  'invalid-thresholds',
+  'timeout',
+  'jev-error',
+] as const;
+
+function validJevFailureStageRow(
+  strategy: unknown,
+  selection: unknown,
+  fallbackReason: unknown,
+  failureStage: JevFailureStage,
+): boolean {
+  if (strategy !== 'jev-research' || selection !== 'deterministic-fallback') return false;
+  if (fallbackReason === undefined) return failureStage === 'unknown';
   return (
-    selection === 'deterministic-fallback' &&
-    !(
-      typeof fallbackReason === 'string' &&
-      (OWNED_JEV_NON_FAILURE_FALLBACK_REASONS as readonly string[]).includes(fallbackReason)
-    )
+    typeof fallbackReason === 'string' &&
+    (OWNED_JEV_FAILURE_REASONS as readonly string[]).includes(fallbackReason)
   );
 }
 
@@ -441,26 +489,8 @@ function ownedShortlist(value: unknown): RecordValue {
   const eligibleCount = count(input.eligibleCount);
   const shortlistedCount = count(input.shortlistedCount);
   const omittedCount = count(input.omittedCount);
-  const reason = oneOf(input.reason, [
-    'candidate-limit',
-    'state-limit',
-    'candidate-and-state-limit',
-  ] as const);
-  const isValidForCap = (cap: number) =>
-    (reason === 'candidate-limit' && eligibleCount > cap && shortlistedCount === cap) ||
-    (reason === 'state-limit' && eligibleCount <= cap && shortlistedCount < eligibleCount) ||
-    (reason === 'candidate-and-state-limit' && eligibleCount > cap && shortlistedCount < cap);
-  const reasonMatchesCounts =
-    isValidForCap(MAX_JEV_OPTIONS) || isValidForCap(MAX_LEGACY_JEV_OPTIONS);
-  if (
-    eligibleCount < 2 ||
-    eligibleCount > 8192 ||
-    shortlistedCount > MAX_LEGACY_JEV_OPTIONS ||
-    shortlistedCount > eligibleCount ||
-    omittedCount < 1 ||
-    shortlistedCount + omittedCount !== eligibleCount ||
-    !reasonMatchesCounts
-  ) {
+  const reason = oneOf(input.reason, OWNED_JEV_SHORTLIST_REASONS);
+  if (!validJevShortlistInvariant(eligibleCount, shortlistedCount, omittedCount, reason)) {
     throw new InvalidGatewayAuditEvent();
   }
   return { eligibleCount, shortlistedCount, omittedCount, reason };
@@ -515,11 +545,14 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
     if (Object.hasOwn(input, 'jevCandidateCount')) count(input.jevCandidateCount);
     if (Object.hasOwn(input, 'shortlistCount')) optionalShortlistCount(input.shortlistCount);
     if (Object.hasOwn(input, 'jevFailureStage')) {
-      optionalJevFailureStage(input.jevFailureStage);
+      const failureStage = optionalJevFailureStage(input.jevFailureStage);
       if (
-        !validJevFailureStageSelection(
+        failureStage === undefined ||
+        !validJevFailureStageRow(
+          input.strategy,
           input.selection,
           Object.hasOwn(input, 'jevFallbackReason') ? input.jevFallbackReason : undefined,
+          failureStage,
         )
       )
         throw new InvalidGatewayAuditEvent();
@@ -576,11 +609,14 @@ function ownedDetails(event: RecordValue): RecordValue {
   }
   if (event.kind === 'owned-selection') {
     if (Object.hasOwn(event, 'jevFailureStage')) {
-      optionalJevFailureStage(event.jevFailureStage);
+      const failureStage = optionalJevFailureStage(event.jevFailureStage);
       if (
-        !validJevFailureStageSelection(
+        failureStage === undefined ||
+        !validJevFailureStageRow(
+          event.strategy,
           event.selection,
           Object.hasOwn(event, 'jevFallbackReason') ? event.jevFallbackReason : undefined,
+          failureStage,
         )
       )
         throw new InvalidGatewayAuditEvent();
