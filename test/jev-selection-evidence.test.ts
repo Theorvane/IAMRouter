@@ -708,6 +708,8 @@ for (const text of [
   'Explain the symptoms seen in Spanish flu',
   'Explain pricing in Japanese yen',
   'Explain trends in the German economy',
+  'Explain irregular verbs in English grammar',
+  'Explain case endings in Greek grammar',
   'Explain history of the Roman Empire',
   'Explain the Korean War in English',
   'Reply in plain English',
@@ -725,6 +727,9 @@ for (const text of [
 
 for (const text of [
   'Reply in formal Finnish',
+  'Reply in Finnish to this question',
+  'Reply in Finnish from now on',
+  'Reply in English and Finnish throughout this conversation',
   'Reply in Latin',
   'Answer in English and polite Finnish',
 ]) {
@@ -738,6 +743,40 @@ for (const text of [
     });
     assert.equal(gate.allowed, false);
     assert.equal(gate.reason, 'language_unknown');
+  });
+}
+
+for (const text of [
+  'Reply in Korean to this question',
+  'Reply in Korean from now on',
+  'Reply in English and Korean from now on',
+  'Reply in Korean and English from now on',
+  'Reply in Korean at all times',
+  'Answer in Korean during this chat',
+  'Respond in Korean going forward',
+  'Reply in Korean here',
+  'Answer in formal Korean whenever possible',
+  'Reply in "Korean" until tomorrow',
+  'Reply in Korean this time',
+  'Respond in Korean kindly',
+]) {
+  test(`output language survives a following phrase in ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en');
+    assert.deepEqual(prompt.requiredLanguages, ['en', 'ko']);
+    const evidence = { ...midEnglish, supportedLanguages: ['en', 'ko'] };
+    const mid = evaluateCandidateTierAndLanguage({ prompt, evidence, nowMs: 1_000_000 });
+    assert.equal(mid.requiredTier, 'high');
+    assert.equal(mid.allowed, false);
+    assert.equal(mid.reason, 'tier_below_required');
+    assert.equal(
+      evaluateCandidateTierAndLanguage({
+        prompt,
+        evidence: { ...evidence, tier: 'high' },
+        nowMs: 1_000_000,
+      }).allowed,
+      true,
+    );
   });
 }
 

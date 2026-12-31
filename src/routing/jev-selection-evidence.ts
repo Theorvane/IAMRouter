@@ -725,10 +725,31 @@ const OUTPUT_MARKER_PATTERN =
 // intact so that "in brief and Korean" still reaches the next target.
 const OUTPUT_LANGUAGE_PREFIX =
   /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the) (?!and\b|or\b))+/u;
-// A language can stand alone or describe the output. Before an unrelated
-// noun it describes the subject instead, as in "the Greek islands".
-const OUTPUT_LANGUAGE_FOLLOWER =
-  /^(?:$| ?[.,!?;:…。！？、，；：&/()\]—–]| (?:only|please|instead|first|too|also|then|and|or|if|when|for|with|using|about|so|because|as|but|not|without|in|into)\b)/u;
+// Function words can introduce a phrase after any list item. An unrelated
+// noun instead makes the name a modifier, as in "the Greek islands".
+const OUTPUT_LANGUAGE_BOUNDARIES = new Set(
+  [
+    // Prepositions and prepositional phrases.
+    'to from in into on onto at by of off over under until till during since after before within without',
+    'through throughout toward towards between among across against around near via per like about',
+    'regarding concerning instead except besides including excluding for with using',
+    // Time, place, emphasis and courtesy.
+    'here there today tonight tomorrow always forever now henceforth onward onwards going',
+    'please kindly thanks thank just still even also too only first next then again already never yet maybe not',
+    // Conjunctions, relative clauses, pronouns and determiners.
+    'whenever wherever whereas though although unless whether because so and or but nor if when while as',
+    'that which who whom whose this these those my your our their his her its',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+function endsOutputLanguage(rest: string): boolean {
+  if (/^(?:$| ?[.,!?;:…。！？、，；：&/()\]—–])/u.test(rest)) return true;
+  const word = /^ ([a-z]+)\b/u.exec(rest)?.[1];
+  return word !== undefined && OUTPUT_LANGUAGE_BOUNDARIES.has(word);
+}
+
 const OUTPUT_LANGUAGE_NOUN =
   /^ (?:language|script|dialect|translation|version|text|output|response|reply|answer|format|tone|style)\b/u;
 const OUTPUT_LIST_SEPARATOR = /^ *(?:, *(?:(?:and|or)\b)?|[&/]|(?:and|or)\b) */u;
@@ -774,7 +795,7 @@ function outputLanguages(inspection: string) {
       rest = rest.slice(item[0].length);
       const name = target.replace(/ language$/u, '');
       const noun = OUTPUT_LANGUAGE_NOUN.exec(rest);
-      if (!noun && !OUTPUT_LANGUAGE_FOLLOWER.test(rest)) break;
+      if (!noun && !endsOutputLanguage(rest)) break;
       const explicitLanguage = name !== target || noun?.[0] === ' language';
       if (noun) rest = rest.slice(noun[0].length);
       const code = lookupLanguageCode(name);
