@@ -89,3 +89,15 @@
 - Red on `eabd8674` with Node 22.23.2. All 15 new cases failed and all 18 prior cases passed. PGlite retained A's 20 tokens after the wrong savepoint was cancelled, accepted cancellation of a held replay across midnight and suppressed the handoff after rejected cancellation without SQL. Synthetic cases exposed incorrect fresh allocations, impossible windows, invalid replay conflicts and the stored-policy canary.
 - Green after mapping both request metrics to the Lane B request count. All 33 focused cases passed, including the original multi-scope lock-order test and the 15 regressions. Scoped Biome, type checking, lint, planning, compatibility and whitespace checks passed. GitHub four-shard CI owns the full suite.
 - Integration constraint for C2. Use stable transaction-bound ledger and executor identities, discard them when the transaction ends and avoid unrelated writes until the outstanding savepoint has been resolved. No cross-connection tests or live services were used.
+
+## Round 3 review plan
+
+- Reproduce review 6574874668 with a PGlite hold for 80 tokens and zero micro-USD under both daily caps. Match each allocation to the requested non-negative amount, including zero.
+- Apply Lane B's ordered scope, cap, metric, amount and window checks to replays using the original reservation day and any original minute. Check missing and inconsistent allocations and replay across calendar rollover.
+- Validate every reserved replay alert before returning a conflict, preserve denied replay handling and never deliver replay alerts.
+
+### Round 3 verification
+
+- Red on `83201b0e` with Node 22.23.2. The focused suite had 34 passes and 8 failures. Both zero-cost PGlite cases failed at admission, five invalid held replay allocation cases returned 200 and a released replay with a null alert returned 409. The control case correctly rejected zero tokens for a positive request.
+- Green with all 42 focused tests passing. The mixed-cost hold persisted both allocations. Replays preserved the original minute, day and month across year rollover. Invalid allocations and malformed reserved replay alerts returned 503.
+- The Round 2 positive-only restriction is superseded by exact equality to the validated non-negative amount for each metric, consistent with Lane B.

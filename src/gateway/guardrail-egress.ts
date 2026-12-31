@@ -632,18 +632,17 @@ function buildAlertHandoffHandle(
 }
 
 function createAlertHandoffHandle(
-  rawAlerts: unknown,
-  rawInsertedKeys: unknown,
-  replayed: boolean,
+  result: ReserveBudgetsResult,
   onAlertHandoff: ((handoff: GuardrailEgressAlertHandoff) => Promise<void> | void) | undefined,
 ): GuardrailEgressAlertHandoffHandle | null {
+  const { alerts: rawAlerts, insertedAlertKeys: rawInsertedKeys, replayed } = result;
   if (!Array.isArray(rawAlerts) || !Array.isArray(rawInsertedKeys)) return null;
   const inserted = new Set<string>();
   for (const key of rawInsertedKeys) {
     if (typeof key !== 'string') return null;
     inserted.add(key);
   }
-  if (replayed) return buildAlertHandoffHandle([], onAlertHandoff);
+  if (replayed && result.outcome === 'denied') return buildAlertHandoffHandle([], onAlertHandoff);
   const events: GuardrailBudgetAlertEvent[] = [];
   const seen = new Set<string>();
   for (const rawEvent of rawAlerts) {
@@ -653,7 +652,7 @@ function createAlertHandoffHandle(
     } catch {
       return null;
     }
-    if (!inserted.has(event.dedupKey) || seen.has(event.dedupKey)) continue;
+    if (replayed || !inserted.has(event.dedupKey) || seen.has(event.dedupKey)) continue;
     seen.add(event.dedupKey);
     events.push(event);
   }
@@ -726,20 +725,29 @@ function isWindowKeyForKind(
   return Number.isFinite(date.getTime()) && date.toISOString().startsWith(key);
 }
 
-function matchesFreshReservation(
+function matchesReservation(
   input: GuardrailEgressAdmissionInput,
   scopes: readonly GuardrailBudgetScope[],
   allocations: readonly GuardrailBudgetAllocation[],
-  day: string,
-  month: string,
+  result: Extract<ReserveBudgetsResult, { outcome: 'reserved' }>,
 ): boolean {
   try {
+    let windowMs = input.nowMs;
+    if (result.replayed) {
+      // Lane B records the original minute only on minute-scoped allocations.
+      const minute = allocations.find((allocation) => allocation.windowKind === 'minute');
+      windowMs = Date.parse(
+        minute
+          ? `${minute.windowKey.slice('utc-minute:'.length)}:00Z`
+          : `${result.windowDayKey.slice('utc-day:'.length)}T00:00:00Z`,
+      );
+    }
     if (
-      day !== utcCalendarDayWindow(input.nowMs).key ||
-      month !== utcCalendarMonthWindow(input.nowMs).key
+      result.windowDayKey !== utcCalendarDayWindow(windowMs).key ||
+      result.windowMonthKey !== utcCalendarMonthWindow(windowMs).key
     )
       return false;
-    const requirements = expandBudgetRequirements(scopes, input.nowMs);
+    const requirements = expandBudgetRequirements(scopes, windowMs);
     return (
       requirements.length === allocations.length &&
       requirements.every((requirement, index) => {
@@ -754,7 +762,6 @@ function matchesFreshReservation(
           allocation !== undefined &&
           compareBudgetKeys(requirement, allocation) === 0 &&
           allocation.cap === requirement.cap &&
-          amount > 0 &&
           allocation.amount === amount
         );
       })
@@ -1404,21 +1411,12 @@ export async function admitGuardrailEgress(
       reserveResult.requestId !== input.requestId ||
       !isPositiveSafeInteger(reserveResult.revision) ||
       !isWindowKeyForKind(reserveResult.windowDayKey, 'day') ||
-      !isWindowKeyForKind(reserveResult.windowMonthKey, 'month') ||
-      reserveResult.windowDayKey.replace('utc-day:', 'utc-month:').slice(0, -3) !==
-        reserveResult.windowMonthKey;
+      !isWindowKeyForKind(reserveResult.windowMonthKey, 'month');
     const allocations = projectAllocations(reserveResult.allocations);
     if (
       malformed ||
       allocations === null ||
-      (!replayed &&
-        !matchesFreshReservation(
-          input,
-          budgetScopes,
-          allocations,
-          reserveResult.windowDayKey,
-          reserveResult.windowMonthKey,
-        ))
+      !matchesReservation(input, budgetScopes, allocations, reserveResult)
     ) {
       await abandonReservation(
         input.transaction,
@@ -1429,12 +1427,7 @@ export async function admitGuardrailEgress(
       );
       return unavailable('budget_ledger_unavailable');
     }
-    const alertHandoff = createAlertHandoffHandle(
-      reserveResult.alerts,
-      reserveResult.insertedAlertKeys,
-      replayed,
-      input.onAlertHandoff,
-    );
+    const alertHandoff = createAlertHandoffHandle(reserveResult, input.onAlertHandoff);
     if (alertHandoff === null) {
       await abandonReservation(
         input.transaction,
@@ -1519,12 +1512,7 @@ export async function admitGuardrailEgress(
       }
       projectedBlocking = projected;
     }
-    const alertHandoff = createAlertHandoffHandle(
-      reserveResult.alerts,
-      reserveResult.insertedAlertKeys,
-      reserveResult.replayed,
-      input.onAlertHandoff,
-    );
+    const alertHandoff = createAlertHandoffHandle(reserveResult, input.onAlertHandoff);
     if (alertHandoff === null) {
       await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
       return unavailable('budget_ledger_unavailable');

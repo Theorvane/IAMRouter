@@ -1818,6 +1818,71 @@ test('failed cancellation without query preserves the committed 80% alert', asyn
   }
 });
 
+test('mixed-cost holds retain the zero micro-USD allocation alongside 80 tokens', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const result = await withRawBudgetTransaction(db, (ledger, query) =>
+      admitGuardrailEgress(
+        baseInput(ledger, {
+          transaction: { ledger, query },
+          policyStore: policyStore([scope({ dailyTokens: 100, dailyUsdMicros: 100 })]),
+          requested: { usdMicros: 0, tokens: 80, requests: 1 },
+        }),
+      ),
+    );
+    assert.equal(result.httpStatus, 200);
+    assert.equal(result.outcome, 'admitted');
+    assert.deepEqual(
+      result.hold.allocations.map(({ metric, amount }) => [metric, amount]),
+      [
+        ['tokens', 80],
+        ['usd_micros', 0],
+      ],
+    );
+    const persisted = await store.getReservation(result.hold.reservationId);
+    assert.equal(persisted?.status, 'held');
+    assert.deepEqual(persisted.allocations, result.hold.allocations);
+    assert.deepEqual(
+      result.alertHandoff.events.map((event) => event.metric),
+      ['tokens'],
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test('replay retains the original minute, day and month after year rollover', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const admit = (nowMs: number) =>
+      store.transaction((ledger) =>
+        admitGuardrailEgress(
+          baseInput(ledger, {
+            nowMs,
+            policyStore: policyStore([
+              scope({
+                dailyTokens: 100,
+                monthlyTokens: 200,
+                requestsPerMinute: 10,
+                monthlyUsdMicros: 100,
+              }),
+            ]),
+          }),
+        ),
+      );
+    const first = await admit(NOW_MS);
+    assert.equal(first.outcome, 'admitted');
+    const replay = await admit(Date.parse('2027-01-01T00:00:00Z'));
+    assert.equal(replay.outcome, 'admitted');
+    assert.deepEqual(replay.hold.allocations, first.hold.allocations);
+    assert.equal(replay.hold.windowMonthKey, first.hold.windowMonthKey);
+    assert.equal(replay.hold.windowDayKey, first.hold.windowDayKey);
+    assert.deepEqual(replay.alertHandoff.events, []);
+  } finally {
+    await db.close();
+  }
+});
+
 const dailyAllocation = {
   scopeKind: 'org',
   scopeId: 'org-1',
@@ -1829,6 +1894,19 @@ const dailyAllocation = {
 };
 for (const [name, fields] of Object.entries({
   'missing allocations': { allocations: [] },
+  'zero instead of a positive token request': { allocations: [{ ...dailyAllocation, amount: 0 }] },
+  'missing held replay allocations': { replayed: true, allocations: [] },
+  'held replay for another org with zero amount': {
+    replayed: true,
+    allocations: [{ ...dailyAllocation, scopeId: 'org-2', amount: 0 }],
+  },
+  'incorrect replay cap': { replayed: true, allocations: [{ ...dailyAllocation, cap: 101 }] },
+  'incorrect replay amount': { replayed: true, allocations: [{ ...dailyAllocation, amount: 0 }] },
+  'replay allocation outside its original day': {
+    replayed: true,
+    allocations: [{ ...dailyAllocation, windowKey: 'utc-day:2026-12-29' }],
+  },
+  'malformed released replay alerts': { replayed: true, status: 'released', alerts: [null] },
   'another org with zero amount': {
     allocations: [{ ...dailyAllocation, scopeId: 'org-2', amount: 0 }],
   },
