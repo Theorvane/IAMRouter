@@ -720,14 +720,14 @@ const REASONING_DIRECTIVE_PATTERN =
 // Track output verbs across their clause, including repeated "in" phrases.
 // The caller already bounds the inspection to ROUTING_PROMPT_INSPECTION_CODE_POINTS.
 const OUTPUT_MARKER_PATTERN =
-  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into) |[.!?;](?= |$)/giu;
+  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into)\s|[.!?;](?=\s|$)/giu;
 // Strip modifiers per list item, leaving a standalone style before a conjunction
 // intact so that "in brief and Korean" still reaches the next target.
 const OUTPUT_LANGUAGE_PREFIX =
-  /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the) (?!and\b|or\b))+/iu;
+  /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the)\s(?!and\b|or\b))+/iu;
 const OUTPUT_LANGUAGE_NOUN =
   /^ (?:language|script|dialect|translation|version|text|output|response|reply|answer|summary|format|tone|style)\b/iu;
-const OUTPUT_LIST_SEPARATOR = /^ *(?:, *(?:(?:and|or)\b)?|[&/]|(?:and|or)\b) */iu;
+const OUTPUT_LIST_SEPARATOR = /^\s*(?:,\s*(?:(?:and|or)\b)?|[&/]|(?:and|or)\b)\s*/iu;
 
 // A recognized language is a target by default. Only positive evidence of
 // a place or subject makes an unquoted name a modifier, as in "Greek islands".
@@ -738,17 +738,36 @@ const SUBJECT_NOUNS = new Set(
     'war wars revolution crisis economy market currency yen won peso franc pound ruble auction',
     'fries toast coffee tea wine cheese cuisine food dish dishes recipe culture history politics government',
     'army navy society people citizens speakers population architecture temples ruins museums',
-    'literature cinema movies films music art shepherd terrier flu wall grammar',
+    'literature cinema movie movies film films music art shepherd terrier flu wall grammar',
+    'mythology myth myths poetry prose theater theatre drama opera novel novels fiction folklore',
+    'legend legends philosophy religion tradition traditions customs calligraphy pottery sculpture',
+    'painting paintings garden gardens festival festivals proverb proverbs idiom idioms ritual rituals',
+    'ceremony ceremonies etiquette law laws medicine science cooking baking sports',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
+// Capitalization alone is weak evidence when the next word can introduce
+// a request or qualify the answer. Lowercase suffixes need no such exception.
+const CAPITALIZED_INSTRUCTION_WORDS = new Set(
+  [
+    'only please kindly always never every each now today here there strictly exclusively regardless',
+    'starting going keep make use be do give return show explain summarize write reply answer respond',
+    'also too just even still then first next from to for with without by at on in and or but so if when',
+    'while thanks thank',
   ]
     .join(' ')
     .split(' '),
 );
 
 function modifiesSubject(rest: string): boolean {
-  if (OUTPUT_LIST_SEPARATOR.test(rest)) return false;
+  // A modifier and its noun must be on the same line.
   const word = /^ ([a-z]+)\b/iu.exec(rest)?.[1];
-  // All-caps emphasis alone (for example, "KOREAN ONLY") is not a proper name.
-  return word !== undefined && (/^[A-Z][a-z]/u.test(word) || SUBJECT_NOUNS.has(word.toLowerCase()));
+  if (!word) return false;
+  const normalized = word.toLowerCase();
+  if (SUBJECT_NOUNS.has(normalized)) return true;
+  return /^[A-Z][a-z]/u.test(word) && !CAPITALIZED_INSTRUCTION_WORDS.has(normalized);
 }
 
 // Names without a reviewed code cannot establish coverage. Other nouns after
@@ -818,7 +837,7 @@ function outputLanguages(inspection: string) {
       const separator = OUTPUT_LIST_SEPARATOR.exec(rest);
       if (!separator) break;
       rest = rest.slice(separator[0].length);
-      if (/^(?:in|into) /iu.test(rest)) break;
+      if (/^(?:in|into)\s/iu.test(rest)) break;
     }
   }
   return {
@@ -871,10 +890,12 @@ export function classifyRoutingPrompt(
     codePointLength++;
   }
   const inspectionTruncated = codePointLength > ROUTING_PROMPT_INSPECTION_CODE_POINTS;
-  inspection = inspection.replace(/\s+/gu, ' ').trim();
-  // Output phrases need the original capitalization to distinguish proper names.
+  // Preserve line boundaries and case until output modifiers have been resolved.
+  inspection = inspection
+    .replace(/\s+/gu, (space) => (/[\r\n\u2028\u2029]/u.test(space) ? '\n' : ' '))
+    .trim();
   const output = outputLanguages(inspection);
-  inspection = inspection.toLowerCase();
+  inspection = inspection.replaceAll('\n', ' ').toLowerCase();
 
   const hasHangul = HANGUL_PATTERN.test(text);
   const hasLatin = LATIN_PATTERN.test(text);

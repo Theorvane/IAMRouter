@@ -701,6 +701,13 @@ for (const text of [
 }
 
 for (const text of [
+  'Explain the role of Zeus in Greek mythology',
+  'Explain how rhyme works in Latin poetry',
+  'Explain the role of masks in Japanese theater',
+  'Explain Latin poetry in English',
+  'Explain the forms used in Korean calligraphy',
+  'Explain how precedent works in French law',
+  'Explain the costumes in Japanese theatre',
   'Explain why so many different languages are spoken in Latin America',
   'Explain why so many ancient temples are located in the Greek islands',
   'Explain what happened in the Korean War',
@@ -742,6 +749,10 @@ const outputSuffixes = [
 for (const text of [
   ...outputSuffixes.map((suffix) => `Reply in Finnish ${suffix}`),
   'Reply in "Finnish" War',
+  'Reply in Finnish\nPlease keep it short.',
+  'Reply in Finnish Only',
+  'Reply in Finnish\r\nPoetry is the topic.',
+  'Explain how rhyme works in Latin',
   'Reply in formal Finnish',
   'Reply in Finnish to this question',
   'Reply in Finnish from now on',
@@ -770,6 +781,18 @@ for (const text of [
     `Reply in English and Korean ${suffix}`,
     `Reply in Korean and English ${suffix}`,
   ]),
+  'Reply in Korean\nPlease keep it short.',
+  'Reply in Korean Only',
+  'Reply in Korean\nKeep it formal',
+  'Reply in Korean\r\n  History is the topic.',
+  'Reply in Korean\u2028Poetry is the topic.',
+  'Reply in Korean\nmythology is the topic.',
+  'Reply in Korean Please keep it short.',
+  'Reply in Korean Strictly',
+  'Reply in English and Korean Every time',
+  'Reply in English and\nKorean',
+  'Reply in\nKorean',
+  'Explain Greek mythology in Korean',
   'Reply in Korean strictly',
   'Answer in Korean unconditionally',
   'Respond in Korean without exception',
@@ -813,6 +836,10 @@ for (const text of [
 }
 
 test('output language heads include direct, modified, quoted and coordinated names', () => {
+  assert.deepEqual(classifyRoutingPrompt({ text: 'Explain in Greek' }).requiredLanguages, [
+    'en',
+    'el',
+  ]);
   assert.deepEqual(classifyRoutingPrompt({ text: 'Reply in Greek' }).requiredLanguages, [
     'en',
     'el',
