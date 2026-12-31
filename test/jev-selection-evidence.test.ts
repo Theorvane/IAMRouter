@@ -290,24 +290,28 @@ test('selection rows and renderer preserve cacheWarm slot, exact option order, a
     tools: boolean;
     contextDemand: string;
     outputDemand: string;
-    options: Array<Record<string, unknown>>;
+    v: number;
+    cols: string[];
+    rows: string[];
   };
+  assert.equal(parsedV3.v, 3);
   assert.equal(parsedV3.task, 'chat');
   assert.deepEqual(parsedV3.languages, ['ko']);
   assert.equal(parsedV3.needsImage, false);
   assert.equal(parsedV3.tools, false);
-  assert.deepEqual(parsedV3.options[0], {
-    id: 'A',
-    taskTier: 'high',
-    speed: 'fast',
-    reliability: 'good',
-    estimatedCost: 'low',
-    vision: 'unk',
-    localRemaining: 'high',
-    providerRemaining: 'low',
-    room: 'wide',
-    warmth: 'unk',
-  });
+  assert.deepEqual(parsedV3.cols, [
+    'id',
+    'taskTier',
+    'speed',
+    'reliability',
+    'estimatedCost',
+    'vision',
+    'localRemaining',
+    'providerRemaining',
+    'room',
+    'warmth',
+  ]);
+  assert.equal(parsedV3.rows[0], 'A high fast good low unk high low wide unk');
   const v3Budget = measureJevPromptBudget({
     stateJson: v3State,
     instruction: JEV_SELECTION_INSTRUCTION,
@@ -366,11 +370,11 @@ test('compact Jev handles 0, 1, 8, 16, 40 and 126 candidates deterministically w
     } else {
       assert.equal(fetches, 1, `count=${count}`);
       assert.ok(wire);
-      const expectedOptions = Math.min(count, 2);
+      const expectedOptions = Math.min(count, 7);
       assert.ok(wire.options.length >= 2 && wire.options.length <= 8);
       assert.equal(wire.options.length, expectedOptions);
       assert.equal(new Set(wire.options).size, wire.options.length);
-      assert.deepEqual(wire.options, ['A', 'B']);
+      assert.deepEqual(wire.options, [...'ABCDEFG']);
       const parsedState = JSON.parse(wire.state) as {
         task: string;
         languages: string[];
@@ -378,7 +382,7 @@ test('compact Jev handles 0, 1, 8, 16, 40 and 126 candidates deterministically w
         tools: boolean;
         contextDemand: string;
         outputDemand: string;
-        options: Array<{ id: string }>;
+        rows: string[];
       };
       assert.equal(parsedState.task, 'chat');
       assert.deepEqual(parsedState.languages, []);
@@ -387,7 +391,7 @@ test('compact Jev handles 0, 1, 8, 16, 40 and 126 candidates deterministically w
       assert.equal(parsedState.contextDemand, 'low');
       assert.equal(parsedState.outputDemand, 'low');
       assert.deepEqual(
-        parsedState.options.map((option) => option.id),
+        parsedState.rows.map((row) => row.split(' ')[0]),
         wire.options,
       );
       const budget = measureJevPromptBudget({
@@ -465,9 +469,9 @@ test('compact Jev restricts Choice to lowest priority and best fallback tier nev
   assert.equal(calls, 1);
   assert.ok(seen);
   assert.deepEqual(seen.options, ['A', 'B']);
-  const parsedSeen = JSON.parse(seen.state) as { options: Array<{ id: string }> };
+  const parsedSeen = JSON.parse(seen.state) as { rows: string[] };
   assert.deepEqual(
-    parsedSeen.options.map((option) => option.id),
+    parsedSeen.rows.map((row) => row.split(' ')[0]),
     ['A', 'B'],
   );
   assert.ok(!JSON.stringify(seen).includes('later-'));

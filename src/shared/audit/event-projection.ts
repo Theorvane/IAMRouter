@@ -459,7 +459,7 @@ function ownedSelectionOptions(value: unknown): RecordValue {
   for (const entry of optionIdsRaw) {
     if (typeof entry !== 'string' || !JEV_SELECTION_OPTION_ID_PATTERN.test(entry))
       throw new InvalidGatewayAuditEvent();
-    if (optionIds.includes(entry)) throw new InvalidGatewayAuditEvent();
+    if (entry !== String.fromCharCode(65 + optionIds.length)) throw new InvalidGatewayAuditEvent();
     optionIds.push(entry);
   }
   const options = optionsRaw.map(ownedSelectionOptionSnapshot);
@@ -487,8 +487,21 @@ function validateSelectionOptionsContext(
     fallbackReason === 'circuit-open'
   )
     throw new InvalidGatewayAuditEvent();
+  if (
+    source.strategy !== 'jev-research' ||
+    (selectionOptions.selectedIndex !== null &&
+      (fallbackReason !== undefined ||
+        Object.hasOwn(source, 'jevFailureStage') ||
+        source.selection !== 'strategy'))
+  )
+    throw new InvalidGatewayAuditEvent();
   const optionIds = selectionOptions.optionIds;
   const optionCount = Array.isArray(optionIds) ? optionIds.length : -1;
+  if (
+    Object.hasOwn(source, 'shortlist') &&
+    ownedShortlist(source.shortlist).shortlistedCount !== optionCount
+  )
+    throw new InvalidGatewayAuditEvent();
   if (Object.hasOwn(source, 'shortlistCount')) {
     const shortlistCount = optionalShortlistCount(source.shortlistCount);
     if (shortlistCount !== undefined && shortlistCount !== optionCount)

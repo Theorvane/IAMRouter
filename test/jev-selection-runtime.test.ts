@@ -2451,7 +2451,7 @@ test('125 same-group candidates expose a later-account rolling winner in bounded
     assert.equal(finalResult.status === 'invoked' ? finalResult.candidate.id : '', 'm-000');
     assert.deepEqual(contacted.slice(beforeFinal), ['claude/vendor/m-124', 'claude/vendor/m-000']);
     assert.ok(capturedOptions, 'bounded options captured');
-    assert.deepEqual(capturedOptions, ['A', 'B']);
+    assert.deepEqual(capturedOptions, [...'ABCDEF']);
     assert.ok(capturedOptions.length <= 8, String(capturedOptions.length));
     const trace = runtime.trace('req-125-final', true);
     const traceSelection = trace?.jev?.selection;
@@ -2459,8 +2459,15 @@ test('125 same-group candidates expose a later-account rolling winner in bounded
     assert.deepEqual(traceSelection?.version === 3 ? traceSelection.candidateIds : [], [
       'm-124',
       'm-000',
+      'm-001',
+      'm-002',
+      'm-003',
+      'm-004',
     ]);
-    assert.deepEqual(traceSelection?.version === 3 ? traceSelection.optionIds : [], ['A', 'B']);
+    assert.deepEqual(
+      traceSelection?.version === 3 ? traceSelection.optionIds : [],
+      capturedOptions,
+    );
     assert.equal(
       traceSelection?.version === 3 ? traceSelection.options[0]?.candidateId : '',
       'm-124',
@@ -2469,7 +2476,7 @@ test('125 same-group candidates expose a later-account rolling winner in bounded
       traceSelection?.version === 3 ? traceSelection.options[1]?.candidateId : '',
       'm-000',
     );
-    assert.equal(trace?.jev?.selectionOptions?.optionIds.length, 2);
+    assert.equal(trace?.jev?.selectionOptions?.optionIds.length, 6);
     assert.equal(trace?.maxAttempts, 2);
     assert.deepEqual(
       trace?.attempts.map((attempt) => [attempt.candidateId, attempt.providerId]),
@@ -4134,31 +4141,21 @@ test('compact v3 state includes paid and free Google candidates with verified vi
       tools: boolean;
       contextDemand: string;
       outputDemand: string;
-      options: Array<{
-        id: string;
-        taskTier: string;
-        vision: string;
-        localRemaining: string;
-        providerRemaining: string;
-      }>;
+      v: number;
+      cols: string[];
+      rows: string[];
     };
     assert.equal(state.task, 'chat');
     assert.deepEqual(state.languages, ['en']);
     assert.equal(state.needsImage, false);
     assert.equal(state.tools, false);
-    assert.equal(state.options.length, 2);
-    assert.deepEqual(
-      state.options.map((option) => option.id),
-      ['A', 'B'],
-    );
-    assert.deepEqual(
-      state.options.map((option) => option.vision),
-      ['verified', 'verified'],
-    );
-    assert.deepEqual(
-      state.options.map((option) => option.localRemaining),
-      ['high', 'unk'],
-    );
+    assert.equal(state.v, 3);
+    assert.equal(state.rows.length, 2);
+    const column = (key: string) =>
+      state.rows.map((row) => row.split(' ')[state.cols.indexOf(key)]);
+    assert.deepEqual(column('id'), ['A', 'B']);
+    assert.deepEqual(column('vision'), ['verified', 'verified']);
+    assert.deepEqual(column('localRemaining'), ['high', 'unk']);
     for (const forbidden of [
       'google-paid-secret',
       'google-free-secret',

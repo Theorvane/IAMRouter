@@ -816,6 +816,22 @@ test('selectionOptions audit JSON validates version, alignment, enums, skips and
   assert.equal(scanned.jev?.selection?.version === 2 ? scanned.jev.selection.rows.length : -1, 2);
 
   const invalidCases: Record<string, unknown>[] = [
+    { strategy: 'administrator-priority' },
+    {
+      jevCandidateCount: 8,
+      shortlist: { eligibleCount: 8, shortlistedCount: 3, omittedCount: 5, reason: 'state-limit' },
+    },
+    {
+      selection: 'deterministic-fallback',
+      jevFallbackReason: 'timeout',
+      jevFailureStage: 'timeout',
+    },
+    {
+      selection: 'deterministic-fallback',
+      jevFallbackReason: 'jev-error',
+      jevFailureStage: 'transport',
+    },
+    { selectionOptions: { ...valid.selectionOptions, optionIds: ['B', 'A'] } },
     { selectionOptions: { ...valid.selectionOptions, version: 2 } },
     { selectionOptions: { ...valid.selectionOptions, version: 4 } },
     { selectionOptions: { ...valid.selectionOptions, optionIds: ['A'] } },

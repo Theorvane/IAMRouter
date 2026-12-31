@@ -577,6 +577,18 @@ function closedDemand(value: unknown): JevDemandBucket {
   return value === 'low' || value === 'mid' || value === 'high' || value === 'unk' ? value : 'unk';
 }
 
+const SELECTION_COLUMNS = [
+  'taskTier',
+  'speed',
+  'reliability',
+  'estimatedCost',
+  'vision',
+  'localRemaining',
+  'providerRemaining',
+  'room',
+  'warmth',
+] as const;
+
 /** Version 3 compact JSON request state with bounded short-ID options and closed enums. */
 export function renderJevSelectionState(input: {
   readonly task: JevSelectionTask;
@@ -588,16 +600,19 @@ export function renderJevSelectionState(input: {
   readonly options: readonly { readonly id: string; readonly row: JevSelectionRow }[];
 }): string {
   return JSON.stringify({
+    v: JEV_SELECTION_SCHEMA_VERSION,
     task: input.task,
     languages: normalizeJevLanguages(input.languages ?? []),
     needsImage: input.needsImage === true,
     tools: input.tools === true,
     contextDemand: closedDemand(input.contextDemand),
     outputDemand: closedDemand(input.outputDemand),
-    options: input.options.slice(0, MAX_JEV_OPTIONS).map((option) => ({
-      id: option.id,
-      ...selectionOptionSnapshotFromRow(option.row),
-    })),
+    cols: ['id', ...SELECTION_COLUMNS],
+    // Canonical IDs and closed enum values are single words. Share the header across rows.
+    rows: input.options.slice(0, MAX_JEV_OPTIONS).map(({ id, row }) => {
+      const snapshot = selectionOptionSnapshotFromRow(row);
+      return [id, ...SELECTION_COLUMNS.map((column) => snapshot[column])].join(' ');
+    }),
   });
 }
 
@@ -729,7 +744,7 @@ export function normalizeJevSelectionOptions(value: unknown): JevSelectionOption
   const optionIds: string[] = [];
   for (const entry of optionIdsRaw) {
     if (typeof entry !== 'string' || !JEV_SELECTION_OPTION_ID_PATTERN.test(entry)) return undefined;
-    if (optionIds.includes(entry)) return undefined;
+    if (entry !== String.fromCharCode(65 + optionIds.length)) return undefined;
     optionIds.push(entry);
   }
   const options: JevSelectionOptionSnapshot[] = [];

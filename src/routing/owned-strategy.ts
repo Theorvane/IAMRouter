@@ -142,7 +142,7 @@ export interface JevStrategyConfig {
   /** Optional custom administrator rubric; server always prepends the untrusted-evidence guard. */
   readonly question?: string;
   readonly fallbackStrategy?: StageFallbackStrategy;
-  /** Self-service compact wire: concise labels + terse 4-signal KV state, mapped back to exact candidate IDs. */
+  /** Self-service compact wire: canonical labels + versioned JSON state, mapped back to exact candidate IDs. */
   readonly compactChoice?: boolean;
   /** Alias for compactChoice for direct strategy callers. */
   readonly compact?: boolean;
@@ -155,6 +155,7 @@ export interface JevStrategyConfig {
     signal: AbortSignal,
     onHttpStatus?: (status: number) => void,
     onFailureStage?: (stage: JevFailureStage) => void,
+    onDispatch?: () => void,
   ) => Promise<unknown>;
   /** Missing decoder fails closed. The server does not promise a stable success schema. */
   readonly decode?: (response: unknown, options: readonly string[]) => string | undefined;
@@ -1054,7 +1055,6 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
               candidates: selectedCandidates,
               ...(legacyBaseState ?? {}),
             };
-        requestDispatched = true;
         const response = await fetchDecision(
           {
             ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
@@ -1065,6 +1065,9 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           controller.signal,
           noteStatus,
           noteFailureStage,
+          () => {
+            requestDispatched = true;
+          },
         );
         if (failureStage === undefined) failureStage = 'response';
         const latencyMs = Math.max(0, now() - startedAt);

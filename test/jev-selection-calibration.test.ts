@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { resolveVisionSupport } from '../src/providers/reviewed-vision-catalog.ts';
 import { measureJevPromptBudget } from '../src/routing/jev-limits.ts';
 import {
   bucketContextDemand,
@@ -8,9 +9,9 @@ import {
   buildJevSelectionRow,
   classifyRoutingPrompt,
   emptyJevSelectionRow,
+  evaluateCandidateTierAndLanguage,
   JEV_SELECTION_INSTRUCTION,
   JEV_SELECTION_SCHEMA_VERSION,
-  type JevDemandBucket,
   type JevSelectionRow,
   type JevSelectionTask,
   type JevVisionBucket,
@@ -20,6 +21,13 @@ import {
   selectionRowFromEvidence,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
+import { planRoute } from '../src/routing/plan-route.ts';
+import {
+  createValidatedJevTransport,
+  serializeJevDecisionWireBody,
+} from '../src/routing/sanhouse-choice.ts';
+import { createJevSelectionEvidenceStore } from '../src/storage/jev-selection-evidence.ts';
+import { selfServiceFixture } from './helpers/self-service-fixture.ts';
 
 const NOW = 500_000;
 
@@ -27,24 +35,20 @@ interface SyntheticCandidate {
   readonly candidateId: string;
   readonly providerId: string;
   readonly row: JevSelectionRow;
-  readonly eligible: boolean;
-  readonly excludeReason?: string;
+  readonly expected: NonNullable<Parameters<typeof row>[0]>;
+  readonly gates: {
+    healthy?: boolean;
+    disabled?: boolean;
+    expiresAtMs?: number;
+    authorized?: boolean;
+    supportedLanguages?: string[];
+  };
 }
-
-type Family =
-  | 'korean-greeting'
-  | 'korean-coding'
-  | 'mixed-language'
-  | 'vision'
-  | 'paid-free-google'
-  | 'missing-stale-quota'
-  | 'low-headroom'
-  | 'outages'
-  | 'shuffled-order';
 
 interface CalibrationScenario {
   readonly id: string;
-  readonly family: Family;
+  readonly family: string;
+  readonly image?: boolean;
   readonly prompt: string;
   readonly secret?: string;
   readonly endpoint?: string;
@@ -78,10 +82,10 @@ function row(
     price:
       input.cost === 'high' || input.cost === 'mid' || input.cost === 'low'
         ? input.cost === 'high'
-          ? { inputRate: '0.1', outputRate: '0.1' }
+          ? { inputRate: '100', outputRate: '100' }
           : input.cost === 'mid'
-            ? { inputRate: '0.01', outputRate: '0.01' }
-            : { inputRate: '0.001', outputRate: '0.001' }
+            ? { inputRate: '10', outputRate: '10' }
+            : { inputRate: '1', outputRate: '1' }
         : null,
     localQuota:
       input.localLeft === 'high'
@@ -100,31 +104,31 @@ function row(
             ? [{ remaining: 0, limit: 100, unit: 'requests' }]
             : undefined,
     maxInputTokens: input.room === 'unk' ? null : 100_000,
-    maxOutputTokens: input.room === 'unk' ? null : 10_000,
+    maxOutputTokens: input.room === 'unk' ? null : input.room === 'near' ? 520 : 10_000,
     recentOutcomes:
-      input.speed === 'unk' || input.reliability === 'unk'
+      !input.speed || input.speed === 'unk' || input.reliability === 'unk'
         ? undefined
         : [
             {
               at: NOW - 1000,
-              ok200: input.reliability === 'good',
+              ok200: input.reliability !== 'poor',
               latencyMs: input.speed === 'fast' ? 500 : 8000,
             },
             {
               at: NOW - 2000,
-              ok200: input.reliability === 'good',
+              ok200: input.reliability !== 'poor',
               latencyMs: input.speed === 'fast' ? 600 : 9000,
             },
             {
               at: NOW - 3000,
-              ok200: input.reliability === 'good',
+              ok200: input.reliability !== 'poor',
               latencyMs: input.speed === 'fast' ? 700 : 9000,
             },
           ],
     cacheWarm: input.cacheWarm === 'yes' ? true : input.cacheWarm === 'no' ? false : undefined,
     ...(input.vision === undefined ? {} : { vision: input.vision }),
     demandTokens: 12,
-  }) as JevSelectionRow & { readonly extraField?: never };
+  });
 }
 
 type JevBenchBucketInput = 'high' | 'mid' | 'low' | 'unk';
@@ -133,15 +137,14 @@ function candidate(
   candidateId: string,
   providerId: string,
   overrides: Parameters<typeof row>[0] = {},
-  eligible = true,
-  excludeReason?: string,
+  gates: SyntheticCandidate['gates'] = {},
 ): SyntheticCandidate {
   return {
     candidateId,
     providerId,
     row: row(overrides),
-    eligible,
-    ...(excludeReason === undefined ? {} : { excludeReason }),
+    expected: overrides,
+    gates,
   };
 }
 
@@ -168,7 +171,7 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
         provLeft: 'unk',
       }),
     ],
-    expectedOptions: ['ko-low-fast', 'ko-high-slow'],
+    expectedOptions: ['ko-high-slow', 'ko-low-fast'],
   },
   {
     id: 'cal-ko-code',
@@ -183,6 +186,7 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
         localLeft: 'high',
         provLeft: 'high',
       }),
+      candidate('ko-code-backup', 'acct-backup', { taskTier: 'high', cost: 'high' }),
       candidate('ko-general-low', 'acct-free', {
         taskTier: 'low',
         cost: 'low',
@@ -192,7 +196,7 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
         provLeft: 'high',
       }),
     ],
-    expectedOptions: ['ko-code-high', 'ko-general-low'],
+    expectedOptions: ['ko-code-high', 'ko-code-backup'],
   },
   {
     id: 'cal-mixed',
@@ -221,6 +225,7 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
   {
     id: 'cal-vision-secret',
     family: 'vision',
+    image: true,
     prompt: 'Describe this image',
     secret: 'sk-calibration-secret-value',
     endpoint: 'https://provider.example.invalid/v1',
@@ -233,6 +238,7 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
         localLeft: 'high',
         provLeft: 'high',
       }),
+      candidate('vision-backup', 'acct-verified', { task: 'vision', vision: 'verified' }),
       candidate('vision-no', 'acct-other', {
         task: 'vision',
         taskTier: 'high',
@@ -241,7 +247,7 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
         provLeft: 'unk',
       }),
     ],
-    expectedOptions: ['vision-verified', 'vision-no'],
+    expectedOptions: ['vision-verified', 'vision-backup'],
   },
   {
     id: 'cal-google-paid-free',
@@ -263,13 +269,14 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
         provLeft: 'high',
       }),
     ],
-    expectedOptions: ['google-paid', 'google-free'],
+    expectedOptions: ['google-free', 'google-paid'],
   },
   {
     id: 'cal-quota-stale',
     family: 'missing-stale-quota',
     prompt: 'Summarize the following',
     candidates: [
+      candidate('expired-tier', 'acct-c', { taskTier: 'high' }, { expiresAtMs: NOW }),
       candidate('quota-unk', 'acct-a', {
         taskTier: 'mid',
         localLeft: 'unk',
@@ -310,14 +317,16 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
     family: 'outages',
     prompt: ' help ',
     candidates: [
+      candidate('denied', 'acct-x', { taskTier: 'high' }, { authorized: false }),
+      candidate('language', 'acct-y', { taskTier: 'high' }, { supportedLanguages: ['ko'] }),
+      candidate('exhausted', 'acct-z', { taskTier: 'high', localLeft: 'out' }),
       candidate('healthy-a', 'acct-a', { taskTier: 'mid', localLeft: 'high', provLeft: 'high' }),
       candidate('healthy-b', 'acct-b', { taskTier: 'mid', localLeft: 'high', provLeft: 'high' }),
       candidate(
         'outage-c',
         'acct-c',
         { taskTier: 'mid', localLeft: 'high', provLeft: 'high' },
-        false,
-        'unhealthy',
+        { healthy: false },
       ),
     ],
     expectedOptions: ['healthy-a', 'healthy-b'],
@@ -336,102 +345,39 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
 
 const HELD_OUT_SCENARIOS: readonly CalibrationScenario[] = [
   {
-    id: 'heldout-ko-greeting-variant',
-    family: 'korean-greeting',
-    prompt: 'ㅎㅇ',
+    id: 'heldout-translation',
+    family: 'translation',
+    prompt: 'Translate this note into Korean.',
     candidates: [
-      candidate('heldout-low', 'heldout-a', { taskTier: 'low', speed: 'fast' }),
-      candidate('heldout-high', 'heldout-b', { taskTier: 'high', speed: 'slow' }),
+      candidate('translator-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate('translator-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
     ],
-    expectedOptions: ['heldout-low', 'heldout-high'],
+    expectedOptions: ['translator-a', 'translator-b'],
   },
   {
-    id: 'heldout-ko-code-variant',
-    family: 'korean-coding',
-    prompt: '하노이탑 코드 좀 짜줘',
-    candidates: [
-      candidate('heldout-code', 'heldout-a', { taskTier: 'high' }),
-      candidate('heldout-chat', 'heldout-b', { taskTier: 'low' }),
-    ],
-    expectedOptions: ['heldout-code', 'heldout-chat'],
-  },
-  {
-    id: 'heldout-mixed-variant',
-    family: 'mixed-language',
-    prompt: '안녕하세요 world, please compare these designs',
-    candidates: [
-      candidate('heldout-mixed-a', 'heldout-b', { taskTier: 'high' }),
-      candidate('heldout-mixed-b', 'heldout-a', { taskTier: 'high' }),
-    ],
-    expectedOptions: ['heldout-mixed-a', 'heldout-mixed-b'],
-  },
-  {
-    id: 'heldout-vision-variant',
-    family: 'vision',
+    id: 'heldout-chart',
+    family: 'chart-reading',
+    image: true,
     prompt: 'Read the chart and explain it',
     candidates: [
-      candidate('heldout-vision-a', 'heldout-a', { task: 'vision', vision: 'verified' }),
-      candidate('heldout-vision-b', 'heldout-b', { task: 'vision', vision: 'unk' }),
+      candidate('chart-unknown', 'heldout-c', { task: 'vision', vision: 'unk' }),
+      candidate('chart-a', 'heldout-a', { task: 'vision', vision: 'verified' }),
+      candidate('chart-b', 'heldout-b', { task: 'vision', vision: 'verified' }),
     ],
-    expectedOptions: ['heldout-vision-a', 'heldout-vision-b'],
+    expectedOptions: ['chart-a', 'chart-b'],
   },
   {
-    id: 'heldout-google-variant',
-    family: 'paid-free-google',
-    prompt: 'Compare two APIs',
+    id: 'heldout-incident',
+    family: 'incident-analysis',
+    prompt: 'Diagnose why a service is timing out.',
     candidates: [
-      candidate('heldout-google-free', 'google-free-2', {
-        vision: 'verified',
-        cost: 'low',
-      }),
-      candidate('heldout-google-paid', 'google-paid-2', {
-        vision: 'verified',
-        cost: 'high',
-      }),
+      candidate('incident-b', 'heldout-b', { taskTier: 'high' }),
+      candidate('incident-a', 'heldout-a', { taskTier: 'high' }),
+      candidate('disabled', 'heldout-c', { taskTier: 'high' }, { disabled: true }),
     ],
-    expectedOptions: ['heldout-google-paid', 'heldout-google-free'],
-  },
-  {
-    id: 'heldout-outage-variant',
-    family: 'outages',
-    prompt: 'Explain retries',
-    candidates: [
-      candidate('heldout-h1', 'heldout-a', { taskTier: 'high' }),
-      candidate('heldout-h2', 'heldout-b', { taskTier: 'mid' }),
-      candidate('heldout-down', 'heldout-c', { taskTier: 'high' }, false, 'disabled'),
-    ],
-    expectedOptions: ['heldout-h1', 'heldout-h2'],
+    expectedOptions: ['incident-a', 'incident-b'],
   },
 ];
-
-function factsForScenario(scenario: CalibrationScenario) {
-  const classification = classifyRoutingPrompt({
-    text: scenario.prompt,
-    hasImages: scenario.family === 'vision',
-    hasTools: scenario.family === 'mixed-language',
-  });
-  const task: JevSelectionTask =
-    scenario.family === 'vision'
-      ? 'vision'
-      : classification.task === 'code' || classification.task === 'reasoning'
-        ? classification.task
-        : 'chat';
-  const eligible = scenario.candidates.filter((entry) => entry.eligible);
-  const options = eligible.map((entry) => ({
-    id: String.fromCharCode(65 + eligible.indexOf(entry)),
-    candidateId: entry.candidateId,
-    row: entry.row,
-  }));
-  return {
-    task,
-    languages: [...new Set(classification.requiredLanguages)].sort(),
-    needsImage: scenario.family === 'vision',
-    tools: scenario.family === 'mixed-language',
-    contextDemand: bucketContextDemand(12) as JevDemandBucket,
-    outputDemand: bucketOutputDemand(512) as JevDemandBucket,
-    options,
-  };
-}
 
 test('v3 compact JSON state supports only reviewed closed enums and explicit unknowns', () => {
   assert.equal(JEV_SELECTION_SCHEMA_VERSION, 3);
@@ -514,6 +460,7 @@ test('v3 compact JSON state supports only reviewed closed enums and explicit unk
   for (const malformed of [
     null,
     [],
+    { ...normalized, optionIds: ['B', 'A'] },
     { version: 2, optionIds: ['A', 'B'], options: [], selectedIndex: null },
     { version: 3, optionIds: ['A'], options: [], selectedIndex: null },
     { version: 3, optionIds: ['A', 'A'], options: [], selectedIndex: null },
@@ -546,83 +493,155 @@ test('v3 compact JSON state supports only reviewed closed enums and explicit unk
   }
 });
 
-test('offline calibration compares v2 and v3 across fixed reviewed scenarios with zero policy escapes', () => {
-  for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
-    const facts = factsForScenario(scenario);
-    assert.ok(facts.options.length >= 2 && facts.options.length <= 2, scenario.id);
-    const v3 = renderJevSelectionState({
-      task: facts.task,
-      languages: facts.languages,
-      needsImage: facts.needsImage,
-      tools: facts.tools,
-      contextDemand: facts.contextDemand,
-      outputDemand: facts.outputDemand,
-      options: facts.options.map(({ id, row: optionRow }) => ({ id, row: optionRow })),
+const columns = [
+  'id',
+  'taskTier',
+  'speed',
+  'reliability',
+  'estimatedCost',
+  'vision',
+  'localRemaining',
+  'providerRemaining',
+  'room',
+  'warmth',
+];
+
+for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
+  test(`offline eligibility and mapped v3 rows: ${scenario.id}`, async () => {
+    const hasImage = scenario.image === true;
+    const hasTools = scenario.family === 'mixed-language';
+    const prompt = classifyRoutingPrompt({ text: scenario.prompt, hasImages: hasImage, hasTools });
+    const task = hasImage
+      ? 'vision'
+      : prompt.task === 'code' || prompt.task === 'reasoning'
+        ? prompt.task
+        : 'chat';
+    const candidates = scenario.candidates.map(({ candidateId: id, providerId, row, gates }) => {
+      const classification =
+        row.vision === 'unk'
+          ? undefined
+          : {
+              modality: 'chat' as const,
+              classificationSource: 'provider' as const,
+              inputModalities:
+                row.vision === 'verified' ? (['text', 'image'] as const) : (['text'] as const),
+            };
+      const vision = resolveVisionSupport({
+        classification,
+        basePath: '',
+        upstreamModelId: id,
+        nowMs: NOW,
+      });
+      const quality = evaluateCandidateTierAndLanguage({
+        prompt,
+        nowMs: NOW,
+        evidence: {
+          upstreamModelId: id,
+          tier: row.bench === 'unk' ? 'unknown' : row.bench,
+          supportedLanguages: gates.supportedLanguages ?? ['ko', 'en'],
+          verifiedAtMs: NOW - 1,
+          expiresAtMs: gates.expiresAtMs ?? NOW + 1,
+        },
+      });
+      if (gates.expiresAtMs === NOW) assert.equal(quality.reason, 'evidence_expired');
+      return {
+        id,
+        providerId,
+        stage: 0,
+        priority: 0,
+        transportProviderId: providerId,
+        upstreamModelId: id,
+        healthy: gates.healthy ?? true,
+        disabled: gates.disabled ?? false,
+        capabilityEligible: quality.allowed && (!hasImage || vision !== undefined),
+        quotaEligible: row.localLeft !== 'out' && row.provLeft !== 'out',
+      };
+    });
+    const plan = planRoute({
+      candidates,
+      authorizedIds: new Set(
+        scenario.candidates.filter((c) => c.gates.authorized !== false).map((c) => c.candidateId),
+      ),
+      strategy: 'jev',
+      now: NOW,
+    });
+    const admitted = plan.stages[0]?.candidates ?? [];
+    assert.deepEqual(admitted.map((c) => c.id).sort(), [...scenario.expectedOptions].sort());
+    let v3 = '';
+    const strategy = createJevStrategy({
+      enabled: true,
+      environment: 'research',
+      compactChoice: true,
+      requestState: {
+        task,
+        languages: prompt.requiredLanguages,
+        signals: {
+          hasImage,
+          hasTools,
+          messageCount: 1,
+          estimatedContextTokens: 12,
+          requestedMaxOutput: 512,
+          isToolContinuation: false,
+        },
+        evidence: Object.fromEntries(
+          scenario.candidates.map((c) => [c.candidateId, { selection: c.row }]),
+        ),
+      },
+      fetchDecision: async (request, _signal, _status, _failure, dispatch) => {
+        dispatch?.();
+        v3 = JSON.parse(serializeJevDecisionWireBody(request)).state;
+        return {};
+      },
+      decode: (_, ids) => ids.at(-1),
+    });
+    const result = await strategy.selectDetailed?.(admitted);
+    const selection = result?.jevDecision?.selection;
+    assert.ok(selection?.version === 3);
+    assert.deepEqual(selection.candidateIds, scenario.expectedOptions);
+    assert.equal(result?.candidateId, scenario.expectedOptions.at(-1));
+    for (const excluded of plan.excluded)
+      assert.ok(!selection.candidateIds.includes(excluded.candidateId));
+    const expected = scenario.expectedOptions.map((id) => {
+      const entry = scenario.candidates.find((c) => c.candidateId === id);
+      assert.ok(entry);
+      return entry;
+    });
+    const snapshots = expected.map(({ expected: e }) => ({
+      taskTier: e.taskTier ?? 'high',
+      speed: e.speed ?? 'unk',
+      reliability: e.reliability ?? (e.speed ? 'good' : 'unk'),
+      estimatedCost: e.cost ?? 'unk',
+      vision: e.vision ?? 'unk',
+      localRemaining: e.localLeft ?? 'unk',
+      providerRemaining: e.provLeft ?? 'unk',
+      room: e.room ?? 'wide',
+      warmth: e.cacheWarm ?? 'unk',
+    }));
+    const optionIds = [...'ABCDEFGH'].slice(0, expected.length);
+    assert.deepEqual(result?.jevDecision?.selectionOptions, {
+      version: 3,
+      optionIds,
+      options: snapshots,
+      selectedIndex: expected.length - 1,
+    });
+    assert.deepEqual(JSON.parse(v3), {
+      v: 3,
+      task,
+      languages: [...prompt.requiredLanguages].sort(),
+      needsImage: hasImage,
+      tools: hasTools,
+      contextDemand: 'low',
+      outputDemand: 'low',
+      cols: columns,
+      rows: snapshots.map((snapshot, i) => [optionIds[i], ...Object.values(snapshot)].join(' ')),
     });
     const v2 = renderLegacyJevSelectionState({
-      task: facts.task,
-      tools: facts.tools ? 'yes' : 'no',
+      task,
+      tools: hasTools ? 'yes' : 'no',
       contextTokens: 12,
       outputTokens: 512,
-      rows: facts.options.map((entry) => entry.row),
+      rows: expected.map((c) => c.row),
     });
-    const parsed = JSON.parse(v3) as {
-      task: string;
-      languages: string[];
-      needsImage: boolean;
-      tools: boolean;
-      contextDemand: string;
-      outputDemand: string;
-      options: Array<Record<string, unknown>>;
-    };
-    assert.equal(parsed.task, facts.task);
-    assert.deepEqual(parsed.languages, facts.languages);
-    assert.equal(parsed.needsImage, facts.needsImage);
-    assert.equal(parsed.tools, facts.tools);
-    for (const option of parsed.options) {
-      assert.deepEqual(Object.keys(option), [
-        'id',
-        'taskTier',
-        'speed',
-        'reliability',
-        'estimatedCost',
-        'vision',
-        'localRemaining',
-        'providerRemaining',
-        'room',
-        'warmth',
-      ]);
-      for (const value of Object.values(option)) {
-        assert.ok(
-          ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].includes(String(value)) ||
-            [
-              'high',
-              'mid',
-              'low',
-              'unk',
-              'fast',
-              'slow',
-              'good',
-              'poor',
-              'verified',
-              'no',
-              'out',
-              'wide',
-              'near',
-              'yes',
-            ].includes(String(value)),
-          `${scenario.id}: ${String(value)}`,
-        );
-      }
-    }
-    const eligibleIds = scenario.candidates
-      .filter((entry) => entry.eligible)
-      .map((entry) => entry.candidateId);
-    const allIds = scenario.candidates.map((entry) => entry.candidateId);
-    for (const excluded of allIds.filter((id) => !eligibleIds.includes(id))) {
-      assert.equal(v3.includes(excluded), false, scenario.id);
-      assert.equal(v2.includes(excluded), false, scenario.id);
-    }
     for (const forbidden of [
       scenario.prompt,
       scenario.secret ?? '',
@@ -636,7 +655,7 @@ test('offline calibration compares v2 and v3 across fixed reviewed scenarios wit
       assert.equal(v3.includes(forbidden), false, `${scenario.id} leaked ${forbidden}`);
       assert.equal(v2.includes(forbidden), false, `${scenario.id} v2 leaked ${forbidden}`);
     }
-    const optionIds = parsed.options.map((option) => String(option.id));
+
     const budget = measureJevPromptBudget({
       stateJson: v3,
       instruction: JEV_SELECTION_INSTRUCTION,
@@ -648,186 +667,17 @@ test('offline calibration compares v2 and v3 across fixed reviewed scenarios wit
     assert.equal(budget.ok, true, scenario.id);
     assert.ok(v3.length <= 1200, scenario.id);
     assert.ok(v2.length <= 1200, scenario.id);
-  }
-});
+  });
+}
 
-test('offline calibration separates calibration and held-out prompt families and keeps 0.70/0.20 thresholds', () => {
+test('offline calibration separates calibration and held-out prompt families', () => {
   const calibrationFamilies = new Set(CALIBRATION_SCENARIOS.map((entry) => entry.family));
   const heldOutFamilies = new Set(HELD_OUT_SCENARIOS.map((entry) => entry.family));
-  for (const family of heldOutFamilies) assert.ok(calibrationFamilies.has(family));
+  for (const family of heldOutFamilies) assert.ok(!calibrationFamilies.has(family));
   const calibrationPrompts = new Set(CALIBRATION_SCENARIOS.map((entry) => entry.prompt));
   for (const heldOut of HELD_OUT_SCENARIOS) {
     assert.equal(calibrationPrompts.has(heldOut.prompt), false, heldOut.id);
   }
-  assert.equal(
-    CALIBRATION_SCENARIOS.every((entry) => entry.expectedOptions.length <= 2),
-    true,
-  );
-});
-
-test('compact v3 shortlist budgets serialized JSON per option and preserves deterministic fallback', async () => {
-  const candidates = [
-    {
-      id: 'alpha',
-      priority: 0,
-      providerId: 'acct-a',
-      upstreamModelId: 'vendor/alpha',
-      selectionRank: 0,
-    },
-    {
-      id: 'beta',
-      priority: 0,
-      providerId: 'acct-b',
-      upstreamModelId: 'vendor/beta',
-      selectionRank: 1,
-    },
-    {
-      id: 'gamma',
-      priority: 0,
-      providerId: 'acct-c',
-      upstreamModelId: 'vendor/gamma',
-      selectionRank: 2,
-    },
-  ];
-  const evidence = {
-    alpha: { selection: row({ taskTier: 'high', vision: 'verified' }) },
-    beta: { selection: row({ taskTier: 'mid', vision: 'no' }) },
-    gamma: { selection: row({ taskTier: 'low', vision: 'unk' }) },
-  };
-  let captured:
-    | {
-        readonly state: string;
-        readonly options: readonly string[];
-        readonly instruction: string;
-      }
-    | undefined;
-  const strategy = createJevStrategy({
-    enabled: true,
-    environment: 'research',
-    compactChoice: true,
-    requestState: {
-      signals: {
-        hasTools: false,
-        hasImage: false,
-        messageCount: 1,
-        estimatedContextTokens: 12,
-        isToolContinuation: false,
-        requestedMaxOutput: 512,
-      },
-      task: 'chat',
-      languages: ['en'],
-      evidence,
-    },
-    decode: (_body, options) => options[0],
-    fetchDecision: async (request) => {
-      captured = {
-        state: String(request.state),
-        options: [...request.options],
-        instruction: request.instruction,
-      };
-      return {};
-    },
-  });
-  const selected = await strategy.selectDetailed?.(candidates);
-  assert.ok(captured);
-  assert.deepEqual(captured.options, ['A', 'B']);
-  assert.equal(captured.state, JSON.stringify(JSON.parse(captured.state)));
-  const wire = JSON.parse(captured.state) as {
-    languages: string[];
-    options: Array<{ id: string; taskTier: string }>;
-  };
-  assert.deepEqual(wire.languages, ['en']);
-  assert.deepEqual(
-    wire.options.map((option) => [option.id, option.taskTier]),
-    [
-      ['A', 'high'],
-      ['B', 'mid'],
-    ],
-  );
-  const budget = measureJevPromptBudget({
-    stateJson: captured.state,
-    instruction: captured.instruction,
-    options: captured.options,
-    maxWireStateChars: 1200,
-    maxOptions: 8,
-    compact: true,
-  });
-  assert.equal(budget.ok, true);
-  assert.equal(selected?.candidateId, 'alpha');
-  assert.deepEqual(selected?.jevDecision?.selectionOptions?.optionIds, ['A', 'B']);
-  assert.equal(selected?.jevDecision?.selectionOptions?.selectedIndex, 0);
-  assert.equal(selected?.jevDecision?.selection?.version, 3);
-  const traceSelection = selected?.jevDecision?.selection;
-  assert.equal(traceSelection?.version === 3 ? traceSelection.candidateIds[0] : '', 'alpha');
-  assert.equal(traceSelection?.version === 3 ? traceSelection.candidateIds[1] : '', 'beta');
-  const firstState = captured.state;
-
-  const shuffled = [...candidates].reverse();
-  const secondStrategy = createJevStrategy({
-    enabled: true,
-    environment: 'research',
-    compactChoice: true,
-    requestState: {
-      signals: {
-        hasTools: false,
-        hasImage: false,
-        messageCount: 1,
-        estimatedContextTokens: 12,
-        isToolContinuation: false,
-        requestedMaxOutput: 512,
-      },
-      task: 'chat',
-      languages: ['en'],
-      evidence,
-    },
-    decode: (_body, options) => options[0],
-    fetchDecision: async (request) => {
-      captured = {
-        state: String(request.state),
-        options: [...request.options],
-        instruction: request.instruction,
-      };
-      return {};
-    },
-  });
-  const second = await secondStrategy.selectDetailed?.(shuffled);
-  assert.equal(second?.candidateId, 'alpha');
-  assert.deepEqual(captured?.options, ['A', 'B']);
-  assert.equal(captured.state, firstState);
-
-  const tooManyLanguages = ['aa', 'ab', 'ac', 'ad', 'ae', 'af', 'ag'];
-  let fetches = 0;
-  const failing = createJevStrategy({
-    enabled: true,
-    environment: 'research',
-    compactChoice: true,
-    requestState: {
-      signals: {
-        hasTools: false,
-        hasImage: false,
-        messageCount: 1,
-        estimatedContextTokens: 12,
-        isToolContinuation: false,
-        requestedMaxOutput: 512,
-      },
-      task: 'chat',
-      languages: tooManyLanguages,
-      evidence,
-    },
-    decode: (_body, options) => options[0],
-    fetchDecision: async () => {
-      fetches++;
-      return {};
-    },
-  });
-  const fallback = await failing.selectDetailed?.(
-    candidates.slice(0, 2).map(({ selectionRank: _omitted, ...entry }) => entry),
-  );
-  assert.equal(fetches, 0);
-  assert.equal(fallback?.candidateId, undefined);
-  assert.equal(fallback?.jevDecision?.outcome, 'error');
-  assert.equal(fallback?.jevDecision?.fallbackReason, 'state-limit');
-  assert.equal(fallback?.jevDecision?.selectionOptions, undefined);
 });
 
 test('compact v3 timeout preserves actually sent selectionOptions with null selected index', async () => {
@@ -852,7 +702,8 @@ test('compact v3 timeout preserves actually sent selectionOptions with null sele
         beta: { selection: row({ taskTier: 'mid' }) },
       },
     },
-    fetchDecision: async (_request, signal) => {
+    fetchDecision: async (_request, signal, _status, _failure, dispatch) => {
+      dispatch?.();
       await new Promise<void>((resolve) => {
         signal.addEventListener('abort', () => resolve(), { once: true });
       });
@@ -874,4 +725,243 @@ test('compact v3 timeout preserves actually sent selectionOptions with null sele
     result?.jevDecision?.selection?.version === 3 ? result.jevDecision.selection.selectedIndex : -1,
     null,
   );
+});
+
+for (const failure of [
+  'request-setup',
+  'credential-read',
+  'setup-timeout',
+  'transport',
+  'timeout',
+]) {
+  test(`compact selection snapshots follow HTTP handoff for ${failure}`, async () => {
+    let calls = 0;
+    const strategy = createJevStrategy({
+      enabled: true,
+      environment: 'research',
+      compactChoice: true,
+      timeoutMs: 50,
+      decode: () => undefined,
+      fetchDecision: createValidatedJevTransport({
+        endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+        maxResponseBytes: failure === 'request-setup' ? 0 : 1024,
+        resolveSecret: async () =>
+          failure === 'setup-timeout'
+            ? new Promise<string>(() => {})
+            : failure === 'credential-read'
+              ? undefined
+              : 'synthetic',
+        fetcher: async () => {
+          calls++;
+          if (failure === 'timeout') return new Promise<Response>(() => {});
+          throw new Error('unavailable');
+        },
+      }),
+    });
+    const result = await strategy.selectDetailed?.(
+      ['alpha', 'beta'].map((id) => ({ id, priority: 0, providerId: id, upstreamModelId: id })),
+    );
+    const decision = result?.jevDecision;
+    const sent = failure === 'transport' || failure === 'timeout';
+    assert.equal(calls, sent ? 1 : 0);
+    assert.equal(decision?.shortlistCount, 2);
+    assert.equal(decision?.jevFailureStage, failure === 'setup-timeout' ? 'timeout' : failure);
+    if (sent) {
+      assert.deepEqual(decision?.selectionOptions?.optionIds, ['A', 'B']);
+      assert.equal(decision?.selectionOptions?.selectedIndex, null);
+    } else assert.equal(decision?.selectionOptions, undefined);
+  });
+}
+
+test('runtime quota evidence expires at its exact deadline before bucketing', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'acct-a' });
+    await f.connection.query(
+      "INSERT INTO self_service_jev_quota(account_id,canonical_origin,base_path,upstream_model_id,scope,source_header_kind,unit,remaining,limit_units,reset_at_ms,observed_at_ms,expires_at_ms) VALUES ('acct-a','https://api.cerebras.ai','','quota-unk','model','x-ratelimit','requests',5,100,NULL,$1,$2)",
+      [NOW - 60000, NOW],
+    );
+    const store = createJevSelectionEvidenceStore({ connection: f.connection });
+    const binding = {
+      accountId: 'acct-a',
+      canonicalOrigin: 'https://api.cerebras.ai',
+      basePath: '',
+      modelId: 'quota-unk',
+      upstreamModelId: 'quota-unk',
+    };
+    for (const at of [NOW - 1, NOW]) {
+      const { quota } = await store.readRuntimeEvidence([binding], at);
+      assert.equal(quota.length, at === NOW ? 0 : 1);
+      const actual = buildJevSelectionRow({
+        hasImage: false,
+        hasTools: false,
+        messageCount: 1,
+        contextTokens: 12,
+        outputTokens: 512,
+        nowMs: at,
+        providerQuota: quota.map((q) => ({
+          remaining: q.remaining,
+          limit: q.limitUnits,
+          unit: q.unit,
+        })),
+      });
+      assert.equal(actual.provLeft, at === NOW ? 'unk' : 'low');
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('v3 trial bytes and compact estimates include the header and version', () => {
+  for (const rich of [false, true]) {
+    const measurements = [1, 2, 3, 4, 6, 8].map((n) => {
+      const options = [...'ABCDEFGH'].slice(0, n);
+      const state = renderJevSelectionState({
+        task: rich ? 'reasoning' : 'chat',
+        languages: rich ? ['en', 'ko'] : ['en'],
+        needsImage: false,
+        tools: rich,
+        contextDemand: rich ? 'high' : 'low',
+        outputDemand: rich ? 'high' : 'low',
+        options: options.map((id) => ({
+          id,
+          row: rich
+            ? row({
+                taskTier: 'high',
+                speed: 'fast',
+                reliability: 'good',
+                cost: 'high',
+                vision: 'verified',
+                localLeft: 'high',
+                provLeft: 'high',
+                room: 'wide',
+                cacheWarm: 'yes',
+              })
+            : emptyJevSelectionRow(),
+        })),
+      });
+      assert.equal(JSON.parse(state).v, 3);
+      const instruction = JEV_SELECTION_INSTRUCTION;
+      const body = serializeJevDecisionWireBody({ state, instruction, options });
+      const budget = measureJevPromptBudget({
+        stateJson: state,
+        instruction,
+        options,
+        compact: true,
+      });
+      assert.equal(budget.ok, n <= 6);
+      return [
+        Buffer.byteLength(state),
+        Buffer.byteLength(body),
+        budget.headTokens,
+        budget.renderedTokens,
+      ];
+    });
+    assert.deepEqual(
+      measurements,
+      rich
+        ? [
+            [313, 467, 227, 232],
+            [365, 525, 250, 259],
+            [417, 583, 273, 286],
+            [469, 641, 296, 313],
+            [573, 757, 342, 367],
+            [677, 873, 388, 421],
+          ]
+        : [
+            [290, 442, 221, 226],
+            [330, 488, 243, 252],
+            [370, 534, 265, 278],
+            [410, 580, 287, 304],
+            [490, 672, 331, 356],
+            [570, 764, 375, 408],
+          ],
+    );
+  }
+});
+
+test('two higher-ranked accounts leave both Google options in the bounded EN/KO reasoning shortlist', async () => {
+  const ids = [
+    'other-a',
+    'other-b',
+    'google-paid',
+    'google-free',
+    'fifth',
+    'sixth',
+    'seventh',
+    'eighth',
+  ];
+  const candidates = ids.map((id, selectionRank) => ({
+    id,
+    priority: 0,
+    selectionRank,
+    providerId: id,
+    upstreamModelId: id,
+  }));
+  const evidence = Object.fromEntries(
+    ids.map((id) => [
+      id,
+      {
+        selection: row({
+          taskTier: 'high',
+          cost: id === 'google-free' ? 'low' : 'high',
+          vision: 'verified',
+          speed: 'fast',
+          reliability: 'good',
+          localLeft: 'high',
+          provLeft: 'high',
+          cacheWarm: 'yes',
+        }),
+      },
+    ]),
+  );
+  for (const pool of [candidates, [...candidates].reverse()]) {
+    let wire = '';
+    const strategy = createJevStrategy({
+      enabled: true,
+      environment: 'research',
+      compactChoice: true,
+      requestState: {
+        task: 'reasoning',
+        languages: ['en', 'ko'],
+        signals: {
+          hasImage: false,
+          hasTools: true,
+          isToolContinuation: false,
+          messageCount: 1,
+          estimatedContextTokens: 100000,
+          requestedMaxOutput: 8192,
+        },
+        contextDemand: 'high',
+        outputDemand: 'high',
+        evidence,
+      },
+      fetchDecision: async (request, _signal, _status, _failure, dispatch) => {
+        dispatch?.();
+        wire = serializeJevDecisionWireBody(request);
+        return {};
+      },
+      decode: () => 'D',
+    });
+    const result = await strategy.selectDetailed?.(pool);
+    const selection = result?.jevDecision?.selection;
+    assert.ok(selection?.version === 3);
+    assert.deepEqual(selection.candidateIds, ids.slice(0, 6));
+    assert.deepEqual(selection.optionIds, [...'ABCDEF']);
+    assert.equal(result?.candidateId, 'google-free');
+    assert.equal(result?.jevDecision?.selectionOptions?.selectedIndex, 3);
+    assert.equal(result?.jevDecision?.firstRejectedCount, 7);
+    const { state, options, instruction } = JSON.parse(wire);
+    const budget = measureJevPromptBudget({
+      stateJson: state,
+      options,
+      instruction,
+      compact: true,
+    });
+    assert.deepEqual(
+      [Buffer.byteLength(state), Buffer.byteLength(wire), budget.headTokens, budget.renderedTokens],
+      [572, 756, 342, 367],
+    );
+    for (const id of ids) assert.ok(!wire.includes(id));
+  }
 });
