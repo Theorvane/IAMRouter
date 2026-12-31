@@ -413,6 +413,105 @@ function optionalJevFailureStage(value: unknown): JevFailureStage | undefined {
 
 const JEV_BUDGET_CAPS = ['state-chars', 'head', 'rendered', 'options'] as const;
 const JEV_JUDGMENT_OUTCOMES = ['answered', 'service_error_only', 'unknown'] as const;
+const JEV_SELECTION_OPTION_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,15}$/u;
+const JEV_SELECTION_SNAPSHOT_KEYS = [
+  'taskTier',
+  'speed',
+  'reliability',
+  'estimatedCost',
+  'vision',
+  'localRemaining',
+  'providerRemaining',
+  'room',
+  'warmth',
+] as const;
+const JEV_TASK_TIERS = ['high', 'mid', 'low', 'unk'] as const;
+const JEV_SPEED_BUCKETS = ['fast', 'slow', 'unk'] as const;
+const JEV_RELIABILITY_BUCKETS = ['good', 'poor', 'unk'] as const;
+const JEV_COST_BUCKETS = ['low', 'mid', 'high', 'unk'] as const;
+const JEV_VISION_BUCKETS = ['verified', 'no', 'unk'] as const;
+const JEV_LEFT_BUCKETS = ['high', 'low', 'out', 'unk'] as const;
+const JEV_ROOM_BUCKETS = ['wide', 'near', 'unk'] as const;
+const JEV_WARMTH_BUCKETS = ['yes', 'no', 'unk'] as const;
+
+function ownedSelectionOptionSnapshot(value: unknown): RecordValue {
+  const input = ownedFields(value, JEV_SELECTION_SNAPSHOT_KEYS);
+  return {
+    taskTier: oneOf(input.taskTier, JEV_TASK_TIERS),
+    speed: oneOf(input.speed, JEV_SPEED_BUCKETS),
+    reliability: oneOf(input.reliability, JEV_RELIABILITY_BUCKETS),
+    estimatedCost: oneOf(input.estimatedCost, JEV_COST_BUCKETS),
+    vision: oneOf(input.vision, JEV_VISION_BUCKETS),
+    localRemaining: oneOf(input.localRemaining, JEV_LEFT_BUCKETS),
+    providerRemaining: oneOf(input.providerRemaining, JEV_LEFT_BUCKETS),
+    room: oneOf(input.room, JEV_ROOM_BUCKETS),
+    warmth: oneOf(input.warmth, JEV_WARMTH_BUCKETS),
+  };
+}
+
+function ownedSelectionOptions(value: unknown): RecordValue {
+  const input = ownedFields(value, ['version', 'optionIds', 'options', 'selectedIndex']);
+  if (input.version !== 3) throw new InvalidGatewayAuditEvent();
+  const optionIdsRaw = ownedArray(input.optionIds, 2, MAX_JEV_OPTIONS);
+  const optionsRaw = ownedArray(input.options, 2, MAX_JEV_OPTIONS);
+  if (optionIdsRaw.length !== optionsRaw.length) throw new InvalidGatewayAuditEvent();
+  const optionIds: string[] = [];
+  for (const entry of optionIdsRaw) {
+    if (typeof entry !== 'string' || !JEV_SELECTION_OPTION_ID_PATTERN.test(entry))
+      throw new InvalidGatewayAuditEvent();
+    if (entry !== String.fromCharCode(65 + optionIds.length)) throw new InvalidGatewayAuditEvent();
+    optionIds.push(entry);
+  }
+  const options = optionsRaw.map(ownedSelectionOptionSnapshot);
+  const selectedIndexRaw = input.selectedIndex;
+  let selectedIndex: number | null;
+  if (selectedIndexRaw === null) selectedIndex = null;
+  else {
+    selectedIndex = count(selectedIndexRaw);
+    if (selectedIndex >= optionIds.length) throw new InvalidGatewayAuditEvent();
+  }
+  return { version: 3, optionIds, options, selectedIndex };
+}
+
+function validateSelectionOptionsContext(
+  source: Record<string, unknown>,
+  selectionOptions: RecordValue,
+): void {
+  const fallbackReason = Object.hasOwn(source, 'jevFallbackReason')
+    ? source.jevFallbackReason
+    : undefined;
+  if (
+    fallbackReason === 'single-candidate' ||
+    fallbackReason === 'tool-continuation' ||
+    fallbackReason === 'disabled' ||
+    fallbackReason === 'circuit-open'
+  )
+    throw new InvalidGatewayAuditEvent();
+  if (
+    source.strategy !== 'jev-research' ||
+    (selectionOptions.selectedIndex !== null &&
+      (fallbackReason !== undefined ||
+        Object.hasOwn(source, 'jevFailureStage') ||
+        source.selection !== 'strategy'))
+  )
+    throw new InvalidGatewayAuditEvent();
+  const optionIds = selectionOptions.optionIds;
+  const optionCount = Array.isArray(optionIds) ? optionIds.length : -1;
+  if (
+    Object.hasOwn(source, 'shortlist') &&
+    ownedShortlist(source.shortlist).shortlistedCount !== optionCount
+  )
+    throw new InvalidGatewayAuditEvent();
+  if (Object.hasOwn(source, 'shortlistCount')) {
+    const shortlistCount = optionalShortlistCount(source.shortlistCount);
+    if (shortlistCount !== undefined && shortlistCount !== optionCount)
+      throw new InvalidGatewayAuditEvent();
+  }
+  if (Object.hasOwn(source, 'jevCandidateCount')) {
+    const candidateCount = count(source.jevCandidateCount);
+    if (candidateCount < optionCount) throw new InvalidGatewayAuditEvent();
+  }
+}
 
 function ownedJevJudgment(value: unknown): RecordValue {
   const input = record(value);
@@ -517,6 +616,7 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
       'jevCandidateCount',
       'shortlistCount',
       'jevFailureStage',
+      'selectionOptions',
     ] as const;
     const optionalKeys = optionalNames.filter((key) => Object.hasOwn(input, key));
     ownedFields(value, [
@@ -557,6 +657,10 @@ export function validateOwnedAuditDetails(kind: unknown, value: unknown): void {
       )
         throw new InvalidGatewayAuditEvent();
     }
+    if (Object.hasOwn(input, 'selectionOptions')) {
+      const selectionOptions = ownedSelectionOptions(input.selectionOptions);
+      validateSelectionOptionsContext(input, selectionOptions);
+    }
   } else if (kind === 'owned-denied') ownedFields(value, ['routeVersion', 'modelAlias', 'reason']);
 }
 
@@ -585,6 +689,7 @@ function ownedDetails(event: RecordValue): RecordValue {
     'jevCandidateCount',
     'shortlistCount',
     'jevFailureStage',
+    'selectionOptions',
   ] as const;
   const selectionOptional =
     event.kind === 'owned-selection'
@@ -671,6 +776,12 @@ function ownedDetails(event: RecordValue): RecordValue {
       ...(Object.hasOwn(event, 'jevFailureStage')
         ? { jevFailureStage: optionalJevFailureStage(event.jevFailureStage) }
         : {}),
+      ...(() => {
+        if (!Object.hasOwn(event, 'selectionOptions')) return {};
+        const selectionOptions = ownedSelectionOptions(event.selectionOptions);
+        validateSelectionOptionsContext(event, selectionOptions);
+        return { selectionOptions };
+      })(),
     };
   }
   return {

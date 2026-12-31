@@ -946,7 +946,19 @@ test('large Jev routes shortlist deterministically in priority order, retain ful
           state: string;
         };
         seenPayloads.push({ options: parsed.options, stateLen: parsed.state.length });
-        return new Response('{}');
+        if (network === 1) return new Response('{}');
+        return Response.json({
+          license: 'CC-BY-NC-4.0',
+          commercial_use_authorized: false,
+          action_authorization: false,
+          truncated: false,
+          index: 1,
+          choice: 'B',
+          probabilities: parsed.options.map((_, index) =>
+            index === 1 ? 0.9 : 0.1 / (parsed.options.length - 1),
+          ),
+          probabilities_calibrated: false,
+        });
       },
     });
     const gateway = await externalGateway(f, ok, { jevChoice });
@@ -956,7 +968,10 @@ test('large Jev routes shortlist deterministically in priority order, retain ful
     const shortlistedLen = seenPayloads[0]?.options.length ?? 0;
     assert.ok(shortlistedLen >= 2 && shortlistedLen <= 8);
     assert.ok((seenPayloads[0]?.stateLen ?? Infinity) <= 1200);
-    assert.deepEqual(seenPayloads[0]?.options, ids.slice(0, shortlistedLen));
+    assert.deepEqual(seenPayloads[0]?.options, [...'ABCDEFGH'].slice(0, shortlistedLen));
+    // Invalid response above fell back to rank zero. B must map to the next local ID.
+    assert.deepEqual((await gateway.chat('router/large-jev')).calls, [ids[1]]);
+    assert.deepEqual(seenPayloads[1]?.options, seenPayloads[0]?.options);
     for (let start = 0; start < ids.length - 1; start += 256)
       await f.service.writeModel(actor, {
         action: 'deactivate',
@@ -966,8 +981,8 @@ test('large Jev routes shortlist deterministically in priority order, retain ful
     assert.equal(filtered.status, 200, filtered.text);
     assert.deepEqual(filtered.calls, [ids.at(-1)]);
     // Eligibility filtering short-circuits single-candidate before contacting secret resolver or Jev transport
-    assert.equal(secrets, 1);
-    assert.equal(network, 1);
+    assert.equal(secrets, 2);
+    assert.equal(network, 2);
   } finally {
     await f.close();
   }

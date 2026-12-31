@@ -32,6 +32,7 @@ import {
   type RoutingPromptClassification,
   renderJevSelectionRow,
   renderJevSelectionState,
+  renderLegacyJevSelectionState,
   requestUsesReasoning,
   selectionRowFromEvidence,
   selectJevTask,
@@ -176,6 +177,7 @@ test('deterministic rank compares bench, reliability, localLeft, provLeft, cost,
     localLeft: 'unk',
     provLeft: 'unk',
     cacheWarm: 'unk',
+    vision: 'unk',
   };
   const ranked = (patch: Partial<JevSelectionRow>, id = 'same') => ({
     id,
@@ -233,6 +235,7 @@ test('selection rows and renderer preserve cacheWarm slot, exact option order, a
     localLeft: 'high',
     provLeft: 'low',
     cacheWarm: 'unk',
+    vision: 'unk',
   });
   assert.equal(selectionRowFromEvidence({ selection: noCache, cacheWarm: true }).cacheWarm, 'yes');
   assert.equal(selectionRowFromEvidence({ selection: noCache, cacheWarm: false }).cacheWarm, 'no');
@@ -240,7 +243,7 @@ test('selection rows and renderer preserve cacheWarm slot, exact option order, a
   assert.equal(renderJevSelectionRow(noCache), 'high low text no wide fast good high low unk');
 
   const rows = Array.from({ length: 8 }, () => emptyJevSelectionRow());
-  const state = renderJevSelectionState({
+  const state = renderLegacyJevSelectionState({
     task: 'chat',
     tools: 'no',
     contextTokens: 12_000,
@@ -267,6 +270,61 @@ test('selection rows and renderer preserve cacheWarm slot, exact option order, a
   assert.equal(budget.headTokens, 291);
   assert.equal(budget.renderedTokens, 372);
   assert.ok(budget.headTokens <= 350 && budget.renderedTokens <= 400);
+
+  const v3State = renderJevSelectionState({
+    task: 'chat',
+    languages: ['ko'],
+    needsImage: false,
+    tools: false,
+    contextDemand: 'mid',
+    outputDemand: 'low',
+    options: [
+      { id: 'A', row: noCache },
+      { id: 'B', row: emptyJevSelectionRow() },
+    ],
+  });
+  const parsedV3 = JSON.parse(v3State) as {
+    task: string;
+    languages: string[];
+    needsImage: boolean;
+    tools: boolean;
+    contextDemand: string;
+    outputDemand: string;
+    v: number;
+    cols: string[];
+    rows: string[];
+  };
+  assert.equal(parsedV3.v, 3);
+  assert.equal(parsedV3.task, 'chat');
+  assert.deepEqual(parsedV3.languages, ['ko']);
+  assert.equal(parsedV3.needsImage, false);
+  assert.equal(parsedV3.tools, false);
+  assert.deepEqual(parsedV3.cols, [
+    'id',
+    'taskTier',
+    'speed',
+    'reliability',
+    'estimatedCost',
+    'vision',
+    'localRemaining',
+    'providerRemaining',
+    'room',
+    'warmth',
+  ]);
+  assert.equal(parsedV3.rows[0], 'A high fast good low unk high low wide unk');
+  const v3Budget = measureJevPromptBudget({
+    stateJson: v3State,
+    instruction: JEV_SELECTION_INSTRUCTION,
+    options: ['A', 'B'],
+    maxWireStateChars: 1200,
+    maxOptions: 8,
+    compact: true,
+  });
+  assert.equal(v3Budget.ok, true);
+  assert.ok(v3State.length <= 1200);
+  assert.ok(v3Budget.headTokens <= 350 && v3Budget.renderedTokens <= 400);
+  assert.ok(!v3State.includes('private prompt'));
+  assert.ok(!v3State.includes('sk-'));
 });
 
 test('compact Jev handles 0, 1, 8, 16, 40 and 126 candidates deterministically with singleton skip', async () => {
@@ -312,11 +370,30 @@ test('compact Jev handles 0, 1, 8, 16, 40 and 126 candidates deterministically w
     } else {
       assert.equal(fetches, 1, `count=${count}`);
       assert.ok(wire);
+      const expectedOptions = Math.min(count, 7);
       assert.ok(wire.options.length >= 2 && wire.options.length <= 8);
-      assert.equal(wire.options.length, Math.min(count, 8));
+      assert.equal(wire.options.length, expectedOptions);
       assert.equal(new Set(wire.options).size, wire.options.length);
-      assert.equal(wire.state.split('\n')[0], 'task=chat tools=no ctx=12 out=512 stream=no');
-      assert.equal(wire.state.split('\n').length, wire.options.length + 2);
+      assert.deepEqual(wire.options, [...'ABCDEFG']);
+      const parsedState = JSON.parse(wire.state) as {
+        task: string;
+        languages: string[];
+        needsImage: boolean;
+        tools: boolean;
+        contextDemand: string;
+        outputDemand: string;
+        rows: string[];
+      };
+      assert.equal(parsedState.task, 'chat');
+      assert.deepEqual(parsedState.languages, []);
+      assert.equal(parsedState.needsImage, false);
+      assert.equal(parsedState.tools, false);
+      assert.equal(parsedState.contextDemand, 'low');
+      assert.equal(parsedState.outputDemand, 'low');
+      assert.deepEqual(
+        parsedState.rows.map((row) => row.split(' ')[0]),
+        wire.options,
+      );
       const budget = measureJevPromptBudget({
         stateJson: wire.state,
         instruction: wire.instruction,
@@ -391,7 +468,12 @@ test('compact Jev restricts Choice to lowest priority and best fallback tier nev
   ]);
   assert.equal(calls, 1);
   assert.ok(seen);
-  assert.deepEqual(seen.options, ['tier0-a', 'tier0-b']);
+  assert.deepEqual(seen.options, ['A', 'B']);
+  const parsedSeen = JSON.parse(seen.state) as { rows: string[] };
+  assert.deepEqual(
+    parsedSeen.rows.map((row) => row.split(' ')[0]),
+    ['A', 'B'],
+  );
   assert.ok(!JSON.stringify(seen).includes('later-'));
   assert.ok(!JSON.stringify(seen).includes('tier1-'));
   assert.equal(selected?.candidateId, 'tier0-a');

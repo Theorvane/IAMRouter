@@ -320,12 +320,13 @@ export function createSanhouseTransport(ports: {
   signal: AbortSignal,
   onHttpStatus?: (status: number) => void,
   onFailureStage?: JevStageReporter,
+  onDispatch?: () => void,
 ) => Promise<unknown> {
   const { credentialRef, resolveSecret } = ports;
   const fetcher = ports.fetcher ?? fetch;
   const maxResponseBytes = ports.maxResponseBytes ?? DEFAULT_SANHOUSE_MAX_RESPONSE_BYTES;
   const endpoint = validateSanhouseEndpoint(SANHOUSE_DECISIONS_URL);
-  return async (request, signal, onHttpStatus, onFailureStage) => {
+  return async (request, signal, onHttpStatus, onFailureStage, onDispatch) => {
     let noted: JevFailureStage | undefined;
     const mark = (stage: JevFailureStage) => {
       if (noted === undefined) {
@@ -370,6 +371,7 @@ export function createSanhouseTransport(ports: {
       }
       let response: Response;
       try {
+        onDispatch?.();
         response = await fetcher(endpoint, {
           method: 'POST',
           redirect: 'error',
@@ -539,6 +541,7 @@ async function sendPinnedJevHttpsRequest(
   requestPort: HttpsRequestPort = nativeHttpsRequest,
   onHeadersStatus?: (status: number) => void,
   onFailureStage?: JevStageReporter,
+  onDispatch?: () => void,
 ): Promise<{ readonly status: number; readonly text: string }> {
   if (signal.aborted) {
     onFailureStage?.('abort');
@@ -695,7 +698,9 @@ async function sendPinnedJevHttpsRequest(
         fail(new JevAbortedError());
         return;
       }
+      // Request construction can fail before the body reaches the HTTPS client.
       outgoing.end(payload);
+      onDispatch?.();
     } catch {
       mark('request-setup');
       fail(new Error('Request setup error'));
@@ -721,6 +726,7 @@ export function createValidatedJevTransport(ports: {
   signal: AbortSignal,
   onHttpStatus?: (status: number) => void,
   onFailureStage?: JevStageReporter,
+  onDispatch?: () => void,
 ) => Promise<unknown> {
   const parsed = new URL(ports.endpointUrl);
   if (
@@ -743,7 +749,7 @@ export function createValidatedJevTransport(ports: {
       ? (hostname) => lookup(hostname, { all: true, verbatim: true })
       : undefined);
 
-  return async (request, signal, onHttpStatus, onFailureStage) => {
+  return async (request, signal, onHttpStatus, onFailureStage, onDispatch) => {
     let noted: JevFailureStage | undefined;
     const mark = (stage: JevFailureStage) => {
       if (noted === undefined) {
@@ -809,6 +815,7 @@ export function createValidatedJevTransport(ports: {
             ports.httpsRequest ?? nativeHttpsRequest,
             onHttpStatus,
             mark,
+            onDispatch,
           );
         } catch (error) {
           if (noted === undefined)
@@ -834,6 +841,7 @@ export function createValidatedJevTransport(ports: {
       }
       let response: Response;
       try {
+        onDispatch?.();
         response = await ports.fetcher(endpoint, {
           method: 'POST',
           redirect: 'error',

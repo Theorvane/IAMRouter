@@ -370,6 +370,7 @@ test('self-service skips label single-candidate and tool-continuation without je
       assert.equal(details.minMargin, undefined, scenario.name);
       assert.equal(details.jevHttpStatus, undefined, scenario.name);
       assert.equal(details.shortlist, undefined, scenario.name);
+      assert.equal(details.selectionOptions, undefined, scenario.name);
 
       const trace = runtime.trace(requestId, true);
       assert.equal(trace?.jev?.outcome, scenario.outcome, scenario.name);
@@ -467,6 +468,18 @@ test('full-fit and capped compact shortlists persist jevCandidateCount and short
     assert.equal(details.shortlistCount, 2);
     assert.equal(details.shortlist, undefined);
     assert.equal(details.jevFailureStage, undefined);
+    const selectionOptions = details.selectionOptions as
+      | {
+          readonly version?: number;
+          readonly optionIds?: readonly string[];
+          readonly options?: readonly unknown[];
+          readonly selectedIndex?: number | null;
+        }
+      | undefined;
+    assert.equal(selectionOptions?.version, 3);
+    assert.deepEqual(selectionOptions?.optionIds, ['A', 'B']);
+    assert.equal(selectionOptions?.options?.length, 2);
+    assert.equal(selectionOptions?.selectedIndex, 0);
     const trace = runtime.trace('req-full-fit', true);
     assert.equal(trace?.jev?.jevCandidateCount, 2);
     assert.equal(trace?.jev?.shortlistCount, 2);
@@ -501,13 +514,18 @@ test('full-fit and capped compact shortlists persist jevCandidateCount and short
     assert.equal(network, 1);
     const details = await selectionDetails(capped, 'req-capped');
     assert.equal(details.jevCandidateCount, 10);
-    assert.equal(details.shortlistCount, 8);
+    assert.equal(details.shortlistCount, 6);
     assert.deepEqual(details.shortlist, {
       eligibleCount: 10,
-      shortlistedCount: 8,
-      omittedCount: 2,
-      reason: 'candidate-limit',
+      shortlistedCount: 6,
+      omittedCount: 4,
+      reason: 'candidate-and-state-limit',
     });
+    const cappedSelectionOptions = details.selectionOptions as
+      | { readonly version?: number; readonly optionIds?: readonly string[] }
+      | undefined;
+    assert.deepEqual(cappedSelectionOptions?.optionIds, [...'ABCDEF']);
+    assert.equal(cappedSelectionOptions?.version, 3);
   } finally {
     await capped.close();
   }
@@ -621,6 +639,7 @@ test('failure stages cover config-read, client-missing, endpoint, target-resolut
     assert.equal(result.status, 'invoked', JSON.stringify(result));
     const details = await selectionDetails(dns, 'req-dns');
     assert.equal(details.jevFailureStage, 'target-resolution');
+    assert.equal(details.selectionOptions, undefined);
     assert.equal(details.shortlistCount, 2);
   } finally {
     await dns.close();
@@ -683,6 +702,7 @@ test('failure stages cover config-read, client-missing, endpoint, target-resolut
     assert.equal(result.status, 'invoked', JSON.stringify(result));
     const details = await selectionDetails(credential, 'req-credential');
     assert.equal(details.jevFailureStage, 'credential-read');
+    assert.equal(details.selectionOptions, undefined);
   } finally {
     await credential.close();
   }
@@ -711,6 +731,7 @@ test('failure stages cover request-setup, transport, redirect early status, 401,
     assert.equal(result.status, 'invoked', JSON.stringify(result));
     const details = await selectionDetails(setup, 'req-request-setup');
     assert.equal(details.jevFailureStage, 'request-setup');
+    assert.equal(details.selectionOptions, undefined);
     assert.equal(JSON.stringify(details).includes('private setup error'), false);
   } finally {
     await setup.close();
@@ -743,6 +764,7 @@ test('failure stages cover request-setup, transport, redirect early status, 401,
     assert.equal(result.status, 'invoked', JSON.stringify(result));
     const details = await selectionDetails(transportError, 'req-transport');
     assert.equal(details.jevFailureStage, 'transport');
+    assert.equal((details.selectionOptions as { selectedIndex: unknown }).selectedIndex, null);
     assert.equal(details.jevHttpStatus, undefined);
   } finally {
     await transportError.close();
@@ -887,6 +909,7 @@ test('failure stages cover request-setup, transport, redirect early status, 401,
     ]);
     assert.equal(result.status, 'invoked', JSON.stringify(result));
     const details = await selectionDetails(timeout, 'req-timeout');
+    assert.equal((details.selectionOptions as { selectedIndex: unknown }).selectedIndex, null);
     assert.equal(details.jevFailureStage, 'timeout');
     assert.equal(details.jevFallbackReason, 'timeout');
     assert.equal(details.jevHttpStatus, undefined);
