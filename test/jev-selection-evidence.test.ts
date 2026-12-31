@@ -700,6 +700,64 @@ for (const text of [
   });
 }
 
+for (const text of [
+  'Explain why so many different languages are spoken in Latin America',
+  'Explain why so many ancient temples are located in the Greek islands',
+  'Explain what happened in the Korean War',
+  'Explain the role of women in the French Revolution',
+  'Explain the symptoms seen in Spanish flu',
+  'Explain pricing in Japanese yen',
+  'Explain trends in the German economy',
+  'Explain history of the Roman Empire',
+  'Explain the Korean War in English',
+  'Reply in plain English',
+]) {
+  test(`English chat needs no additional language coverage for ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'en');
+    assert.deepEqual(prompt.requiredLanguages, ['en']);
+    assert.equal(
+      evaluateCandidateTierAndLanguage({ prompt, evidence: midEnglish, nowMs: 1_000_000 }).allowed,
+      true,
+    );
+  });
+}
+
+for (const text of [
+  'Reply in formal Finnish',
+  'Reply in Latin',
+  'Answer in English and polite Finnish',
+]) {
+  test(`unsupported language targets deny for ${text}`, () => {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.language, 'unknown');
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high' },
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.allowed, false);
+    assert.equal(gate.reason, 'language_unknown');
+  });
+}
+
+test('output language heads include direct, modified, quoted and coordinated names', () => {
+  assert.deepEqual(classifyRoutingPrompt({ text: 'Reply in Greek' }).requiredLanguages, [
+    'en',
+    'el',
+  ]);
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Reply in either polite French or formal Greek' })
+      .requiredLanguages,
+    ['en', 'fr', 'el'],
+  );
+  assert.deepEqual(
+    classifyRoutingPrompt({ text: 'Answer in both standard "Greek" and simple `Korean`' })
+      .requiredLanguages,
+    ['en', 'el', 'ko'],
+  );
+});
+
 test('output lists require every language and distinguish formats from unresolved names', () => {
   for (const text of [
     'Reply in brief',
@@ -732,6 +790,7 @@ test('output lists require every language and distinguish formats from unresolve
     'Respond in English, Swahili and Welsh',
     'Reply in JSON in Icelandic',
     'Translate cat into Zorbish',
+    'Translate cat into Zorbish and reply in formal Korean translation',
     'Respond in Korean and Klingon',
     'Write a concise summary in "Klingon"',
   ]) {
@@ -754,6 +813,16 @@ test('output lists require every language and distinguish formats from unresolve
 
 test('explicit output-language directives add required languages and keep Korean high-only', () => {
   for (const text of [
+    'Reply in formal Korean',
+    'Answer in simple Korean only',
+    'Reply in both English and Korean',
+    'Answer in plain formal Korean please',
+    'Reply in formal Korean translation',
+    'Reply in brief and Korean',
+    'Reply in natural Korean script',
+    'Reply in both clear English and polite Korean',
+    'Reply in concise Korean for beginners',
+    'Explain the Korean War in Korean',
     'Respond in Korean only',
     'Reply in Korean',
     'Answer in Korean',

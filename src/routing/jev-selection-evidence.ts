@@ -720,7 +720,18 @@ const REASONING_DIRECTIVE_PATTERN =
 // Track output verbs across their clause, including repeated "in" phrases.
 // The caller already bounds the inspection to ROUTING_PROMPT_INSPECTION_CODE_POINTS.
 const OUTPUT_MARKER_PATTERN =
-  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into) (?:the )?|[.!?;](?= |$)/gu;
+  /\b(respond|reply|answer|write|explain|output)\b|\b(in|into) |[.!?;](?= |$)/gu;
+// Strip modifiers per list item, leaving a standalone style before a conjunction
+// intact so that "in brief and Korean" still reaches the next target.
+const OUTPUT_LANGUAGE_PREFIX =
+  /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the) (?!and\b|or\b))+/u;
+// A language can stand alone or describe the output. Before an unrelated
+// noun it describes the subject instead, as in "the Greek islands".
+const OUTPUT_LANGUAGE_FOLLOWER =
+  /^(?:$| ?[.,!?;:…。！？、，；：&/()\]—–]| (?:only|please|instead|first|too|also|then|and|or|if|when|for|with|using|about|so|because|as|but|not|without|in|into)\b)/u;
+const OUTPUT_LANGUAGE_NOUN =
+  /^ (?:language|script|dialect|translation|version|text|output|response|reply|answer|format|tone|style)\b/u;
+const OUTPUT_LIST_SEPARATOR = /^ *(?:, *(?:(?:and|or)\b)?|[&/]|(?:and|or)\b) */u;
 // Names without a reviewed code cannot establish coverage. Other nouns after
 // "in" can be dates, styles, programming targets or the subject of the request.
 const UNSUPPORTED_LANGUAGE_NAMES = new Set(
@@ -746,25 +757,30 @@ function outputLanguages(inspection: string) {
   let codeInspection = '';
   let cursor = 0;
   let outputClause = false;
+  let hasTranslationTarget = false;
   for (const marker of inspection.matchAll(OUTPUT_MARKER_PATTERN)) {
     if (!marker[2]) {
       outputClause = marker[1] !== undefined;
       continue;
     }
     if (!outputClause) continue;
-    let offset = marker.index + marker[0].length;
-    let rest = inspection.slice(offset);
+    let rest = inspection.slice(marker.index + marker[0].length);
     while (rest.length > 0) {
+      rest = rest.replace(OUTPUT_LANGUAGE_PREFIX, '');
+      const offset = inspection.length - rest.length;
       const item = LANGUAGE_NAME_PATTERN.exec(rest);
       if (!item) break;
       const target = item.slice(1).find((value) => value !== undefined) ?? '';
       rest = rest.slice(item[0].length);
       const name = target.replace(/ language$/u, '');
-      const explicitLanguage = name !== target || /^ language\b/u.test(rest);
-      if (explicitLanguage) rest = rest.replace(/^ language\b/u, '');
+      const noun = OUTPUT_LANGUAGE_NOUN.exec(rest);
+      if (!noun && !OUTPUT_LANGUAGE_FOLLOWER.test(rest)) break;
+      const explicitLanguage = name !== target || noun?.[0] === ' language';
+      if (noun) rest = rest.slice(noun[0].length);
       const code = lookupLanguageCode(name);
       if (code !== null) {
         codes.push(code);
+        if (noun?.[0] === ' translation') hasTranslationTarget = true;
         // Backticks around a language name alone are not an inline code request.
         if (item[0].startsWith('`')) {
           codeInspection += inspection.slice(cursor, offset) + name;
@@ -778,14 +794,18 @@ function outputLanguages(inspection: string) {
       ) {
         unresolved = true;
       }
-      const separator = LANGUAGE_LIST_SEPARATOR_PATTERN.exec(rest);
+      const separator = OUTPUT_LIST_SEPARATOR.exec(rest);
       if (!separator) break;
       rest = rest.slice(separator[0].length);
       if (/^(?:in|into) /u.test(rest)) break;
-      offset = inspection.length - rest.length;
     }
   }
-  return { codes, unresolved, codeInspection: codeInspection + inspection.slice(cursor) };
+  return {
+    codes,
+    unresolved,
+    hasTranslationTarget,
+    codeInspection: codeInspection + inspection.slice(cursor),
+  };
 }
 const MUSICAL_KEY_PATTERN =
   /\bkey of c\b[#♯♭]?|\bc[#♯♭]?[ -](?:maj(?:or)?|min(?:or)?|sharp|flat|dorian|lydian|mixolydian|phrygian|aeolian|locrian|ionian)\b/gu;
@@ -844,6 +864,7 @@ export function classifyRoutingPrompt(
   const addLanguage = (code: string) => {
     if (!requiredLanguages.includes(code)) requiredLanguages.push(code);
   };
+  const output = outputLanguages(inspection);
   const translationIntent = TRANSLATION_INTENT_PATTERN.test(inspection);
   let translationMissingPair = false;
   const translationTargets: string[] = [];
@@ -884,11 +905,10 @@ export function classifyRoutingPrompt(
     if (translationTargets.length === 0) {
       const koreanTargetMatch = TRANSLATION_KOREAN_TARGET_PATTERN.exec(inspection);
       const koreanTarget = lookupLanguageCode(koreanTargetMatch?.[1] ?? '');
-      if (koreanTarget === null) translationMissingPair = true;
-      else translationTargets.push(koreanTarget);
+      if (koreanTarget !== null) translationTargets.push(koreanTarget);
+      else if (!output.hasTranslationTarget) translationMissingPair = true;
     }
   }
-  const output = outputLanguages(inspection);
   if (hasHangul) addLanguage('ko');
   if (hasLatin) addLanguage('en');
   for (const target of translationTargets) addLanguage(target);
