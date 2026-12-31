@@ -3,6 +3,13 @@ import {
   normalizeCanonicalOrigin,
 } from '../providers/reviewed-vision-catalog.ts';
 import type { RoutingCandidateEvidence } from './jev-selection-evidence.ts';
+import {
+  normalizeReviewedRoutingExclusions,
+  REVIEWED_ROUTING_EXCLUSIONS,
+  type ReviewedRoutingExclusionIssue,
+  type ReviewedRoutingExclusionSeed,
+  resolveReviewedRoutingExclusion,
+} from './reviewed-routing-exclusions.ts';
 
 /**
  * Immutable server-side reviewed routing-quality evidence. The checked-in seed list stays empty
@@ -75,7 +82,9 @@ export interface ReviewedRoutingQualityResolution {
   readonly evidence: RoutingCandidateEvidence;
   readonly entry?: ReviewedRoutingQualitySeed | undefined;
   readonly benchmark?: ReviewedRoutingQualityBenchmark | undefined;
-  readonly reason: 'ok' | ReviewedRoutingQualityIssue | 'invalid_binding';
+  readonly exclusion?: ReviewedRoutingExclusionSeed | undefined;
+  readonly exclusionIssue?: ReviewedRoutingExclusionIssue | 'invalid_binding' | undefined;
+  readonly reason: 'ok' | ReviewedRoutingQualityIssue | 'invalid_binding' | 'excluded_record';
 }
 
 export const REVIEWED_ROUTING_QUALITY_CATALOG: readonly ReviewedRoutingQualitySeed[] =
@@ -397,6 +406,7 @@ export function resolveReviewedRoutingQualityCandidate(
     readonly task: ReviewedRoutingQualityTask;
     readonly benchmark?: ReviewedRoutingQualityBenchmark | undefined;
     readonly duplicateBenchmark?: boolean | undefined;
+    readonly exclusions?: readonly ReviewedRoutingExclusionSeed[] | undefined;
     readonly nowMs?: number | undefined;
   },
 ): ReviewedRoutingQualityResolution {
@@ -408,6 +418,23 @@ export function resolveReviewedRoutingQualityCandidate(
     return Object.freeze({
       evidence: unknownEvidence(upstreamModelId, { conflicting: true }),
       reason: 'invalid_binding',
+    });
+  }
+  const compiledExclusions = normalizeReviewedRoutingExclusions(
+    input.exclusions ?? REVIEWED_ROUTING_EXCLUSIONS,
+    nowMs,
+  );
+  const exclusion = resolveReviewedRoutingExclusion(compiledExclusions, {
+    canonicalOrigin,
+    basePath,
+    upstreamModelId,
+  });
+  if (exclusion.excluded) {
+    return Object.freeze({
+      ...(exclusion.entry === undefined ? {} : { exclusion: exclusion.entry }),
+      ...(exclusion.issue === undefined ? {} : { exclusionIssue: exclusion.issue }),
+      evidence: unknownEvidence(upstreamModelId),
+      reason: 'excluded_record',
     });
   }
   const key = bindingKey(canonicalOrigin, basePath, upstreamModelId);

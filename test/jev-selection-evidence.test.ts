@@ -38,6 +38,7 @@ import {
   summarizeRollingReliability,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
+import type { ReviewedRoutingExclusionSeed } from '../src/routing/reviewed-routing-exclusions.ts';
 import {
   compileReviewedRoutingQualityManifest,
   REVIEWED_ROUTING_QUALITY_CATALOG,
@@ -2172,6 +2173,228 @@ test('reviewed routing quality joins account-bound current benchmark by task and
     nowMs,
   });
   assert.equal(wrongBinding.reason, 'missing_record');
+});
+
+test('reviewed routing exclusions veto excluded bindings before positive benchmarks for every task and easy prompts', () => {
+  const origin = 'https://api.groq.com';
+  const basePath = '/openai/v1';
+  const upstreamModelId = 'allam-2-7b';
+  const nowMs = 1_000;
+  const exclusion: ReviewedRoutingExclusionSeed = {
+    canonicalOrigin: origin,
+    basePath,
+    upstreamModelId,
+    reason: 'language-mismatch',
+    revision: 'rev-1',
+    sourceRef: 'reviewed-exclusion-test',
+    verifiedAtMs: 900,
+    expiresAtMs: 5_000,
+  };
+  const qualitySeed = {
+    canonicalOrigin: origin,
+    basePath,
+    upstreamModelId,
+    revision: 'rev-quality-1',
+    supportedLanguages: ['en', 'ko'],
+    verifiedAtMs: 900,
+    expiresAtMs: 5_000,
+    sourceRef: 'reviewed-quality-test',
+  } as const;
+  const compiled = compileReviewedRoutingQualityManifest([qualitySeed], nowMs);
+
+  for (const [task, promptText] of [
+    ['chat', 'Explain how queues work'],
+    ['code', 'Implement quicksort in Python'],
+    ['vision', 'Describe this image'],
+    ['reasoning', 'Reason step by step to prove the result'],
+  ] as const) {
+    const benchmark = {
+      sourceId: 'bench-1',
+      revision: 'bench-rev-1',
+      task,
+      tier: 'high',
+      reviewedAtMs: 950,
+      expiresAtMs: 4_000,
+      status: 'current',
+    } as const;
+    const resolved = resolveReviewedRoutingQualityCandidate(compiled, {
+      canonicalOrigin: origin,
+      basePath,
+      upstreamModelId,
+      task,
+      benchmark,
+      nowMs,
+      exclusions: [exclusion],
+    });
+    assert.equal(resolved.reason, 'excluded_record', task);
+    assert.equal(resolved.exclusion?.reason, 'language-mismatch', task);
+    assert.equal(resolved.evidence.tier, 'unknown', task);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: promptText }),
+      evidence: resolved.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false, task);
+    assert.equal(gate.reason, 'tier_unknown', task);
+  }
+
+  for (const text of ['2+2', 'Hello', '안녕하세요']) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'easy', text);
+    const benchmark = {
+      sourceId: 'bench-1',
+      revision: 'bench-rev-1',
+      task: 'chat',
+      tier: 'high',
+      reviewedAtMs: 950,
+      expiresAtMs: 4_000,
+      status: 'current',
+    } as const;
+    const vetoed = resolveReviewedRoutingQualityCandidate(compiled, {
+      canonicalOrigin: origin,
+      basePath,
+      upstreamModelId,
+      task: 'chat',
+      benchmark,
+      nowMs,
+      exclusions: [exclusion],
+    });
+    assert.equal(vetoed.reason, 'excluded_record', text);
+    const denied = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: vetoed.evidence,
+      nowMs,
+    });
+    assert.equal(denied.allowed, false, text);
+    assert.equal(denied.reason, 'tier_unknown', text);
+
+    const control = resolveReviewedRoutingQualityCandidate(compiled, {
+      canonicalOrigin: origin,
+      basePath,
+      upstreamModelId,
+      task: 'chat',
+      benchmark,
+      nowMs,
+      exclusions: [],
+    });
+    assert.equal(control.reason, 'ok', text);
+    const allowed = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: control.evidence,
+      nowMs,
+    });
+    assert.equal(allowed.allowed, true, text);
+  }
+
+  for (const [otherOrigin, otherBasePath, otherModel] of [
+    ['https://api.openai.com', '/v1', upstreamModelId],
+    [origin, '/v1', upstreamModelId],
+    [origin, basePath, 'org/other-model'],
+  ] as const) {
+    const otherSeed = {
+      ...qualitySeed,
+      canonicalOrigin: otherOrigin,
+      basePath: otherBasePath,
+      upstreamModelId: otherModel,
+    };
+    const otherCompiled = compileReviewedRoutingQualityManifest([otherSeed], nowMs);
+    const other = resolveReviewedRoutingQualityCandidate(otherCompiled, {
+      canonicalOrigin: otherOrigin,
+      basePath: otherBasePath,
+      upstreamModelId: otherModel,
+      task: 'chat',
+      benchmark: {
+        sourceId: 'bench-1',
+        revision: 'bench-rev-1',
+        task: 'chat',
+        tier: 'high',
+        reviewedAtMs: 950,
+        expiresAtMs: 4_000,
+        status: 'current',
+      },
+      nowMs,
+      exclusions: [exclusion],
+    });
+    assert.equal(other.reason, 'ok', `${otherOrigin}:${otherBasePath}:${otherModel}`);
+    assert.equal(other.evidence.tier, 'high');
+  }
+
+  for (const [label, manifest] of [
+    ['future exclusion', [{ ...exclusion, verifiedAtMs: 1_500, expiresAtMs: 5_000 }]],
+    ['expired exclusion', [{ ...exclusion, verifiedAtMs: 900, expiresAtMs: 1_000 }]],
+  ] as const) {
+    const resolved = resolveReviewedRoutingQualityCandidate(compiled, {
+      canonicalOrigin: origin,
+      basePath,
+      upstreamModelId,
+      task: 'chat',
+      benchmark: {
+        sourceId: 'bench-1',
+        revision: 'bench-rev-1',
+        task: 'chat',
+        tier: 'high',
+        reviewedAtMs: 950,
+        expiresAtMs: 4_000,
+        status: 'current',
+      },
+      nowMs,
+      exclusions: manifest,
+    });
+    assert.equal(resolved.reason, 'ok', label);
+    assert.equal(resolved.evidence.tier, 'high', label);
+  }
+
+  const defaultActiveNow = 1_798_710_120_000 + 1_000;
+  const defaultQualitySeed = {
+    ...qualitySeed,
+    verifiedAtMs: 1_798_710_120_000,
+    expiresAtMs: 1_814_262_120_000,
+  };
+  const defaultCompiled = compileReviewedRoutingQualityManifest(
+    [defaultQualitySeed],
+    defaultActiveNow,
+  );
+  const defaultBenchmark = {
+    sourceId: 'bench-1',
+    revision: 'bench-rev-1',
+    task: 'chat',
+    tier: 'high',
+    reviewedAtMs: 1_798_710_120_500,
+    expiresAtMs: 1_814_262_120_000,
+    status: 'current',
+  } as const;
+  const defaultResolved = resolveReviewedRoutingQualityCandidate(defaultCompiled, {
+    canonicalOrigin: origin,
+    basePath,
+    upstreamModelId,
+    task: 'chat',
+    benchmark: defaultBenchmark,
+    nowMs: defaultActiveNow,
+  });
+  assert.equal(defaultResolved.reason, 'excluded_record');
+  assert.equal(defaultResolved.exclusion?.reason, 'language-mismatch');
+
+  const beforeVerifiedNow = 1_798_710_120_000 - 1;
+  const beforeSeed = {
+    ...qualitySeed,
+    verifiedAtMs: 1_798_710_000_000,
+    expiresAtMs: 1_814_262_120_000,
+  };
+  const beforeCompiled = compileReviewedRoutingQualityManifest([beforeSeed], beforeVerifiedNow);
+  const beforeBenchmark = {
+    ...defaultBenchmark,
+    reviewedAtMs: 1_798_710_000_500,
+  };
+  const beforeActive = resolveReviewedRoutingQualityCandidate(beforeCompiled, {
+    canonicalOrigin: origin,
+    basePath,
+    upstreamModelId,
+    task: 'chat',
+    benchmark: beforeBenchmark,
+    nowMs: beforeVerifiedNow,
+  });
+  assert.equal(beforeActive.reason, 'ok');
+  assert.equal(beforeActive.evidence.tier, 'high');
 });
 
 test('rolling comparator orders by effective benchmark, descending band, headroom, cost, p95 bucket, room, warmth, and ASCII ID', () => {

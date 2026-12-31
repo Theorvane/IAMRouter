@@ -659,6 +659,49 @@ test('Layer 2 excludes live non-chat Google/Mistral IDs before provider metadata
   }
 });
 
+test('Layer 2 excludes newly observed live non-chat leaks and FIM completion while preserving chat controls', () => {
+  const liveNonChat = [
+    'meta-llama/llama-prompt-guard-2-22m',
+    'meta-llama/llama-prompt-guard-2-86m',
+    'openai/gpt-oss-safeguard-20b',
+    'nano-banana-pro-preview',
+    'gemini-3.5-transcribe',
+    'gemini-2.5-computer-use-preview-10-2025',
+    'deep-research-preview-04-2026',
+    'deep-research-max-preview-04-2026',
+    'gemini-robotics-er-2-preview',
+    'mistral-code-fim-latest',
+  ];
+  for (const id of liveNonChat) {
+    for (const metadata of [
+      undefined,
+      { capabilities: { chat: true } },
+      { output_modalities: ['text'], capabilities: { chat: true } },
+    ]) {
+      const result = classifyModelHealthModality(id, metadata);
+      assert.notEqual(result.modality, 'chat', `${id}:${JSON.stringify(metadata)}`);
+      assert.equal(result.chatEligibleByDefault, false, id);
+      assert.equal(isEligibleForChatRouting(result, true), false, id);
+    }
+  }
+  for (const id of [
+    'openai/gpt-oss-20b',
+    'openai/gpt-oss-120b',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-3.5-flash',
+    'deepseek-v4.1-flash',
+    'meta/llama-3.3-70b-instruct',
+    'mistral-large-latest',
+    'codestral-latest',
+  ]) {
+    const result = classifyModelHealthModality(id);
+    assert.equal(result.modality, 'chat', id);
+    assert.equal(result.chatEligibleByDefault, true, id);
+    assert.equal(isEligibleForChatRouting(result), true, id);
+  }
+});
+
 test('closed-set reason codes reject arbitrary regex-shaped strings', () => {
   assert.equal(isModelHealthReasonCode('http_200'), true);
   assert.equal(isModelHealthReasonCode('unexpected_http_status'), true);

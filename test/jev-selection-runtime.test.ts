@@ -1130,6 +1130,112 @@ test('Korean React timeout excludes allam-2-7b from options, reservation, and se
   }
 });
 
+test('active reviewed exclusion veto blocks allam-2-7b on easy prompts with a positive high ko benchmark while another groq model runs', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const verifiedAtMs = 1_798_710_120_000;
+    const expiresAtMs = 1_814_262_120_000;
+    const activeNowMs = verifiedAtMs + 1_000;
+    await f.addAccount({
+      accountId: 'one',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'weak-allam',
+          accountId: 'one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/openai/v1',
+        },
+        {
+          id: 'control-groq',
+          accountId: 'one',
+          upstreamModelId: 'openai/gpt-4o-mini',
+          basePath: '/openai/v1',
+        },
+      ],
+    });
+    for (const upstreamModelId of ['allam-2-7b', 'openai/gpt-4o-mini']) {
+      await f.connection.query(
+        `INSERT INTO self_service_jev_benchmarks(
+           account_id, canonical_origin, base_path, upstream_model_id,
+           source_id, revision, task, tier, reviewed_at_ms, expires_at_ms)
+         VALUES ('one', 'https://api.groq.com', '/openai/v1', $1,
+           'bench-test', 'bench-rev-1', 'chat', 'high', $2, $3)`,
+        [upstreamModelId, verifiedAtMs + 500, expiresAtMs],
+      );
+    }
+    await writeQualityRouters(f, [
+      {
+        id: 'router/allam-veto',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'weak-allam', priority: 0 }],
+      },
+      {
+        id: 'router/groq-control',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'control-groq', priority: 0 }],
+      },
+    ]);
+    const principal = await f.principal('user:reviewed-exclusion', ALLOW_ALL);
+    const contacted: string[] = [];
+    const seedFor = (upstreamModelId: string) => ({
+      canonicalOrigin: 'https://api.groq.com',
+      basePath: '/openai/v1',
+      upstreamModelId,
+      revision: 'rev-1',
+      supportedLanguages: ['en', 'ko'],
+      verifiedAtMs,
+      expiresAtMs,
+      sourceRef: 'reviewed-quality-test',
+    });
+    const runtime = countingRuntime(f, {
+      now: () => activeNowMs,
+      manifest: [seedFor('allam-2-7b'), seedFor('openai/gpt-4o-mini')],
+      httpsRequest: syntheticUpstream(({ body }) => {
+        const model = (JSON.parse(body) as { model: string }).model;
+        contacted.push(model);
+        return { status: 200, body: completion(model) };
+      }),
+    });
+    const denied = await runtime.playground(
+      principal,
+      {
+        model: 'router/allam-veto',
+        messages: [{ role: 'user', content: '2+2' }],
+      },
+      new AbortController().signal,
+      'req-allam-veto',
+    );
+    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    assert.equal(
+      (denied.body as { error?: { code?: string } }).error?.code,
+      'no_eligible_model',
+      JSON.stringify(denied.body),
+    );
+    assert.deepEqual(contacted, []);
+    const control = await runtime.playground(
+      principal,
+      {
+        model: 'router/groq-control',
+        messages: [{ role: 'user', content: '2+2' }],
+      },
+      new AbortController().signal,
+      'req-groq-control',
+    );
+    assert.equal(control.status, 200, JSON.stringify(control.body));
+    assert.deepEqual(contacted, ['openai/gpt-4o-mini']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('reviewed vision allowlist covers Google synthesized text-only and NVIDIA metadata gaps with expiry, denial precedence, and attempt rechecks', async () => {
   const f = await selfServiceFixture();
   try {
