@@ -7,17 +7,25 @@ import {
   validJevShortlistInvariant,
 } from '../shared/audit/event-projection.ts';
 import { type JevBudgetCap, MAX_JEV_OPTIONS, MAX_LEGACY_JEV_OPTIONS } from './jev-limits.ts';
-import type {
-  JevBenchBucket,
-  JevCacheWarmBucket,
-  JevCostBucket,
-  JevInputBucket,
-  JevLeftBucket,
-  JevReliabilityBucket,
-  JevRoomBucket,
-  JevSelectionTask,
-  JevSpeedBucket,
-  JevToolsBucket,
+import {
+  JEV_SELECTION_OPTION_ID_PATTERN,
+  type JevBenchBucket,
+  type JevCacheWarmBucket,
+  type JevCostBucket,
+  type JevDemandBucket,
+  type JevInputBucket,
+  type JevLeftBucket,
+  type JevReliabilityBucket,
+  type JevRoomBucket,
+  type JevSelectionOptionSnapshot,
+  type JevSelectionOptionsAudit,
+  type JevSelectionTask,
+  type JevSpeedBucket,
+  type JevToolsBucket,
+  MAX_JEV_LANGUAGE_CODES,
+  normalizeJevLanguages,
+  normalizeJevSelectionOptions,
+  parseJevSelectionOptionSnapshot,
 } from './jev-selection-evidence.ts';
 
 export type ExcludeReason =
@@ -61,8 +69,13 @@ export interface JevTraceSelectionRow {
   readonly cacheWarm: JevCacheWarmBucket;
 }
 
-/** Bounded selection-only v2 trace: actual sent ordered rows, never reconstructed from storage. */
-export interface JevSelectionTrace {
+export interface JevTraceSelectionOptionV3 extends JevSelectionOptionSnapshot {
+  readonly optionId: string;
+  readonly candidateId: string;
+}
+
+/** Bounded selection-only v2 trace kept for legacy process-local reads. */
+export interface JevSelectionTraceV2 {
   readonly version: 2;
   readonly coverage: 'process-local';
   readonly task: JevSelectionTask;
@@ -83,6 +96,35 @@ export interface JevSelectionTrace {
   readonly margin?: number | null;
   readonly fallbackReason?: string;
 }
+
+/** Bounded selection-only v3 trace: actual sent option IDs, mapped candidate IDs and snapshots. */
+export interface JevSelectionTraceV3 {
+  readonly version: 3;
+  readonly coverage: 'process-local';
+  readonly task: JevSelectionTask;
+  readonly languages: readonly string[];
+  readonly needsImage: boolean;
+  readonly tools: boolean;
+  readonly contextDemand: JevDemandBucket;
+  readonly outputDemand: JevDemandBucket;
+  readonly stream: false;
+  readonly options: readonly JevTraceSelectionOptionV3[];
+  readonly optionIds: readonly string[];
+  readonly candidateIds: readonly string[];
+  readonly selectedIndex: number | null;
+  readonly eligibleCount: number;
+  readonly consideredCount: number;
+  readonly shortlistedCount: number;
+  readonly omittedCount: number;
+  readonly maxOptions: number;
+  readonly budgetCap?: JevBudgetCap;
+  readonly firstRejectedCount?: number;
+  readonly choice?: string | null;
+  readonly margin?: number | null;
+  readonly fallbackReason?: string;
+}
+
+export type JevSelectionTrace = JevSelectionTraceV2 | JevSelectionTraceV3;
 
 export interface JevDecisionSummary {
   readonly outcome:
@@ -116,6 +158,7 @@ export interface JevDecisionSummary {
   readonly budgetCap?: JevBudgetCap;
   readonly firstRejectedCount?: number;
   readonly selection?: JevSelectionTrace;
+  readonly selectionOptions?: JevSelectionOptionsAudit;
 }
 
 /** Build a cancellation failure decision while preserving only bounded diagnostics. */
@@ -132,6 +175,7 @@ export function cancelledJevFailureDecision(
   let jevCandidateCount: number | undefined;
   let budgetCap: JevBudgetCap | undefined;
   let firstRejectedCount: number | undefined;
+  let selectionOptions: JevSelectionOptionsAudit | undefined;
   if (decision) {
     if (typeof decision.latencyMs === 'number' && Number.isFinite(decision.latencyMs)) {
       const rounded = Math.round(decision.latencyMs);
@@ -196,6 +240,14 @@ export function cancelledJevFailureDecision(
       decision.firstRejectedCount >= 0
     )
       firstRejectedCount = decision.firstRejectedCount;
+    if (decision.selectionOptions !== undefined) {
+      const parsed = normalizeJevSelectionOptions(decision.selectionOptions);
+      const normalized =
+        parsed === undefined
+          ? undefined
+          : normalizeJevSelectionOptions({ ...parsed, selectedIndex: null });
+      if (normalized !== undefined) selectionOptions = normalized;
+    }
   }
   return {
     outcome: options.timeout ? 'timeout' : 'error',
@@ -220,6 +272,7 @@ export function cancelledJevFailureDecision(
     ...(jevCandidateCount === undefined ? {} : { jevCandidateCount }),
     ...(budgetCap === undefined ? {} : { budgetCap }),
     ...(firstRejectedCount === undefined ? {} : { firstRejectedCount }),
+    ...(selectionOptions === undefined ? {} : { selectionOptions }),
   };
 }
 
@@ -433,31 +486,56 @@ function sanitizeSelectionRow(value: unknown): JevTraceSelectionRow | undefined 
   });
 }
 
-function sanitizeSelectionTrace(
-  value: JevSelectionTrace | undefined,
-): JevSelectionTrace | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+function exactDataRecord(
+  value: unknown,
+  keys: readonly string[],
+): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  const own = Reflect.ownKeys(value);
+  if (own.length !== keys.length) return undefined;
+  for (const key of own) {
+    if (typeof key !== 'string' || !keys.includes(key)) return undefined;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable)
+      return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+function denseDataArray(value: unknown): value is readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  if (Reflect.ownKeys(value).length !== value.length + 1) return false;
+  for (let index = 0; index < value.length; index++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) return false;
+  }
+  return true;
+}
+
+function sanitizeSelectionTraceV2(value: Record<string, unknown>): JevSelectionTraceV2 | undefined {
   if (
     value.version !== 2 ||
     typeof value.task !== 'string' ||
     !JEV_SELECTION_TASKS.has(value.task) ||
     (value.tools !== 'yes' && value.tools !== 'no') ||
     !Number.isSafeInteger(value.ctx) ||
-    value.ctx < 0 ||
-    value.ctx > 1_000_000_000 ||
+    (value.ctx as number) < 0 ||
+    (value.ctx as number) > 1_000_000_000 ||
     !Number.isSafeInteger(value.out) ||
-    value.out < 0 ||
-    value.out > 1_000_000_000 ||
+    (value.out as number) < 0 ||
+    (value.out as number) > 1_000_000_000 ||
     value.stream !== false ||
     !Array.isArray(value.rows) ||
     !Array.isArray(value.candidateIds)
   )
     return undefined;
-  const rows = value.rows
+  const rows = (value.rows as readonly unknown[])
     .slice(0, MAX_JEV_OPTIONS)
     .map(sanitizeSelectionRow)
     .filter((row): row is JevTraceSelectionRow => row !== undefined);
-  const candidateIds = value.candidateIds
+  const candidateIds = (value.candidateIds as readonly unknown[])
     .slice(0, MAX_JEV_OPTIONS)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .map((id) => safeId(id));
@@ -502,8 +580,8 @@ function sanitizeSelectionTrace(
     coverage: 'process-local',
     task: value.task as JevSelectionTask,
     tools: value.tools,
-    ctx: value.ctx,
-    out: value.out,
+    ctx: value.ctx as number,
+    out: value.out as number,
     stream: false,
     rows: Object.freeze(rows),
     candidateIds: Object.freeze(candidateIds),
@@ -523,6 +601,177 @@ function sanitizeSelectionTrace(
     ...(margin !== undefined ? { margin } : {}),
     ...(fallbackReason !== undefined ? { fallbackReason } : {}),
   });
+}
+
+const JEV_DEMAND_BUCKETS = new Set<string>(['low', 'mid', 'high', 'unk']);
+const V3_OPTION_KEYS = [
+  'optionId',
+  'candidateId',
+  'taskTier',
+  'speed',
+  'reliability',
+  'estimatedCost',
+  'vision',
+  'localRemaining',
+  'providerRemaining',
+  'room',
+  'warmth',
+] as const;
+const V3_SNAPSHOT_KEYS = [
+  'taskTier',
+  'speed',
+  'reliability',
+  'estimatedCost',
+  'vision',
+  'localRemaining',
+  'providerRemaining',
+  'room',
+  'warmth',
+] as const;
+
+function sanitizeSelectionTraceV3(value: Record<string, unknown>): JevSelectionTraceV3 | undefined {
+  if (
+    value.version !== 3 ||
+    typeof value.task !== 'string' ||
+    !JEV_SELECTION_TASKS.has(value.task) ||
+    !denseDataArray(value.languages) ||
+    value.languages.length > MAX_JEV_LANGUAGE_CODES ||
+    typeof value.needsImage !== 'boolean' ||
+    typeof value.tools !== 'boolean' ||
+    typeof value.contextDemand !== 'string' ||
+    !JEV_DEMAND_BUCKETS.has(value.contextDemand) ||
+    typeof value.outputDemand !== 'string' ||
+    !JEV_DEMAND_BUCKETS.has(value.outputDemand) ||
+    value.stream !== false ||
+    !denseDataArray(value.options) ||
+    !denseDataArray(value.optionIds) ||
+    !denseDataArray(value.candidateIds) ||
+    value.options.length !== value.optionIds.length ||
+    value.options.length !== value.candidateIds.length ||
+    value.options.length > MAX_JEV_OPTIONS
+  )
+    return undefined;
+  const languagesRaw = value.languages;
+  if (
+    languagesRaw.some((entry) => typeof entry !== 'string' || !/^[a-z]{2,3}$/u.test(entry)) ||
+    new Set(languagesRaw).size !== languagesRaw.length
+  )
+    return undefined;
+  const languages = normalizeJevLanguages(languagesRaw);
+  if (languages.length !== languagesRaw.length) return undefined;
+  const optionIdsRaw = value.optionIds;
+  const candidateIdsRaw = value.candidateIds;
+  const optionsRaw = value.options;
+  const optionIds: string[] = [];
+  const candidateIds: string[] = [];
+  const options: JevTraceSelectionOptionV3[] = [];
+  for (let index = 0; index < optionsRaw.length; index++) {
+    const entry = exactDataRecord(optionsRaw[index], V3_OPTION_KEYS);
+    if (!entry) return undefined;
+    const optionId = entry.optionId;
+    const candidateIdRaw = entry.candidateId;
+    const expectedOptionId = optionIdsRaw[index];
+    const expectedCandidateId = candidateIdsRaw[index];
+    if (
+      typeof optionId !== 'string' ||
+      !JEV_SELECTION_OPTION_ID_PATTERN.test(optionId) ||
+      typeof expectedOptionId !== 'string' ||
+      optionId !== expectedOptionId ||
+      optionIds.includes(optionId) ||
+      typeof candidateIdRaw !== 'string' ||
+      typeof expectedCandidateId !== 'string' ||
+      candidateIdRaw !== expectedCandidateId ||
+      candidateIdRaw.length === 0
+    )
+      return undefined;
+    const candidateId = safeId(candidateIdRaw);
+    if (candidateId !== candidateIdRaw) return undefined;
+    const snapshotRecord: Record<string, unknown> = {};
+    for (const key of V3_SNAPSHOT_KEYS) snapshotRecord[key] = entry[key];
+    const snapshot = parseJevSelectionOptionSnapshot(snapshotRecord);
+    if (!snapshot) return undefined;
+    optionIds.push(optionId);
+    candidateIds.push(candidateId);
+    options.push(Object.freeze({ optionId, candidateId, ...snapshot }));
+  }
+  const boundedCount = (input: unknown, max: number): number | undefined =>
+    typeof input === 'number' && Number.isSafeInteger(input) && input >= 0 && input <= max
+      ? input
+      : undefined;
+  const eligibleCount = boundedCount(value.eligibleCount, 1_000_000);
+  const consideredCount = boundedCount(value.consideredCount, 1_000_000);
+  const shortlistedCount = boundedCount(value.shortlistedCount, MAX_JEV_OPTIONS);
+  const omittedCount = boundedCount(value.omittedCount, 1_000_000);
+  const maxOptions = boundedCount(value.maxOptions, MAX_LEGACY_JEV_OPTIONS);
+  if (
+    eligibleCount === undefined ||
+    consideredCount === undefined ||
+    shortlistedCount === undefined ||
+    omittedCount === undefined ||
+    maxOptions === undefined ||
+    maxOptions < 1 ||
+    shortlistedCount < options.length
+  )
+    return undefined;
+  const selectedIndexRaw = value.selectedIndex;
+  if (
+    selectedIndexRaw !== null &&
+    (typeof selectedIndexRaw !== 'number' ||
+      !Number.isSafeInteger(selectedIndexRaw) ||
+      selectedIndexRaw < 0 ||
+      selectedIndexRaw >= options.length)
+  )
+    return undefined;
+  const firstRejectedCount = boundedCount(value.firstRejectedCount, 1_000_000);
+  const choice =
+    value.choice === null
+      ? null
+      : typeof value.choice === 'string' && value.choice.length > 0
+        ? safeId(value.choice)
+        : undefined;
+  const margin = value.margin === null ? null : boundedMargin(value.margin);
+  const fallbackReason =
+    typeof value.fallbackReason === 'string' && value.fallbackReason.length > 0
+      ? safeId(value.fallbackReason).slice(0, 64)
+      : undefined;
+  return Object.freeze({
+    version: 3,
+    coverage: 'process-local',
+    task: value.task as JevSelectionTask,
+    languages,
+    needsImage: value.needsImage,
+    tools: value.tools,
+    contextDemand: value.contextDemand as JevDemandBucket,
+    outputDemand: value.outputDemand as JevDemandBucket,
+    stream: false,
+    options: Object.freeze(options),
+    optionIds: Object.freeze(optionIds),
+    candidateIds: Object.freeze(candidateIds),
+    selectedIndex: selectedIndexRaw,
+    eligibleCount,
+    consideredCount,
+    shortlistedCount,
+    omittedCount,
+    maxOptions,
+    ...(value.budgetCap === 'state-chars' ||
+    value.budgetCap === 'head' ||
+    value.budgetCap === 'rendered' ||
+    value.budgetCap === 'options'
+      ? { budgetCap: value.budgetCap }
+      : {}),
+    ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
+    ...(choice !== undefined ? { choice } : {}),
+    ...(margin !== undefined ? { margin } : {}),
+    ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+  });
+}
+
+function sanitizeSelectionTrace(value: unknown): JevSelectionTrace | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.version === 2) return sanitizeSelectionTraceV2(record);
+  if (record.version === 3) return sanitizeSelectionTraceV3(record);
+  return undefined;
 }
 
 /** Explicit allowlist projection: never retains prompts, response bodies, tokens, or provider keys. */
@@ -686,6 +935,13 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
               }
             : {};
         })(),
+        ...(() => {
+          const selectionOptions =
+            trace.jev.selectionOptions === undefined
+              ? undefined
+              : normalizeJevSelectionOptions(trace.jev.selectionOptions);
+          return selectionOptions === undefined ? {} : { selectionOptions };
+        })(),
       })
     : undefined;
 
@@ -794,22 +1050,38 @@ export function sanitizeRoutingTrace(trace: RoutingTraceRecord): RoutingTraceRec
 }
 
 /**
- * Strips IAM-denied exclusions, internal transportProviderId, and v2 selection rows for callers
- * lacking routing:ReadConfiguration while retaining bounded counts/caps and process-local coverage.
+ * Strips IAM-denied exclusions, internal transportProviderId, selection rows/options and
+ * selectionOptions for callers lacking routing:ReadConfiguration while retaining bounded
+ * counts/caps and process-local coverage. Reads both process-local v2 and v3 traces.
  */
 export function redactRoutingTraceForSelf(trace: RoutingTraceRecord): RoutingTraceRecord {
-  const strippedSelection = trace.jev?.selection
-    ? {
-        jev: {
-          ...trace.jev,
-          selection: {
-            ...trace.jev.selection,
-            rows: [] as const,
-            candidateIds: [] as const,
-          },
-        },
-      }
-    : {};
+  let strippedSelection: { readonly jev?: JevDecisionSummary } = {};
+  if (trace.jev) {
+    const { selectionOptions: _omittedSelectionOptions, ...jevWithoutOptions } = trace.jev;
+    const selection = trace.jev.selection;
+    const redactedSelection =
+      selection === undefined
+        ? undefined
+        : selection.version === 3
+          ? Object.freeze({
+              ...selection,
+              options: Object.freeze([]),
+              optionIds: Object.freeze([]),
+              candidateIds: Object.freeze([]),
+              selectedIndex: null,
+            })
+          : Object.freeze({
+              ...selection,
+              rows: Object.freeze([]),
+              candidateIds: Object.freeze([]),
+            });
+    strippedSelection = {
+      jev:
+        redactedSelection === undefined
+          ? jevWithoutOptions
+          : { ...jevWithoutOptions, selection: redactedSelection },
+    };
+  }
   return sanitizeRoutingTrace({
     ...trace,
     ...strippedSelection,

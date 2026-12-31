@@ -1060,18 +1060,22 @@ test('bounded v2 selection traces close buckets/rows and redact rows for callers
     },
   };
   const sanitized = sanitizeRoutingTrace(baseTrace as unknown as RoutingTraceRecord);
-  assert.equal(sanitized.jev?.selection?.rows.length, 8);
-  assert.equal(sanitized.jev?.selection?.candidateIds.length, 8);
-  assert.equal(sanitized.jev?.selection?.coverage, 'process-local');
-  assert.equal(sanitized.jev?.selection?.rows[0]?.candidateId, 'c1');
+  const sanitizedV2 = sanitized.jev?.selection?.version === 2 ? sanitized.jev.selection : undefined;
+  assert.ok(sanitizedV2);
+  assert.equal(sanitizedV2.rows.length, 8);
+  assert.equal(sanitizedV2.candidateIds.length, 8);
+  assert.equal(sanitizedV2.coverage, 'process-local');
+  assert.equal(sanitizedV2.rows[0]?.candidateId, 'c1');
   assert.equal(JSON.stringify(sanitized).includes('must-not-survive'), false);
   assert.equal(JSON.stringify(sanitized).includes('drop-me'), false);
 
   const redacted = redactRoutingTraceForSelf(baseTrace as unknown as RoutingTraceRecord);
-  assert.deepEqual(redacted.jev?.selection?.rows, []);
-  assert.deepEqual(redacted.jev?.selection?.candidateIds, []);
-  assert.equal(redacted.jev?.selection?.coverage, 'process-local');
-  assert.equal(redacted.jev?.selection?.shortlistedCount, 8);
+  const redactedV2 = redacted.jev?.selection?.version === 2 ? redacted.jev.selection : undefined;
+  assert.ok(redactedV2);
+  assert.deepEqual(redactedV2.rows, []);
+  assert.deepEqual(redactedV2.candidateIds, []);
+  assert.equal(redactedV2.coverage, 'process-local');
+  assert.equal(redactedV2.shortlistedCount, 8);
   assert.equal(redacted.excluded.length, 0);
   assert.equal(JSON.stringify(redacted).includes('internal-provider-ref'), false);
   assert.equal(Object.hasOwn(redacted.attempts[0] ?? {}, 'transportProviderId'), false);

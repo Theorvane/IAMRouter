@@ -65,6 +65,10 @@ export interface JevRequestState {
   readonly signals: JevRequestSignals;
   /** Vision, explicit reasoning, explicit trusted code, or plain chat; never guessed from prompt. */
   readonly task?: JevSelectionTask;
+  /** Request language coverage codes bounded by the local classifier; never raw prompt text. */
+  readonly languages?: readonly string[];
+  readonly contextDemand?: 'low' | 'mid' | 'high' | 'unk';
+  readonly outputDemand?: 'low' | 'mid' | 'high' | 'unk';
   readonly messages?: readonly JevRequestMessage[];
   /** Bounded per-candidate routing evidence; never prompt/response text. */
   readonly evidence?: Readonly<Record<string, JevOptionEvidence>>;

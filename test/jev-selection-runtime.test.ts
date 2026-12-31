@@ -633,22 +633,37 @@ test('Playground traces and self-scoped trace reads strip v2 selection rows with
       trace?: {
         jev?: {
           selection?: {
+            version?: number;
             coverage?: string;
-            rows?: readonly unknown[];
+            options?: readonly unknown[];
+            optionIds?: readonly string[];
             candidateIds?: readonly string[];
+            selectedIndex?: number | null;
             shortlistedCount?: number;
           };
         };
       };
     };
     assert.equal(body.trace?.jev?.selection?.coverage, 'process-local');
-    assert.deepEqual(body.trace?.jev?.selection?.rows, []);
+    assert.equal(body.trace?.jev?.selection?.version, 3);
+    assert.deepEqual(body.trace?.jev?.selection?.options, []);
+    assert.deepEqual(body.trace?.jev?.selection?.optionIds, []);
     assert.deepEqual(body.trace?.jev?.selection?.candidateIds, []);
+    assert.equal(body.trace?.jev?.selection?.selectedIndex, null);
     assert.equal(body.trace?.jev?.selection?.shortlistedCount, 2);
     const rawTrace = runtime.trace('req-trace-redaction', true);
     const redactedTrace = runtime.trace('req-trace-redaction', false);
-    assert.equal(rawTrace?.jev?.selection?.rows.length, 2);
-    assert.deepEqual(redactedTrace?.jev?.selection?.rows, []);
+    const rawSelection = rawTrace?.jev?.selection;
+    assert.equal(rawSelection?.version === 3 ? rawSelection.options.length : -1, 2);
+    assert.equal(rawSelection?.version === 3 ? rawSelection.optionIds.length : -1, 2);
+    assert.equal(rawTrace?.jev?.selectionOptions?.optionIds.length, 2);
+    assert.equal(redactedTrace?.jev?.selectionOptions, undefined);
+    assert.deepEqual(
+      redactedTrace?.jev?.selection?.version === 3
+        ? redactedTrace.jev.selection.options
+        : undefined,
+      [],
+    );
     assert.equal(JSON.stringify(result.body).includes('data:image'), false);
   } finally {
     await f.close();
@@ -1841,7 +1856,7 @@ test('admission rechecks reviewed exclusions across verifiedAtMs and expiresAtMs
         ],
       },
     ]);
-    const principal = await f.principal('user:veto-admission', ALLOW_ALL);
+    const principal = await f.principal('user:veto-admission', LLM_ONLY);
     await f.connection.query(
       "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
       [principal.id],
@@ -2436,10 +2451,25 @@ test('125 same-group candidates expose a later-account rolling winner in bounded
     assert.equal(finalResult.status === 'invoked' ? finalResult.candidate.id : '', 'm-000');
     assert.deepEqual(contacted.slice(beforeFinal), ['claude/vendor/m-124', 'claude/vendor/m-000']);
     assert.ok(capturedOptions, 'bounded options captured');
-    assert.equal(capturedOptions[0], 'm-124', JSON.stringify(capturedOptions));
+    assert.deepEqual(capturedOptions, ['A', 'B']);
     assert.ok(capturedOptions.length <= 8, String(capturedOptions.length));
-    assert.equal(capturedOptions.includes('m-000'), true, JSON.stringify(capturedOptions));
     const trace = runtime.trace('req-125-final', true);
+    const traceSelection = trace?.jev?.selection;
+    assert.equal(traceSelection?.version, 3);
+    assert.deepEqual(traceSelection?.version === 3 ? traceSelection.candidateIds : [], [
+      'm-124',
+      'm-000',
+    ]);
+    assert.deepEqual(traceSelection?.version === 3 ? traceSelection.optionIds : [], ['A', 'B']);
+    assert.equal(
+      traceSelection?.version === 3 ? traceSelection.options[0]?.candidateId : '',
+      'm-124',
+    );
+    assert.equal(
+      traceSelection?.version === 3 ? traceSelection.options[1]?.candidateId : '',
+      'm-000',
+    );
+    assert.equal(trace?.jev?.selectionOptions?.optionIds.length, 2);
     assert.equal(trace?.maxAttempts, 2);
     assert.deepEqual(
       trace?.attempts.map((attempt) => [attempt.candidateId, attempt.providerId]),
@@ -3939,6 +3969,228 @@ test('routing quality enforcement adds zero SQL statements per request for one a
       assert.equal(onRequest.status, 'invoked', JSON.stringify(onRequest));
       assert.deepEqual(onCounted.statements, offCounted.statements);
     }
+  } finally {
+    await f.close();
+  }
+});
+
+test('compact v3 state includes paid and free Google candidates with verified vision and zero balance leakage', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({
+      accountId: 'google-paid',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'google-paid-secret',
+    });
+    await f.addAccount({
+      accountId: 'google-free',
+      providerKind: 'google',
+      origin: 'https://generativelanguage.googleapis.com',
+      credential: 'google-free-secret',
+    });
+    await f.exec(
+      await readFile(
+        new URL('../contracts/sql/self-service-model-metadata.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    await f.connection.query(
+      `INSERT INTO self_service_model_metadata(
+         account_id, upstream_model_id, primary_modality, sub_modality,
+         input_modalities, output_modalities, supported_endpoints,
+         classification_source, observed_at_ms)
+       VALUES ($1, $2, 'chat', NULL, '["text","image"]'::jsonb, '["text"]'::jsonb,
+               '["/v1/chat/completions"]'::jsonb, 'provider', 1000)`,
+      ['google-paid', 'gemini-3.8-flash'],
+    );
+    await f.connection.query(
+      `INSERT INTO self_service_model_metadata(
+         account_id, upstream_model_id, primary_modality, sub_modality,
+         input_modalities, output_modalities, supported_endpoints,
+         classification_source, observed_at_ms)
+       VALUES ($1, $2, 'chat', NULL, '["text","image"]'::jsonb, '["text"]'::jsonb,
+               '["/v1/chat/completions"]'::jsonb, 'provider', 1000)`,
+      ['google-free', 'gemini-3.5-flash-lite'],
+    );
+    await f.accounts.write(actor, {
+      action: 'update',
+      accountId: 'google-free',
+      label: 'google-free',
+      enabled: true,
+      quotaUnit: 'RPD',
+      quotaLimit: 100,
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'google-paid-model',
+          accountId: 'google-paid',
+          upstreamModelId: 'gemini-3.8-flash',
+          basePath: '/v1',
+        },
+        {
+          id: 'google-free-model',
+          accountId: 'google-free',
+          upstreamModelId: 'gemini-3.5-flash-lite',
+          basePath: '/v1',
+        },
+      ],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/google-paid-free',
+          strategy: 'jev',
+          maxAttempts: 2,
+          totalTimeoutMs: 5000,
+          candidates: [
+            { modelId: 'google-paid-model', priority: 0, weight: 1 },
+            { modelId: 'google-free-model', priority: 0, weight: 1 },
+          ],
+        },
+      ],
+    });
+    const { createConfiguredJevChoiceClient } = await import(
+      '../src/gateway/builtin-management-jev-custody.ts'
+    );
+    let seenWire:
+      | {
+          readonly options: readonly string[];
+          readonly state: string;
+          readonly instruction: string;
+        }
+      | undefined;
+    const jevChoice = createConfiguredJevChoiceClient({
+      endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+      resolveToken: async () => 'synthetic-token',
+      fetcher: async (_input, init) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+          options: string[];
+          state: string;
+          instruction: string;
+        };
+        seenWire = parsed;
+        return Response.json({
+          license: 'CC-BY-NC-4.0',
+          commercial_use_authorized: false,
+          action_authorization: false,
+          probabilities_calibrated: false,
+          truncated: false,
+          index: 0,
+          choice: parsed.options[0],
+          probabilities: parsed.options.map((_option, index) =>
+            index === 0 ? 0.9 : 0.1 / Math.max(1, parsed.options.length - 1),
+          ),
+        });
+      },
+    });
+    const principal = await f.principal('user:google-paid-free', ALLOW_ALL);
+    let sends = 0;
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      jevChoice,
+      httpsRequest: syntheticUpstream(({ options }) => {
+        sends++;
+        if (String(options.path).includes(':generateContent')) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              candidates: [
+                {
+                  content: { role: 'model', parts: [{ text: 'Answer gemini' }] },
+                  finishReason: 'STOP',
+                },
+              ],
+              usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
+            }),
+          };
+        }
+        return { status: 200, body: completion('fallback') };
+      }),
+    });
+    const result = await invokeOwned(
+      runtime,
+      principal,
+      'router/google-paid-free',
+      'req-google-paid-free',
+      [{ role: 'user', content: 'Explain how caching works without exposing google-paid-secret' }],
+    );
+    assert.equal(result.status, 'invoked', JSON.stringify(result));
+    assert.equal(sends, 1);
+    assert.ok(seenWire);
+    assert.deepEqual(seenWire.options, ['A', 'B']);
+    const state = JSON.parse(seenWire.state) as {
+      task: string;
+      languages: string[];
+      needsImage: boolean;
+      tools: boolean;
+      contextDemand: string;
+      outputDemand: string;
+      options: Array<{
+        id: string;
+        taskTier: string;
+        vision: string;
+        localRemaining: string;
+        providerRemaining: string;
+      }>;
+    };
+    assert.equal(state.task, 'chat');
+    assert.deepEqual(state.languages, ['en']);
+    assert.equal(state.needsImage, false);
+    assert.equal(state.tools, false);
+    assert.equal(state.options.length, 2);
+    assert.deepEqual(
+      state.options.map((option) => option.id),
+      ['A', 'B'],
+    );
+    assert.deepEqual(
+      state.options.map((option) => option.vision),
+      ['verified', 'verified'],
+    );
+    assert.deepEqual(
+      state.options.map((option) => option.localRemaining),
+      ['high', 'unk'],
+    );
+    for (const forbidden of [
+      'google-paid-secret',
+      'google-free-secret',
+      'google-paid',
+      'google-free',
+      'google-paid-model',
+      'google-free-model',
+      'Explain how caching works',
+      'https://',
+      'gemini-',
+      '987654321',
+    ]) {
+      assert.equal(seenWire.state.includes(forbidden), false, forbidden);
+    }
+    const audit = await f.connection.query(
+      "SELECT details FROM gateway_audit_events WHERE kind='owned-selection' AND request_id=$1",
+      ['req-google-paid-free'],
+    );
+    const details = (audit.rows[0] as { details: Record<string, unknown> }).details;
+    const selectionOptions = details.selectionOptions as
+      | {
+          readonly version?: number;
+          readonly optionIds?: readonly string[];
+          readonly options?: readonly unknown[];
+          readonly selectedIndex?: number | null;
+        }
+      | undefined;
+    assert.equal(selectionOptions?.version, 3);
+    assert.deepEqual(selectionOptions?.optionIds, ['A', 'B']);
+    assert.equal(selectionOptions?.options?.length, 2);
+    assert.equal(selectionOptions?.selectedIndex, 0);
+    assert.equal(JSON.stringify(details).includes('google-paid-secret'), false);
   } finally {
     await f.close();
   }

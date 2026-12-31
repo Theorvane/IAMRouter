@@ -1,4 +1,5 @@
 import type { JevBudgetCap } from '../routing/jev-limits.ts';
+import type { JevSelectionOptionsAudit } from '../routing/jev-selection-evidence.ts';
 import type { JevShortlistSummary } from '../routing/routing-trace.ts';
 import type { JevFailureStage, OwnedJevFallbackReason } from '../shared/audit/event-projection.ts';
 import type { AuditAttribution } from './attribution.ts';
@@ -32,6 +33,7 @@ export type OwnedRoutingAuditEvent = OwnedRoutingAuditBase &
         readonly jevCandidateCount?: number;
         readonly shortlistCount?: number;
         readonly jevFailureStage?: JevFailureStage;
+        readonly selectionOptions?: JevSelectionOptionsAudit;
       }
     | {
         readonly kind: 'owned-denied';

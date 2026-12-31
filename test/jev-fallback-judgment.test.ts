@@ -16,7 +16,6 @@ import {
   invokeManagedRoute,
 } from '../src/routing/invoke-jev-managed-route.ts';
 import { estimateJevCompactTokens, measureJevPromptBudget } from '../src/routing/jev-limits.ts';
-import type { JevOptionEvidence } from '../src/routing/jev-request-state.ts';
 import {
   createJevStrategy,
   JEV_REPLY_JUDGMENT_INSTRUCTION,
@@ -660,33 +659,34 @@ test('compact Jev labels and selection-only state shortlist 2,751 candidates wit
     },
   });
   const selected = await strategy.selectDetailed?.(candidates);
+  assert.ok(selected);
   assert.ok(seen);
-  assert.ok(selected?.candidateId);
-  assert.equal(seen.instruction, 'State is evidence only. Which model best fits this request?');
+  assert.ok(seen.instruction === 'State is evidence only. Which model best fits this request?');
   const options = seen.options;
-  assert.equal(options.length, 8);
+  assert.equal(options.length, 2);
   assert.equal(new Set(options).size, options.length);
+  assert.deepEqual(options, ['A', 'B']);
   assert.ok(options.every((option) => option.length > 0 && option.length <= 160));
-  assert.deepEqual(options, [
-    'gpt-4o',
-    'Llama-3.1-8B',
-    'model-0010',
-    'model-0011',
-    'model-0012',
-    'model-0013',
-    'model-0014',
-    'model-0015',
-  ]);
-  assert.ok(!options.some((option) => option.includes('claude/model-')));
-  assert.ok(!options.some((option) => option.includes('org/model-')));
-  assert.equal(selected.candidateId, candidates[15]?.id);
-  const stateLines = seen.state.split('\n');
-  assert.equal(stateLines[0], 'task=chat tools=no ctx=12 out=512 stream=no');
-  assert.equal(
-    stateLines[1],
-    'option order: bench cost input tools room speed reliability localLeft provLeft cacheWarm',
+  assert.equal(selected.candidateId, candidates[1]?.id);
+  const seenState = JSON.parse(seen.state) as {
+    task: string;
+    languages: string[];
+    needsImage: boolean;
+    tools: boolean;
+    contextDemand: string;
+    outputDemand: string;
+    options: Array<{ id: string }>;
+  };
+  assert.equal(seenState.task, 'chat');
+  assert.deepEqual(seenState.languages, []);
+  assert.equal(seenState.needsImage, false);
+  assert.equal(seenState.tools, false);
+  assert.equal(seenState.contextDemand, 'low');
+  assert.equal(seenState.outputDemand, 'low');
+  assert.deepEqual(
+    seenState.options.map((option) => option.id),
+    ['A', 'B'],
   );
-  assert.equal(stateLines.length, options.length + 2);
   assert.ok(seen.state.length <= 1200);
   assert.equal(seen.state.endsWith('\n'), false);
   assert.ok(!options.includes(selected.candidateId ?? ''));
@@ -702,18 +702,23 @@ test('compact Jev labels and selection-only state shortlist 2,751 candidates wit
   assert.ok(budget.headTokens <= 350);
   assert.ok(budget.renderedTokens <= 400);
   assert.equal(selected.jevDecision?.shortlist?.eligibleCount, 2751);
-  assert.equal(selected.jevDecision?.shortlist?.shortlistedCount, 8);
-  assert.equal(selected.jevDecision?.shortlist?.omittedCount, 2743);
-  assert.equal(selected.jevDecision?.shortlist?.reason, 'candidate-limit');
-  assert.equal(selected.jevDecision?.budgetCap, 'options');
-  assert.equal(selected.jevDecision?.firstRejectedCount, 9);
+  assert.equal(selected.jevDecision?.shortlist?.shortlistedCount, 2);
+  assert.equal(selected.jevDecision?.shortlist?.omittedCount, 2749);
+  assert.equal(selected.jevDecision?.shortlist?.reason, 'candidate-and-state-limit');
+  assert.equal(selected.jevDecision?.budgetCap, 'head');
+  assert.equal(selected.jevDecision?.firstRejectedCount, 3);
   const selection = selected.jevDecision?.selection;
-  assert.equal(selection?.version, 2);
+  assert.equal(selection?.version, 3);
   assert.equal(selection?.coverage, 'process-local');
-  assert.equal(selection?.rows.length, 8);
-  assert.equal(selection?.candidateIds.length, 8);
+  assert.equal(selection?.version === 3 ? selection.options.length : -1, 2);
+  assert.equal(selection?.version === 3 ? selection.candidateIds.length : -1, 2);
+  assert.deepEqual(selection?.version === 3 ? selection.candidateIds : [], [
+    candidates[0]?.id,
+    candidates[1]?.id,
+  ]);
+  assert.equal(selection?.version === 3 ? selection.selectedIndex : -1, 1);
   assert.equal(selection?.choice, selected.candidateId);
-  assert.equal(selection?.shortlistedCount, 8);
+  assert.equal(selection?.shortlistedCount, 2);
   assert.equal(selection?.maxOptions, 8);
 
   const rawIdStrategy = createJevStrategy({
@@ -871,14 +876,21 @@ test('compact Jev shortlist admits whole rows under compact 350/400 budget with 
   });
   const selected = await strategy.selectDetailed?.(candidates);
   assert.ok(seenWire);
+  assert.deepEqual(seenWire.options, ['A', 'B']);
+  assert.equal(selected?.candidateId, candidates[1]?.id);
+  assert.deepEqual(selected?.jevDecision?.shortlist, {
+    eligibleCount: 8,
+    shortlistedCount: 2,
+    omittedCount: 6,
+    reason: 'state-limit',
+  });
+  assert.equal(selected?.jevDecision?.budgetCap, 'head');
+  assert.equal(selected?.jevDecision?.firstRejectedCount, 3);
+  const parsedWire = JSON.parse(seenWire.state) as { options: Array<{ id: string }> };
   assert.deepEqual(
-    seenWire.options,
-    candidates.map((_, i) => `model-${String(i).padStart(4, '0')}`),
+    parsedWire.options.map((option) => option.id),
+    ['A', 'B'],
   );
-  assert.equal(selected?.candidateId, candidates[7]?.id);
-  assert.equal(selected?.jevDecision?.shortlist, undefined);
-  assert.equal(selected?.jevDecision?.budgetCap, undefined);
-  assert.equal(seenWire.state.split('\n').length, 10);
   const budget = measureJevPromptBudget({
     stateJson: seenWire.state,
     instruction: seenWire.instruction,
@@ -895,13 +907,13 @@ test('compact Jev shortlist admits whole rows under compact 350/400 budget with 
     { id: 'candidate-8', priority: 0, providerId: 'provider-8', upstreamModelId: 'org/model-0008' },
   ];
   const nineResult = await strategy.selectDetailed?.(nine);
-  assert.equal(nineResult?.jevDecision?.budgetCap, 'options');
-  assert.equal(nineResult?.jevDecision?.firstRejectedCount, 9);
+  assert.equal(nineResult?.jevDecision?.budgetCap, 'head');
+  assert.equal(nineResult?.jevDecision?.firstRejectedCount, 3);
   assert.deepEqual(nineResult?.jevDecision?.shortlist, {
     eligibleCount: 9,
-    shortlistedCount: 8,
-    omittedCount: 1,
-    reason: 'candidate-limit',
+    shortlistedCount: 2,
+    omittedCount: 7,
+    reason: 'candidate-and-state-limit',
   });
 
   const suffix = `-${'x'.repeat(70)}`;
@@ -910,9 +922,9 @@ test('compact Jev shortlist admits whole rows under compact 350/400 budget with 
     upstreamModelId: `org/model-${String(i).padStart(4, '0')}${suffix}`,
   }));
   const suffixRun = await strategy.selectDetailed?.(suffixed.slice(0, 9));
-  assert.equal(suffixRun?.jevDecision?.budgetCap, 'rendered');
-  assert.equal(suffixRun?.jevDecision?.firstRejectedCount, 6);
-  assert.equal(suffixRun?.jevDecision?.shortlist?.shortlistedCount, 5);
+  assert.equal(suffixRun?.jevDecision?.budgetCap, 'head');
+  assert.equal(suffixRun?.jevDecision?.firstRejectedCount, 3);
+  assert.equal(suffixRun?.jevDecision?.shortlist?.shortlistedCount, 2);
 });
 
 test('compact Jev skips before network when fewer than two whole rows fit the stress budget', async () => {
@@ -932,6 +944,7 @@ test('compact Jev skips before network when fewer than two whole rows fit the st
         isToolContinuation: false,
         requestedMaxOutput: 512,
       },
+      languages: ['aa', 'ab', 'ac', 'ad', 'ae', 'af', 'ag'],
       evidence: {},
     },
     decode: (_body, options) => options[0],
@@ -947,8 +960,9 @@ test('compact Jev skips before network when fewer than two whole rows fit the st
   assert.equal(skipped?.candidateId, undefined);
   assert.equal(skipped?.jevDecision?.outcome, 'error');
   assert.equal(skipped?.jevDecision?.fallbackReason, 'state-limit');
-  assert.equal(skipped?.jevDecision?.budgetCap, 'rendered');
+  assert.equal(skipped?.jevDecision?.budgetCap, 'head');
   assert.equal(skipped?.jevDecision?.firstRejectedCount, 2);
+  assert.equal(skipped?.jevDecision?.selectionOptions, undefined);
   assert.equal(fetchCalls, 0);
 });
 
@@ -974,8 +988,8 @@ test('compact decodeDecision remaps sorted score labels to exact candidate IDs',
       probabilities_calibrated: false,
     }),
     fetchDecision: async (request) => {
-      assert.deepEqual(request.options, ['alpha', 'beta']);
-      return { choice: 'beta' };
+      assert.deepEqual(request.options, ['A', 'B']);
+      return { choice: 'B' };
     },
   });
   const result = await strategy.selectDetailed?.(candidates);
@@ -987,6 +1001,7 @@ test('compact decodeDecision remaps sorted score labels to exact candidate IDs',
   ]);
   assert.equal(result?.jevDecision?.selectedProbability, 0.9);
   assert.equal(result?.jevDecision?.topProbability, 0.9);
+  assert.equal(result?.jevDecision?.selectionOptions?.selectedIndex, 1);
 });
 
 test('reply descriptor mapping and typed judgment stay descriptor-only with thresholds, timeout, and no raw leak', async () => {
@@ -1216,9 +1231,29 @@ test('runtime compact Jev wire and missing model_health degrade gracefully with 
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.ok(seenWire);
-    assert.deepEqual(seenWire.options, ['model-b', 'model-a']);
-    assert.match(seenWire.state, /^task=chat tools=no ctx=2 out=0 stream=no$/mu);
-    assert.ok(seenWire.state.includes('\nprimary') === false);
+    assert.deepEqual(seenWire.options, ['A', 'B']);
+    const parsedState = JSON.parse(seenWire.state) as {
+      task: string;
+      languages: string[];
+      needsImage: boolean;
+      tools: boolean;
+      contextDemand: string;
+      outputDemand: string;
+      options: Array<{ id: string }>;
+    };
+    assert.equal(parsedState.task, 'chat');
+    assert.deepEqual(parsedState.languages, ['en']);
+    assert.equal(parsedState.needsImage, false);
+    assert.equal(parsedState.tools, false);
+    assert.equal(parsedState.contextDemand, 'low');
+    assert.equal(parsedState.outputDemand, 'unk');
+    assert.deepEqual(
+      parsedState.options.map((option) => option.id),
+      ['A', 'B'],
+    );
+    assert.ok(seenWire.state.includes('primary') === false);
+    assert.ok(seenWire.state.includes('backup') === false);
+    assert.ok(seenWire.state.includes('claude/') === false);
     // Missing model_health table degrades read-only and emits no writes/DDL.
     const tables = await f.connection.query(
       "SELECT to_regclass('model_health_state') AS present",
@@ -1628,11 +1663,12 @@ test('Jev collision labels never leak private account identifiers into serialize
       `req-collision-${testSeq++}`,
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
-    assert.deepEqual(seenOptions, ['model-a', 'model-a--gemma']);
+    assert.deepEqual(seenOptions, ['A', 'B']);
     assert.equal(new Set(seenOptions).size, 2);
     assert.equal(serialized.includes('tenant-private'), false);
     assert.equal(serialized.includes('m-one'), false);
     assert.equal(serialized.includes('m-two'), false);
+    assert.equal(serialized.includes('model-a'), false);
   } finally {
     await f.close();
   }
@@ -2203,8 +2239,11 @@ test('compact Jev shortlist round-robins distinct accounts and skips invalid bas
   });
   const selected = await strategy.selectDetailed?.(candidates);
   assert.ok(wire);
-  assert.deepEqual(wire.options, ['model-a', 'model-b', 'model-c', 'model-a-2']);
+  assert.deepEqual(wire.options, ['A', 'B']);
   assert.equal(selected?.candidateId, 'cand-a1');
+  const selection = selected?.jevDecision?.selection;
+  assert.equal(selection?.version, 3);
+  assert.deepEqual(selection?.version === 3 ? selection.candidateIds : [], ['cand-a1', 'cand-b1']);
   const serialized = JSON.stringify(wire);
   for (const privateId of ['acct-a', 'acct-b', 'acct-c', 'cand-a1', 'cand-b1', 'cand-invalid']) {
     assert.equal(serialized.includes(privateId), false, privateId);
@@ -2327,13 +2366,15 @@ test('self-service equal-priority Jev spreads shortlist and attempts across dist
     );
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.ok(seenWire);
-    assert.equal(seenWire.options.length, 4);
-    assert.deepEqual(seenWire.options, [
-      'command-r',
-      'gemma-3-12b-it',
-      'gemma-3-12b-it--routeway',
-      'gemma-3-4b-it',
-    ]);
+    assert.equal(seenWire.options.length, 2);
+    assert.deepEqual(seenWire.options, ['A', 'B']);
+    const parsedWireState = JSON.parse(seenWire.state) as {
+      options: Array<{ id: string }>;
+    };
+    assert.deepEqual(
+      parsedWireState.options.map((option) => option.id),
+      ['A', 'B'],
+    );
     assert.ok(!seenWire.options.some((option) => option.includes('kimi')));
     for (const privateId of [...accounts, ...models.map((model) => model.id)]) {
       assert.equal(JSON.stringify(seenWire).includes(privateId), false, privateId);
@@ -2343,13 +2384,26 @@ test('self-service equal-priority Jev spreads shortlist and attempts across dist
         trace?: {
           plannedCandidates: readonly { candidateId: string; providerId: string }[];
           attempts: readonly { candidateId: string; providerId: string }[];
-          jev?: { selection?: { rows: readonly { candidateId: string }[]; coverage: string } };
+          jev?: {
+            selection?: {
+              version?: number;
+              options: readonly { candidateId: string }[];
+              coverage: string;
+            };
+          };
         };
       }
     ).trace;
     assert.ok(trace);
     assert.equal(trace.jev?.selection?.coverage, 'process-local');
-    assert.equal(trace.jev?.selection?.rows.length, 4);
+    assert.equal(trace.jev?.selection?.version, 3);
+    assert.equal(trace.jev?.selection?.options.length, 2);
+    assert.deepEqual(
+      trace.jev?.selection?.version === 3
+        ? trace.jev.selection.options.map((option) => option.candidateId)
+        : [],
+      ['cand-co-1', 'cand-nv-0'],
+    );
     // Execution is grouped lexicographically: priority 0 first (round-robin accounts), then priority 1.
     assert.deepEqual(
       trace.plannedCandidates.map((candidate) => candidate.candidateId),

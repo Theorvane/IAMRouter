@@ -20,12 +20,18 @@ import {
   redactJevText,
 } from './jev-request-state.ts';
 import {
+  bucketContextDemand,
+  bucketOutputDemand,
   compareJevSelectionRows,
   JEV_SELECTION_INSTRUCTION,
+  type JevDemandBucket,
+  type JevSelectionOptionSnapshot,
+  type JevSelectionOptionsAudit,
   type JevSelectionRow,
   type JevSelectionTask,
-  type JevToolsBucket,
+  normalizeJevLanguages,
   renderJevSelectionState,
+  selectionOptionSnapshotFromRow,
   selectionRowFromEvidence,
 } from './jev-selection-evidence.ts';
 import type {
@@ -185,7 +191,6 @@ export const JEV_REPLY_DESCRIPTORS = Object.freeze([
 ] as const);
 export type JevReplyDescriptor = (typeof JEV_REPLY_DESCRIPTORS)[number];
 
-const COMPACT_OPTION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+:-]*$/u;
 const COMPACT_SHAPES = new Set([
   'empty',
   'obj',
@@ -201,59 +206,6 @@ const COMPACT_SHAPES = new Set([
 ]);
 const COMPACT_MIMES = new Set(['json', 'text', 'sse', 'other', 'missing']);
 const COMPACT_FINISHES = new Set(['stop', 'length', 'content_filter', 'tool_calls', 'other']);
-
-function isValidCompactOption(label: string): boolean {
-  return label.length > 0 && label.length <= 160 && COMPACT_OPTION_PATTERN.test(label);
-}
-
-function compactBaseLabel(candidate: StrategyCandidate): string | undefined {
-  const upstream = candidate.upstreamModelId;
-  if (typeof upstream !== 'string' || upstream.length === 0) return undefined;
-  const segments = upstream.split('/').filter((segment) => segment.length > 0);
-  const leaf = segments.at(-1);
-  if (!leaf) return undefined;
-  let label = leaf;
-  const vendor = segments.length > 1 ? segments[0] : undefined;
-  if (vendor && label.toLowerCase().startsWith(`${vendor.toLowerCase()}-`)) {
-    const remainder = label.slice(vendor.length + 1);
-    if (remainder.length > 0) label = remainder;
-  }
-  label = label.replace(/-instruct$/iu, '');
-  if (!isValidCompactOption(label)) return undefined;
-  return label.slice(0, 160);
-}
-
-function compactVendorSuffix(candidate: StrategyCandidate): string | undefined {
-  const segments = candidate.upstreamModelId.split('/').filter((segment) => segment.length > 0);
-  if (segments.length < 2) return undefined;
-  const raw = segments[0];
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
-    .replace(/[^A-Za-z0-9]+/gu, '-')
-    .replace(/^-+|-+$/gu, '')
-    .slice(0, 24);
-  return cleaned.length > 0 && /^[A-Za-z0-9]/u.test(cleaned) ? cleaned : undefined;
-}
-
-function uniqueCompactLabel(
-  base: string,
-  candidate: StrategyCandidate,
-  used: ReadonlySet<string>,
-): string | undefined {
-  if (!used.has(base) && isValidCompactOption(base)) return base;
-  const vendor = compactVendorSuffix(candidate);
-  if (vendor) {
-    const tail = `--${vendor}`;
-    const label = `${base.slice(0, 160 - tail.length)}${tail}`;
-    if (!used.has(label) && isValidCompactOption(label)) return label;
-  }
-  for (let suffix = 2; suffix < 100; suffix++) {
-    const tail = `-${suffix}`;
-    const label = `${base.slice(0, 160 - tail.length)}${tail}`;
-    if (!used.has(label) && isValidCompactOption(label)) return label;
-  }
-  return undefined;
-}
 
 function compactDuration(ms: number | null | undefined): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '-';
@@ -407,10 +359,13 @@ interface CompactShortlistResult {
 
 interface CompactSelectionBase {
   readonly task: JevSelectionTask;
-  readonly tools: JevToolsBucket;
-  readonly ctx: number;
-  readonly out: number;
+  readonly languages: readonly string[];
+  readonly needsImage: boolean;
+  readonly tools: boolean;
+  readonly contextDemand: JevDemandBucket;
+  readonly outputDemand: JevDemandBucket;
   readonly rows: readonly JevSelectionRow[];
+  readonly optionIds: readonly string[];
   readonly candidateIds: readonly string[];
   readonly eligibleCount: number;
   readonly consideredCount: number;
@@ -419,6 +374,11 @@ interface CompactSelectionBase {
   readonly maxOptions: number;
   readonly budgetCap?: JevBudgetCap;
   readonly firstRejectedCount?: number;
+}
+
+function shortCompactOptionId(index: number): string {
+  // The shortlist caps options at 8, so A..H always satisfies the option-ID contract.
+  return String.fromCharCode(65 + index);
 }
 
 function selectCompactJevShortlist(
@@ -453,10 +413,10 @@ function selectCompactJevShortlist(
     evidenceRows.set(candidate.id, row);
     return row;
   };
-  const labeled = group.flatMap((candidate) => {
-    const base = compactBaseLabel(candidate);
-    return base === undefined ? [] : [{ providerId: candidate.providerId, candidate, base }];
-  });
+  const labeled = group.map((candidate) => ({
+    providerId: candidate.providerId,
+    candidate,
+  }));
   labeled.sort((a, b) => {
     const aRank = a.candidate.selectionRank;
     const bRank = b.candidate.selectionRank;
@@ -476,42 +436,35 @@ function selectCompactJevShortlist(
   const roundRobin = roundRobinByAccount(labeled);
   const picked: StrategyCandidate[] = [];
   const pickedLabels: string[] = [];
-  const usedLabels = new Set<string>();
-  let invalidOptionCount = group.length - labeled.length;
   let budgetCap: JevBudgetCap | undefined;
   let firstRejectedCount: number | undefined;
   let finalState = '';
   const signals = requestState?.signals;
   const task: JevSelectionTask =
     requestState?.task ?? (signals?.hasImage === true ? 'vision' : 'chat');
-  const tools: JevToolsBucket = signals?.hasTools === true ? 'yes' : 'no';
-  const ctx =
-    typeof signals?.estimatedContextTokens === 'number' &&
-    Number.isSafeInteger(signals.estimatedContextTokens) &&
-    signals.estimatedContextTokens >= 0
-      ? signals.estimatedContextTokens
-      : 0;
-  const out =
-    typeof signals?.requestedMaxOutput === 'number' &&
-    Number.isSafeInteger(signals.requestedMaxOutput) &&
-    signals.requestedMaxOutput > 0
-      ? signals.requestedMaxOutput
-      : 0;
+  const languages = normalizeJevLanguages(requestState?.languages ?? []);
+  const needsImage = signals?.hasImage === true;
+  const tools = signals?.hasTools === true;
+  const contextDemand =
+    requestState?.contextDemand ?? bucketContextDemand(signals?.estimatedContextTokens);
+  const outputDemand =
+    requestState?.outputDemand ?? bucketOutputDemand(signals?.requestedMaxOutput);
   const buildState = (selected: readonly StrategyCandidate[]) =>
     renderJevSelectionState({
       task,
+      languages,
+      needsImage,
       tools,
-      contextTokens: ctx,
-      outputTokens: out,
-      rows: selected.map((candidate) => rowFor(candidate)),
+      contextDemand,
+      outputDemand,
+      options: selected.map((candidate, index) => ({
+        id: shortCompactOptionId(index),
+        row: rowFor(candidate),
+      })),
     });
   for (const row of roundRobin) {
-    const { candidate, base } = row;
-    const label = uniqueCompactLabel(base, candidate, usedLabels);
-    if (!label) {
-      invalidOptionCount++;
-      continue;
-    }
+    const { candidate } = row;
+    const label = shortCompactOptionId(picked.length);
     if (picked.length >= maxOptions) {
       budgetCap = 'options';
       firstRejectedCount = picked.length + 1;
@@ -535,7 +488,6 @@ function selectCompactJevShortlist(
     }
     picked.push(candidate);
     pickedLabels.push(label);
-    usedLabels.add(label);
     finalState = state;
   }
   const countExceeded = group.length > maxOptions;
@@ -557,10 +509,7 @@ function selectCompactJevShortlist(
   if (picked.length < MIN_JEV_OPTIONS) {
     return {
       ok: false,
-      reason:
-        invalidOptionCount > 0 && group.length - invalidOptionCount < MIN_JEV_OPTIONS
-          ? 'invalid-options'
-          : 'state-limit',
+      reason: 'state-limit',
       shortlistCount: picked.length,
       ...(shortlist ? { shortlist } : {}),
       ...(budgetCap ? { budgetCap } : {}),
@@ -575,10 +524,13 @@ function selectCompactJevShortlist(
   const rows = picked.map((candidate) => rowFor(candidate));
   const selection: CompactSelectionBase = Object.freeze({
     task,
+    languages,
+    needsImage,
     tools,
-    ctx,
-    out,
+    contextDemand,
+    outputDemand,
     rows: Object.freeze(rows),
+    optionIds: Object.freeze([...pickedLabels]),
     candidateIds: Object.freeze(picked.map((candidate) => candidate.id)),
     eligibleCount: candidates.length,
     consideredCount: group.length,
@@ -958,31 +910,68 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       ...(budgetCap ? { budgetCap } : {}),
       ...(firstRejectedCount !== undefined ? { firstRejectedCount } : {}),
     };
-    const traceSelection: JevSelectionTrace | undefined = compactSelection
-      ? {
-          version: 2,
-          coverage: 'process-local',
-          task: compactSelection.task,
-          tools: compactSelection.tools,
-          ctx: compactSelection.ctx,
-          out: compactSelection.out,
-          stream: false,
-          rows: compactSelection.rows.map((row, index) => ({
-            candidateId: compactSelection.candidateIds[index] ?? '',
-            ...row,
-          })),
-          candidateIds: compactSelection.candidateIds,
-          eligibleCount: compactSelection.eligibleCount,
-          consideredCount: compactSelection.consideredCount,
-          shortlistedCount: compactSelection.shortlistedCount,
-          omittedCount: compactSelection.omittedCount,
-          maxOptions: compactSelection.maxOptions,
-          ...(compactSelection.budgetCap ? { budgetCap: compactSelection.budgetCap } : {}),
-          ...(compactSelection.firstRejectedCount !== undefined
-            ? { firstRejectedCount: compactSelection.firstRejectedCount }
-            : {}),
-        }
-      : undefined;
+    const compactOptionSnapshots: readonly JevSelectionOptionSnapshot[] | undefined =
+      compactSelection
+        ? Object.freeze(compactSelection.rows.map(selectionOptionSnapshotFromRow))
+        : undefined;
+    const selectionOptionsBase =
+      compactSelection && compactOptionSnapshots
+        ? Object.freeze({
+            version: 3 as const,
+            optionIds: compactSelection.optionIds,
+            options: compactOptionSnapshots,
+          })
+        : undefined;
+    let requestDispatched = false;
+    const compactSelectionIndex = (candidateId: string | undefined): number | null => {
+      if (!compactSelection || typeof candidateId !== 'string') return null;
+      const index = compactSelection.candidateIds.indexOf(candidateId);
+      return index >= 0 ? index : null;
+    };
+    const selectionOptionsField = (
+      selectedIndex: number | null,
+    ): { readonly selectionOptions?: JevSelectionOptionsAudit } => {
+      if (!selectionOptionsBase || !requestDispatched) return {};
+      return {
+        selectionOptions: Object.freeze({
+          ...selectionOptionsBase,
+          selectedIndex,
+        }),
+      };
+    };
+    const traceSelection: JevSelectionTrace | undefined =
+      compactSelection && compactOptionSnapshots
+        ? {
+            version: 3,
+            coverage: 'process-local',
+            task: compactSelection.task,
+            languages: compactSelection.languages,
+            needsImage: compactSelection.needsImage,
+            tools: compactSelection.tools,
+            contextDemand: compactSelection.contextDemand,
+            outputDemand: compactSelection.outputDemand,
+            stream: false,
+            options: compactSelection.candidateIds.flatMap((candidateId, index) => {
+              const optionId = compactSelection.optionIds[index];
+              const snapshot = compactOptionSnapshots[index];
+              return optionId === undefined || snapshot === undefined
+                ? []
+                : [{ optionId, candidateId, ...snapshot }];
+            }),
+            optionIds: compactSelection.optionIds,
+            candidateIds: compactSelection.candidateIds,
+            selectedIndex: null,
+            eligibleCount: compactSelection.eligibleCount,
+            consideredCount: compactSelection.consideredCount,
+            shortlistedCount: compactSelection.shortlistedCount,
+            omittedCount: compactSelection.omittedCount,
+            maxOptions: compactSelection.maxOptions,
+            ...(compactSelection.budgetCap ? { budgetCap: compactSelection.budgetCap } : {}),
+            ...(compactSelection.firstRejectedCount !== undefined
+              ? { firstRejectedCount: compactSelection.firstRejectedCount }
+              : {}),
+          }
+        : undefined;
     const telemetryBase = {
       ...telemetryThresholds,
       ...withShortlist,
@@ -1026,6 +1015,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           jevFailureStage: 'abort',
           ...(observedHttpStatus !== undefined ? { httpStatus: observedHttpStatus } : {}),
           ...telemetryBase,
+          ...selectionOptionsField(null),
         },
       });
     };
@@ -1052,6 +1042,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
               jevFailureStage: 'timeout',
               ...(observedHttpStatus !== undefined ? { httpStatus: observedHttpStatus } : {}),
               ...telemetryBase,
+              ...selectionOptionsField(null),
             },
           });
         }, timeoutMs);
@@ -1063,6 +1054,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
               candidates: selectedCandidates,
               ...(legacyBaseState ?? {}),
             };
+        requestDispatched = true;
         const response = await fetchDecision(
           {
             ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
@@ -1171,6 +1163,11 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
                   ? { minMargin: decoded.thresholds.minMargin }
                   : {}),
               ...telemetryBase,
+              ...selectionOptionsField(
+                outcome === 'selected' && effectiveChoice !== null
+                  ? compactSelectionIndex(effectiveChoice)
+                  : null,
+              ),
               ...(invalidScores || invalidChoice ? { fallbackReason: 'invalid-response' } : {}),
               ...(outcome === 'error' ? { jevFailureStage: 'response' } : {}),
             };
@@ -1275,6 +1272,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
                 fallbackStrategy,
                 ...statusField,
                 ...telemetryBase,
+                ...selectionOptionsField(compactSelectionIndex(mapped)),
               },
             };
           }
@@ -1289,6 +1287,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
                 jevFailureStage: 'response',
                 ...statusField,
                 ...telemetryBase,
+                ...selectionOptionsField(null),
               },
             };
           }
@@ -1301,6 +1300,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
               fallbackReason: 'below-threshold',
               ...statusField,
               ...telemetryBase,
+              ...selectionOptionsField(null),
             },
           };
         }
@@ -1351,6 +1351,7 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
           jevFailureStage: stage,
           ...(status !== undefined ? { httpStatus: status } : {}),
           ...telemetryBase,
+          ...selectionOptionsField(null),
         },
       };
     } finally {
@@ -1370,6 +1371,9 @@ export function createJevStrategy(config: JevStrategyConfig): RoutingStrategy {
       ...selection,
       choice: decision.choice,
       margin: decision.margin === undefined ? null : decision.margin,
+      ...(selection.version === 3
+        ? { selectedIndex: decision.selectionOptions?.selectedIndex ?? null }
+        : {}),
       ...(decision.fallbackReason === undefined ? {} : { fallbackReason: decision.fallbackReason }),
     };
     return { ...result, jevDecision: { ...decision, selection: enriched } };

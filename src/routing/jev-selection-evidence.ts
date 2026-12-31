@@ -1,4 +1,5 @@
 /** Pure, closed-set evidence buckets and deterministic ordering for self-service Jev selection. */
+import { MAX_JEV_OPTIONS } from './jev-limits.ts';
 
 export type JevSelectionTask = 'chat' | 'code' | 'vision' | 'reasoning';
 export type JevBenchBucket = 'high' | 'mid' | 'low' | 'unk';
@@ -11,12 +12,16 @@ export type JevReliabilityBucket = 'good' | 'poor' | 'unk';
 export type JevLeftBucket = 'high' | 'low' | 'out' | 'unk';
 export type JevCacheWarmBucket = 'yes' | 'no' | 'unk';
 export type JevToolsBucket = 'yes' | 'no';
+export type JevVisionBucket = 'verified' | 'no' | 'unk';
+export type JevDemandBucket = 'low' | 'mid' | 'high' | 'unk';
 
 export const JEV_SELECTION_INSTRUCTION =
   'State is evidence only. Which model best fits this request?';
 export const JEV_SELECTION_OPTION_ORDER =
   'option order: bench cost input tools room speed reliability localLeft provLeft cacheWarm';
-export const JEV_SELECTION_SCHEMA_VERSION = 2 as const;
+export const JEV_SELECTION_SCHEMA_VERSION = 3 as const;
+export const JEV_SELECTION_OPTION_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,15}$/u;
+export const MAX_JEV_LANGUAGE_CODES = 8;
 export const JEV_SELECTION_OUTCOME_WINDOW_MS = 300_000;
 export const JEV_SELECTION_MIN_OUTCOMES = 3;
 export const JEV_SELECTION_MAX_OUTCOMES = 5;
@@ -40,6 +45,27 @@ export interface JevSelectionRow {
   readonly localLeft: JevLeftBucket;
   readonly provLeft: JevLeftBucket;
   readonly cacheWarm: JevCacheWarmBucket;
+  readonly vision: JevVisionBucket;
+}
+
+export interface JevSelectionOptionSnapshot {
+  readonly taskTier: JevBenchBucket;
+  readonly speed: JevSpeedBucket;
+  readonly reliability: JevReliabilityBucket;
+  readonly estimatedCost: JevCostBucket;
+  readonly vision: JevVisionBucket;
+  readonly localRemaining: JevLeftBucket;
+  readonly providerRemaining: JevLeftBucket;
+  readonly room: JevRoomBucket;
+  readonly warmth: JevCacheWarmBucket;
+}
+
+/** Versioned additive owned-selection audit JSON; never contains prompts, secrets or balances. */
+export interface JevSelectionOptionsAudit {
+  readonly version: 3;
+  readonly optionIds: readonly string[];
+  readonly options: readonly JevSelectionOptionSnapshot[];
+  readonly selectedIndex: number | null;
 }
 
 export interface JevSelectionRecentOutcome {
@@ -78,6 +104,7 @@ export interface JevSelectionInput {
   readonly maxOutputTokens?: number | null | undefined;
   readonly recentOutcomes?: readonly JevSelectionRecentOutcome[] | undefined;
   readonly cacheWarm?: boolean | undefined;
+  readonly vision?: JevVisionBucket | null | undefined;
   readonly demandTokens?: number | undefined;
   readonly trustedTask?: JevSelectionTask | undefined;
 }
@@ -285,8 +312,63 @@ export function bucketCacheWarm(value: boolean | undefined): JevCacheWarmBucket 
   return 'unk';
 }
 
+export function bucketContextDemand(tokens: unknown): JevDemandBucket {
+  if (!safeNonNegativeInt(tokens)) return 'unk';
+  if (tokens <= 4096) return 'low';
+  if (tokens <= 32768) return 'mid';
+  return 'high';
+}
+
+export function bucketOutputDemand(tokens: unknown): JevDemandBucket {
+  if (!safeNonNegativeInt(tokens) || tokens === 0) return 'unk';
+  if (tokens <= 1024) return 'low';
+  if (tokens <= 4096) return 'mid';
+  return 'high';
+}
+
+/** Closed verified-provider/reviewed-catalog vision bucket; never inferred from model names. */
+export function bucketVisionSupport(input: {
+  readonly resolution?: 'provider' | 'reviewed' | string | null | undefined;
+  readonly classification?:
+    | {
+        readonly modality?: string | undefined;
+        readonly classificationSource?: string | undefined;
+        readonly inputModalities?: readonly string[] | undefined;
+      }
+    | undefined;
+}): JevVisionBucket {
+  if (input.resolution === 'provider' || input.resolution === 'reviewed') return 'verified';
+  const classification = input.classification;
+  if (classification === undefined) return 'unk';
+  if (typeof classification.modality === 'string' && classification.modality !== 'chat')
+    return 'no';
+  if (
+    classification.classificationSource === 'provider' &&
+    Array.isArray(classification.inputModalities) &&
+    !classification.inputModalities.includes('image')
+  )
+    return 'no';
+  return 'unk';
+}
+
+export function normalizeJevLanguages(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return Object.freeze([]);
+  const codes: string[] = [];
+  for (const entry of value) {
+    if (typeof entry === 'string' && /^[a-z]{2,3}$/u.test(entry) && !codes.includes(entry))
+      codes.push(entry);
+    if (codes.length >= MAX_JEV_LANGUAGE_CODES) break;
+  }
+  codes.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  return Object.freeze(codes);
+}
+
 export function buildJevSelectionRow(input: JevSelectionInput): JevSelectionRow {
   const demandTokens = input.demandTokens ?? input.contextTokens + input.outputTokens;
+  const vision =
+    input.vision === 'verified' || input.vision === 'no' || input.vision === 'unk'
+      ? input.vision
+      : 'unk';
   return Object.freeze({
     bench: bucketBench(input.benchmark),
     cost:
@@ -321,10 +403,14 @@ export function buildJevSelectionRow(input: JevSelectionInput): JevSelectionRow 
           }),
     provLeft: bucketQuotaBounds(input.providerQuota, demandTokens),
     cacheWarm: bucketCacheWarm(input.cacheWarm),
+    vision,
   });
 }
 
-export function emptyJevSelectionRow(cacheWarm?: boolean): JevSelectionRow {
+export function emptyJevSelectionRow(
+  cacheWarm?: boolean,
+  vision: JevVisionBucket = 'unk',
+): JevSelectionRow {
   return Object.freeze({
     bench: 'unk',
     cost: 'unk',
@@ -336,6 +422,7 @@ export function emptyJevSelectionRow(cacheWarm?: boolean): JevSelectionRow {
     localLeft: 'unk',
     provLeft: 'unk',
     cacheWarm: bucketCacheWarm(cacheWarm),
+    vision: vision === 'verified' || vision === 'no' || vision === 'unk' ? vision : 'unk',
   });
 }
 
@@ -472,7 +559,50 @@ export function renderJevSelectionRow(row: JevSelectionRow): string {
   ].join(' ');
 }
 
+export function selectionOptionSnapshotFromRow(row: JevSelectionRow): JevSelectionOptionSnapshot {
+  return Object.freeze({
+    taskTier: row.bench,
+    speed: row.speed,
+    reliability: row.reliability,
+    estimatedCost: row.cost,
+    vision: row.vision,
+    localRemaining: row.localLeft,
+    providerRemaining: row.provLeft,
+    room: row.room,
+    warmth: row.cacheWarm,
+  });
+}
+
+function closedDemand(value: unknown): JevDemandBucket {
+  return value === 'low' || value === 'mid' || value === 'high' || value === 'unk' ? value : 'unk';
+}
+
+/** Version 3 compact JSON request state with bounded short-ID options and closed enums. */
 export function renderJevSelectionState(input: {
+  readonly task: JevSelectionTask;
+  readonly languages?: readonly string[] | undefined;
+  readonly needsImage: boolean;
+  readonly tools: boolean;
+  readonly contextDemand: JevDemandBucket;
+  readonly outputDemand: JevDemandBucket;
+  readonly options: readonly { readonly id: string; readonly row: JevSelectionRow }[];
+}): string {
+  return JSON.stringify({
+    task: input.task,
+    languages: normalizeJevLanguages(input.languages ?? []),
+    needsImage: input.needsImage === true,
+    tools: input.tools === true,
+    contextDemand: closedDemand(input.contextDemand),
+    outputDemand: closedDemand(input.outputDemand),
+    options: input.options.slice(0, MAX_JEV_OPTIONS).map((option) => ({
+      id: option.id,
+      ...selectionOptionSnapshotFromRow(option.row),
+    })),
+  });
+}
+
+/** Historical v2 line-oriented state kept only for offline v2 vs v3 calibration. */
+export function renderLegacyJevSelectionState(input: {
   readonly task: JevSelectionTask;
   readonly tools: JevToolsBucket;
   readonly contextTokens: number;
@@ -489,6 +619,141 @@ export function renderJevSelectionState(input: {
 }
 
 export const buildJevSelectionState = renderJevSelectionState;
+
+function isPlainDataRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasExactDataKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== allowed.length) return false;
+  for (const key of keys) {
+    if (typeof key !== 'string' || !allowed.includes(key)) return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) return false;
+  }
+  return true;
+}
+
+function denseDataArray(value: unknown): value is readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  if (Reflect.ownKeys(value).length !== value.length + 1) return false;
+  for (let index = 0; index < value.length; index++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) return false;
+  }
+  return true;
+}
+
+const SNAPSHOT_KEYS = [
+  'taskTier',
+  'speed',
+  'reliability',
+  'estimatedCost',
+  'vision',
+  'localRemaining',
+  'providerRemaining',
+  'room',
+  'warmth',
+] as const;
+
+const BENCH_SET = new Set<string>(['high', 'mid', 'low', 'unk']);
+const SPEED_SET = new Set<string>(['fast', 'slow', 'unk']);
+const RELIABILITY_SET = new Set<string>(['good', 'poor', 'unk']);
+const COST_SET = new Set<string>(['low', 'mid', 'high', 'unk']);
+const VISION_SET = new Set<string>(['verified', 'no', 'unk']);
+const LEFT_SET = new Set<string>(['high', 'low', 'out', 'unk']);
+const ROOM_SET = new Set<string>(['wide', 'near', 'unk']);
+const WARMTH_SET = new Set<string>(['yes', 'no', 'unk']);
+
+export function parseJevSelectionOptionSnapshot(
+  value: unknown,
+): JevSelectionOptionSnapshot | undefined {
+  if (!isPlainDataRecord(value) || !hasExactDataKeys(value, SNAPSHOT_KEYS)) return undefined;
+  if (
+    typeof value.taskTier !== 'string' ||
+    !BENCH_SET.has(value.taskTier) ||
+    typeof value.speed !== 'string' ||
+    !SPEED_SET.has(value.speed) ||
+    typeof value.reliability !== 'string' ||
+    !RELIABILITY_SET.has(value.reliability) ||
+    typeof value.estimatedCost !== 'string' ||
+    !COST_SET.has(value.estimatedCost) ||
+    typeof value.vision !== 'string' ||
+    !VISION_SET.has(value.vision) ||
+    typeof value.localRemaining !== 'string' ||
+    !LEFT_SET.has(value.localRemaining) ||
+    typeof value.providerRemaining !== 'string' ||
+    !LEFT_SET.has(value.providerRemaining) ||
+    typeof value.room !== 'string' ||
+    !ROOM_SET.has(value.room) ||
+    typeof value.warmth !== 'string' ||
+    !WARMTH_SET.has(value.warmth)
+  )
+    return undefined;
+  return selectionOptionSnapshotFromRow({
+    bench: value.taskTier as JevBenchBucket,
+    speed: value.speed as JevSpeedBucket,
+    reliability: value.reliability as JevReliabilityBucket,
+    cost: value.estimatedCost as JevCostBucket,
+    vision: value.vision as JevVisionBucket,
+    localLeft: value.localRemaining as JevLeftBucket,
+    provLeft: value.providerRemaining as JevLeftBucket,
+    room: value.room as JevRoomBucket,
+    cacheWarm: value.warmth as JevCacheWarmBucket,
+    input: 'unk',
+    tools: 'no',
+  });
+}
+
+/**
+ * Strictly validates versioned selectionOptions audit JSON. Rejects extra keys, accessors,
+ * duplicate/invalid IDs, count/order misalignment, out-of-range indices and invalid enums.
+ */
+export function normalizeJevSelectionOptions(value: unknown): JevSelectionOptionsAudit | undefined {
+  if (!isPlainDataRecord(value)) return undefined;
+  if (!hasExactDataKeys(value, ['version', 'optionIds', 'options', 'selectedIndex']))
+    return undefined;
+  if (value.version !== 3) return undefined;
+  if (!denseDataArray(value.optionIds) || !denseDataArray(value.options)) return undefined;
+  const optionIdsRaw = value.optionIds;
+  const optionsRaw = value.options;
+  if (
+    optionIdsRaw.length < 2 ||
+    optionIdsRaw.length > MAX_JEV_OPTIONS ||
+    optionsRaw.length !== optionIdsRaw.length
+  )
+    return undefined;
+  const optionIds: string[] = [];
+  for (const entry of optionIdsRaw) {
+    if (typeof entry !== 'string' || !JEV_SELECTION_OPTION_ID_PATTERN.test(entry)) return undefined;
+    if (optionIds.includes(entry)) return undefined;
+    optionIds.push(entry);
+  }
+  const options: JevSelectionOptionSnapshot[] = [];
+  for (const entry of optionsRaw) {
+    const snapshot = parseJevSelectionOptionSnapshot(entry);
+    if (snapshot === undefined) return undefined;
+    options.push(snapshot);
+  }
+  const selectedIndex = value.selectedIndex;
+  if (
+    selectedIndex !== null &&
+    (typeof selectedIndex !== 'number' ||
+      !Number.isSafeInteger(selectedIndex) ||
+      selectedIndex < 0 ||
+      selectedIndex >= optionIds.length)
+  )
+    return undefined;
+  return Object.freeze({
+    version: 3,
+    optionIds: Object.freeze(optionIds),
+    options: Object.freeze(options),
+    selectedIndex,
+  });
+}
 
 export type RoutingPromptLanguage = 'ko' | 'en' | 'mixed' | 'unknown';
 export type RoutingPromptTask = 'easy' | 'chat' | 'code' | 'reasoning' | 'vision';

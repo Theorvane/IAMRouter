@@ -10,6 +10,12 @@ import {
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
 import { createHealthCollector } from '../src/routing/automatic-health.ts';
+import { sanitizeRoutingTrace } from '../src/routing/routing-trace.ts';
+import {
+  InvalidGatewayAuditEvent,
+  projectGatewayAuditEvent,
+  validateOwnedAuditDetails,
+} from '../src/shared/audit/event-projection.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import { applyPostgresMigrations } from '../src/storage/postgres-migrations.ts';
 import { openMigrationTestDatabase } from './helpers/migration-test-database.ts';
@@ -657,4 +663,282 @@ test('direct configured Sanhouse gateway forwards status and failure stage repor
       await f.db.close();
     }
   }
+});
+
+test('selectionOptions audit JSON validates version, alignment, enums, skips and preserves legacy v2 trace reads', () => {
+  const snapshot = {
+    taskTier: 'high' as const,
+    speed: 'fast' as const,
+    reliability: 'good' as const,
+    estimatedCost: 'mid' as const,
+    vision: 'verified' as const,
+    localRemaining: 'high' as const,
+    providerRemaining: 'unk' as const,
+    room: 'wide' as const,
+    warmth: 'yes' as const,
+  };
+  const base = {
+    requestId: 'req-selection-options',
+    principalId: 'person',
+    credentialId: 'cred-1',
+    policyVersions: [],
+    routeVersion: 'route-v1',
+    modelAlias: 'auto',
+    kind: 'owned-selection' as const,
+    candidateId: 'candidate-1',
+    selection: 'strategy' as const,
+    strategy: 'jev-research' as const,
+  };
+  const detailsBase = {
+    routeVersion: 'route-v1',
+    modelAlias: 'auto',
+    candidateId: 'candidate-1',
+    selection: 'strategy',
+    strategy: 'jev-research',
+  };
+  const valid = {
+    ...base,
+    jevCandidateCount: 3,
+    shortlistCount: 2,
+    selectionOptions: {
+      version: 3,
+      optionIds: ['A', 'B'],
+      options: [snapshot, { ...snapshot, warmth: 'unk' }],
+      selectedIndex: 1,
+    },
+  };
+  const projected = projectGatewayAuditEvent(valid, 1000);
+  assert.deepEqual(projected.details.selectionOptions, valid.selectionOptions);
+  validateOwnedAuditDetails('owned-selection', {
+    ...detailsBase,
+    jevCandidateCount: 3,
+    shortlistCount: 2,
+    selectionOptions: valid.selectionOptions,
+  });
+
+  const timeoutFallback = projectGatewayAuditEvent(
+    {
+      ...base,
+      selection: 'deterministic-fallback',
+      jevFallbackReason: 'timeout',
+      jevFailureStage: 'timeout',
+      selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+    },
+    1000,
+  );
+  const timeoutOptions = timeoutFallback.details.selectionOptions as {
+    readonly selectedIndex?: unknown;
+  };
+  assert.equal(timeoutOptions.selectedIndex, null);
+  validateOwnedAuditDetails('owned-selection', {
+    ...detailsBase,
+    selection: 'deterministic-fallback',
+    jevFallbackReason: 'timeout',
+    jevFailureStage: 'timeout',
+    selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+  });
+
+  const legacy = projectGatewayAuditEvent(
+    {
+      ...base,
+      shortlistCount: 2,
+    },
+    1000,
+  );
+  assert.equal(legacy.details.selectionOptions, undefined);
+  validateOwnedAuditDetails('owned-selection', { ...detailsBase, shortlistCount: 2 });
+  const scanned = sanitizeRoutingTrace({
+    requestId: 'req-v2-legacy',
+    occurredAtMs: 1000,
+    principalId: 'user-1',
+    modelAlias: 'auto',
+    routeVersion: 'v1',
+    mode: 'live',
+    strategy: 'jev',
+    outcome: 'succeeded',
+    totalDurationMs: 5,
+    maxAttempts: 2,
+    plannedCandidates: [],
+    excluded: [],
+    attempts: [],
+    jev: {
+      outcome: 'selected',
+      choice: 'c1',
+      fallbackStrategy: 'priority',
+      selection: {
+        version: 2,
+        coverage: 'process-local',
+        task: 'chat',
+        tools: 'no',
+        ctx: 12,
+        out: 512,
+        stream: false,
+        rows: [
+          {
+            candidateId: 'c1',
+            bench: 'high',
+            cost: 'low',
+            input: 'text',
+            tools: 'no',
+            room: 'wide',
+            speed: 'fast',
+            reliability: 'good',
+            localLeft: 'high',
+            provLeft: 'unk',
+            cacheWarm: 'unk',
+          },
+          {
+            candidateId: 'c2',
+            bench: 'mid',
+            cost: 'mid',
+            input: 'text',
+            tools: 'no',
+            room: 'wide',
+            speed: 'fast',
+            reliability: 'good',
+            localLeft: 'high',
+            provLeft: 'unk',
+            cacheWarm: 'unk',
+          },
+        ],
+        candidateIds: ['c1', 'c2'],
+        eligibleCount: 2,
+        consideredCount: 2,
+        shortlistedCount: 2,
+        omittedCount: 0,
+        maxOptions: 8,
+        choice: 'c1',
+        margin: 0.4,
+      },
+    },
+  } as unknown as Parameters<typeof sanitizeRoutingTrace>[0]);
+  assert.equal(scanned.jev?.selection?.version, 2);
+  assert.equal(scanned.jev?.selection?.version === 2 ? scanned.jev.selection.rows.length : -1, 2);
+
+  const invalidCases: Record<string, unknown>[] = [
+    { selectionOptions: { ...valid.selectionOptions, version: 2 } },
+    { selectionOptions: { ...valid.selectionOptions, version: 4 } },
+    { selectionOptions: { ...valid.selectionOptions, optionIds: ['A'] } },
+    { selectionOptions: { ...valid.selectionOptions, optionIds: ['A', 'A'] } },
+    { selectionOptions: { ...valid.selectionOptions, optionIds: ['A', 'bad id'] } },
+    {
+      selectionOptions: {
+        ...valid.selectionOptions,
+        optionIds: ['A', 'B'],
+        options: [snapshot],
+      },
+    },
+    {
+      selectionOptions: {
+        ...valid.selectionOptions,
+        options: [snapshot, snapshot, snapshot],
+      },
+    },
+    {
+      selectionOptions: {
+        ...valid.selectionOptions,
+        options: [{ ...snapshot, vision: 'inferred-from-name' }, snapshot],
+      },
+    },
+    {
+      selectionOptions: {
+        ...valid.selectionOptions,
+        options: [{ ...snapshot, secret: 'sk-secret' }, snapshot],
+      },
+    },
+    { selectionOptions: { ...valid.selectionOptions, selectedIndex: 2 } },
+    { selectionOptions: { ...valid.selectionOptions, selectedIndex: -1 } },
+    { selectionOptions: { ...valid.selectionOptions, selectedIndex: 1.5 } },
+    { selectionOptions: { ...valid.selectionOptions, prompt: 'private prompt' } },
+    {
+      selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+      jevFallbackReason: 'single-candidate',
+    },
+    {
+      selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+      jevFallbackReason: 'tool-continuation',
+    },
+    {
+      selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+      jevFallbackReason: 'disabled',
+    },
+    {
+      shortlistCount: 3,
+    },
+    { jevCandidateCount: 1 },
+    {
+      selectionOptions: {
+        ...valid.selectionOptions,
+        optionIds: Array.from({ length: 9 }, (_, index) => `O${index}`),
+        options: Array.from({ length: 9 }, () => snapshot),
+      },
+    },
+    {
+      selectionOptions: {
+        ...valid.selectionOptions,
+        optionIds: undefined,
+      },
+    },
+  ];
+  for (const bad of invalidCases) {
+    const candidate = {
+      ...base,
+      jevCandidateCount: 3,
+      shortlistCount: 2,
+      selectionOptions: valid.selectionOptions,
+      ...bad,
+    };
+    assert.throws(
+      () => projectGatewayAuditEvent(candidate, 1000),
+      InvalidGatewayAuditEvent,
+      JSON.stringify(bad),
+    );
+    const details = {
+      ...detailsBase,
+      jevCandidateCount: 3,
+      shortlistCount: 2,
+      selectionOptions: valid.selectionOptions,
+      ...bad,
+    };
+    assert.throws(
+      () => validateOwnedAuditDetails('owned-selection', details),
+      InvalidGatewayAuditEvent,
+      JSON.stringify(bad),
+    );
+  }
+  const getterSnapshot = Object.defineProperty({}, 'taskTier', {
+    enumerable: true,
+    get: () => 'high',
+  });
+  assert.throws(
+    () =>
+      projectGatewayAuditEvent(
+        {
+          ...base,
+          jevCandidateCount: 3,
+          shortlistCount: 2,
+          selectionOptions: {
+            ...valid.selectionOptions,
+            options: [getterSnapshot, snapshot],
+          },
+        },
+        1000,
+      ),
+    InvalidGatewayAuditEvent,
+  );
+  const nonDense = ['A', 'B'];
+  Object.defineProperty(nonDense, '0', { enumerable: false, value: 'A' });
+  assert.throws(
+    () =>
+      projectGatewayAuditEvent(
+        {
+          ...base,
+          jevCandidateCount: 3,
+          shortlistCount: 2,
+          selectionOptions: { ...valid.selectionOptions, optionIds: nonDense },
+        },
+        1000,
+      ),
+    InvalidGatewayAuditEvent,
+  );
 });

@@ -66,6 +66,9 @@ import {
 } from '../routing/jev-request-state.ts';
 import {
   appendRollingAttempt,
+  bucketContextDemand,
+  bucketOutputDemand,
+  bucketVisionSupport,
   buildJevSelectionRow,
   classifyRoutingPrompt,
   compareJevSelectionRows,
@@ -2841,24 +2844,25 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         request,
         sharePrompt: router.sharePrompt,
       }).signals;
+      const promptTextForClassification = routingPromptText(request);
+      const hasReasoningForClassification = requestUsesReasoning({
+        ...(request.reasoning_effort !== undefined
+          ? { reasoningEffort: request.reasoning_effort }
+          : {}),
+        ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+      });
+      const detectedPromptClassification = classifyRoutingPrompt({
+        text: promptTextForClassification.text,
+        hasPriorHistory: request.messages.length > 1,
+        hasTools: signalsForEvidence.hasTools,
+        hasImages: visionRequired,
+        hasReasoning: hasReasoningForClassification,
+        truncated: promptTextForClassification.truncated,
+      });
       let promptClassification: RoutingPromptClassification | undefined;
       let evidenceTask: ReturnType<typeof selectJevTask>;
       if (routingQualityEnforcementEnabled) {
-        const promptText = routingPromptText(request);
-        const hasReasoning = requestUsesReasoning({
-          ...(request.reasoning_effort !== undefined
-            ? { reasoningEffort: request.reasoning_effort }
-            : {}),
-          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
-        });
-        promptClassification = classifyRoutingPrompt({
-          text: promptText.text,
-          hasPriorHistory: request.messages.length > 1,
-          hasTools: signalsForEvidence.hasTools,
-          hasImages: visionRequired,
-          hasReasoning,
-          truncated: promptText.truncated,
-        });
+        promptClassification = detectedPromptClassification;
         const trustedTask =
           promptClassification.task === 'code'
             ? ('code' as const)
@@ -2882,6 +2886,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
         });
       }
+      const requestLanguages = detectedPromptClassification.requiredLanguages;
+      const requestContextDemand = bucketContextDemand(signalsForEvidence.estimatedContextTokens);
+      const requestOutputDemand = bucketOutputDemand(signalsForEvidence.requestedMaxOutput);
       const qualityNow = routingQualityEnforcementEnabled ? now() : 0;
       const compiledQualityManifest = routingQualityEnforcementEnabled
         ? compileReviewedRoutingQualityManifest(reviewedRoutingQualityManifest, qualityNow)
@@ -3085,6 +3092,27 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         }
         const recent = recentOutcomes.get(`${requestFingerprint}\0${model.id}`) ?? [];
         const rowNowMs = routingQualityEnforcementEnabled ? qualityNow : now();
+        const modelAccount = accountsById.get(model.accountId);
+        const modelClassification = models.classifyModel(model.accountId, model.upstreamModelId);
+        const visionResolution = modelAccount
+          ? resolveVisionSupport({
+              origin: modelAccount.origin,
+              providerKind: modelAccount.providerKind,
+              dialect: modelAccount.dialect,
+              basePath: model.basePath,
+              upstreamModelId: model.upstreamModelId,
+              nowMs: rowNowMs,
+              classification: modelClassification,
+            })
+          : undefined;
+        const visionBucket = bucketVisionSupport({
+          resolution: visionResolution?.source,
+          classification: {
+            modality: modelClassification.modality,
+            classificationSource: modelClassification.classificationSource,
+            inputModalities: modelClassification.inputModalities,
+          },
+        });
         nextSelectionRows.set(
           model.id,
           buildJevSelectionRow({
@@ -3095,6 +3123,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             outputTokens: evidenceOut,
             nowMs: rowNowMs,
             benchmark: selectionBenchmarkTier,
+            vision: visionBucket,
             price: price ? { inputRate: price.inputRate, outputRate: price.outputRate } : null,
             localQuota: localQuota ?? null,
             providerQuota: providerBounds,
@@ -3269,6 +3298,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     requestState: {
                       ...baseState,
                       ...(routingQualityEnforcementEnabled ? { task: evidenceTask } : {}),
+                      languages: requestLanguages,
+                      contextDemand: requestContextDemand,
+                      outputDemand: requestOutputDemand,
                       evidence,
                     },
                     compact: true,

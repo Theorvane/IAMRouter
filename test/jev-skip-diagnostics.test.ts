@@ -370,6 +370,7 @@ test('self-service skips label single-candidate and tool-continuation without je
       assert.equal(details.minMargin, undefined, scenario.name);
       assert.equal(details.jevHttpStatus, undefined, scenario.name);
       assert.equal(details.shortlist, undefined, scenario.name);
+      assert.equal(details.selectionOptions, undefined, scenario.name);
 
       const trace = runtime.trace(requestId, true);
       assert.equal(trace?.jev?.outcome, scenario.outcome, scenario.name);
@@ -467,6 +468,18 @@ test('full-fit and capped compact shortlists persist jevCandidateCount and short
     assert.equal(details.shortlistCount, 2);
     assert.equal(details.shortlist, undefined);
     assert.equal(details.jevFailureStage, undefined);
+    const selectionOptions = details.selectionOptions as
+      | {
+          readonly version?: number;
+          readonly optionIds?: readonly string[];
+          readonly options?: readonly unknown[];
+          readonly selectedIndex?: number | null;
+        }
+      | undefined;
+    assert.equal(selectionOptions?.version, 3);
+    assert.deepEqual(selectionOptions?.optionIds, ['A', 'B']);
+    assert.equal(selectionOptions?.options?.length, 2);
+    assert.equal(selectionOptions?.selectedIndex, 0);
     const trace = runtime.trace('req-full-fit', true);
     assert.equal(trace?.jev?.jevCandidateCount, 2);
     assert.equal(trace?.jev?.shortlistCount, 2);
@@ -501,13 +514,18 @@ test('full-fit and capped compact shortlists persist jevCandidateCount and short
     assert.equal(network, 1);
     const details = await selectionDetails(capped, 'req-capped');
     assert.equal(details.jevCandidateCount, 10);
-    assert.equal(details.shortlistCount, 8);
+    assert.equal(details.shortlistCount, 2);
     assert.deepEqual(details.shortlist, {
       eligibleCount: 10,
-      shortlistedCount: 8,
-      omittedCount: 2,
-      reason: 'candidate-limit',
+      shortlistedCount: 2,
+      omittedCount: 8,
+      reason: 'candidate-and-state-limit',
     });
+    const cappedSelectionOptions = details.selectionOptions as
+      | { readonly version?: number; readonly optionIds?: readonly string[] }
+      | undefined;
+    assert.deepEqual(cappedSelectionOptions?.optionIds, ['A', 'B']);
+    assert.equal(cappedSelectionOptions?.version, 3);
   } finally {
     await capped.close();
   }

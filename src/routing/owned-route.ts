@@ -19,6 +19,10 @@ import {
 } from './invoke-jev-managed-route.ts';
 import type { JevBudgetCap } from './jev-limits.ts';
 import {
+  type JevSelectionOptionsAudit,
+  normalizeJevSelectionOptions,
+} from './jev-selection-evidence.ts';
+import {
   administratorOrder,
   administratorPriorityStrategy,
   type RoutingStrategy,
@@ -110,6 +114,7 @@ export type OwnedAuditEvent =
       readonly jevCandidateCount?: number;
       readonly shortlistCount?: number;
       readonly jevFailureStage?: JevFailureStage;
+      readonly selectionOptions?: JevSelectionOptionsAudit;
       readonly reason?: 'no-candidates' | 'configuration' | 'reservation';
     });
 
@@ -530,6 +535,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         outcome: 'error',
         choice: null,
         fallbackReason: 'invalid-response',
+        ...(jevDecision.selectionOptions
+          ? {
+              selectionOptions: Object.freeze({
+                ...jevDecision.selectionOptions,
+                selectedIndex: null,
+              }),
+            }
+          : {}),
       };
     }
 
@@ -637,6 +650,15 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       (JEV_FAILURE_STAGES as readonly string[]).includes(jevDecision.jevFailureStage)
         ? jevDecision.jevFailureStage
         : undefined;
+    const selectionOptions =
+      jevDecision?.selectionOptions === undefined
+        ? undefined
+        : normalizeJevSelectionOptions(jevDecision.selectionOptions);
+    const skipSelectionOptions =
+      jevFallbackReason === 'single-candidate' ||
+      jevFallbackReason === 'tool-continuation' ||
+      jevFallbackReason === 'disabled' ||
+      jevFallbackReason === 'circuit-open';
     await ports.writeAudit({
       ...base,
       kind: 'owned-selection',
@@ -662,6 +684,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         : {}),
       ...(shortlistCount !== undefined ? { shortlistCount } : {}),
       ...(jevFailureStage !== undefined ? { jevFailureStage } : {}),
+      ...(selectionOptions !== undefined && !skipSelectionOptions ? { selectionOptions } : {}),
     });
 
     const ownedById = new Map(ordered.map((c) => [c.id, c]));
