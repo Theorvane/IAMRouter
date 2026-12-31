@@ -124,12 +124,24 @@ function recordOf(raw: unknown): Record<string, unknown> {
     : (raw as Record<string, unknown>);
 }
 
-test('classifyRoutingFailure fails over on complete pre-delivery HTTP 402 and keeps vetoes and generic 4xx terminal', () => {
+test('classifyRoutingFailure fails over on complete pre-delivery HTTP 402 only when opted in and keeps vetoes and generic 4xx terminal', () => {
+  const defaultStop = classifyRoutingFailure({
+    category: 'other',
+    httpStatus: 402,
+    contentDelivered: false,
+    possiblyBilled: true,
+  });
+  assert.equal(defaultStop.disposition, 'stop');
+  assert.equal(defaultStop.cause, 'client-error');
+  assert.equal(defaultStop.healthSignal, 'none');
+  assert.equal(defaultStop.httpStatus, 402);
+
   const payment = classifyRoutingFailure({
     category: 'other',
     httpStatus: 402,
     contentDelivered: false,
     possiblyBilled: true,
+    allowPaymentFailover: true,
   });
   assert.equal(payment.disposition, 'failover');
   assert.equal(payment.httpStatus, 402);
@@ -146,6 +158,7 @@ test('classifyRoutingFailure fails over on complete pre-delivery HTTP 402 and ke
       httpStatus: 402,
       contentDelivered: false,
       possiblyBilled: true,
+      allowPaymentFailover: true,
       ...veto,
     });
     assert.equal(stopped.disposition, 'stop', JSON.stringify(veto));
@@ -156,6 +169,7 @@ test('classifyRoutingFailure fails over on complete pre-delivery HTTP 402 and ke
       httpStatus: status,
       contentDelivered: false,
       possiblyBilled: true,
+      allowPaymentFailover: true,
     });
     assert.equal(generic.disposition, 'stop', `HTTP ${status}`);
     assert.equal(generic.cause, 'client-error', `HTTP ${status}`);
@@ -538,6 +552,111 @@ test('durable active 402 health rows block all models on that accountId until co
   }
 });
 
+test('failed health-map SELECTs degrade to the account soft cooldown while normal SELECT reads and expiry recovery work', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'pay' });
+    await f.addAccount({ accountId: 'good' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      models: [model('p1', 'pay'), model('p1sib', 'pay'), model('h1', 'good')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/faulted-select-402',
+          strategy: 'latency',
+          maxAttempts: 3,
+          totalTimeoutMs: 120_000,
+          candidates: [
+            { modelId: 'p1', priority: 0, weight: 1 },
+            { modelId: 'p1sib', priority: 0, weight: 1 },
+            { modelId: 'h1', priority: 1, weight: 1 },
+          ],
+        },
+      ],
+    });
+    await f.exec(healthSql);
+    const principal = await f.principal('user:402-faulted-select', ALLOW_ALL);
+    let clock = 1_750_000_000_000;
+    let paymentReply: UpstreamReply = paymentRequired;
+    const calls: string[] = [];
+    const reply = (modelId: string): UpstreamReply => {
+      calls.push(modelId);
+      if (modelId === 'p1') return paymentReply;
+      if (modelId === 'p1sib') return { body: okCompletion('p1sib') };
+      return { body: okCompletion('h1') };
+    };
+    const healthMapSelect = (sql: string) =>
+      /^\s*SELECT/iu.test(sql) && sql.includes('FROM model_health_state');
+    const wrappedConnection: SelfServiceRuntimePorts['connection'] = {
+      query: (sql, params) =>
+        healthMapSelect(sql)
+          ? Promise.reject(new Error('health map SELECT failed'))
+          : f.connection.query(sql, params),
+      transaction: (callback) =>
+        f.connection.transaction(async (tx) => {
+          const wrappedTx: typeof tx = {
+            exec: (sql) => tx.exec(sql),
+            query: (sql, params) =>
+              healthMapSelect(sql)
+                ? Promise.reject(new Error('health map SELECT failed'))
+                : tx.query(sql, params),
+            ...(tx.optional
+              ? {
+                  optional: (inner) =>
+                    tx.optional?.(inner) ?? Promise.reject(new Error('optional')),
+                }
+              : {}),
+          };
+          return callback(wrappedTx);
+        }),
+    };
+    const faultedRuntime = runtimeFor(f, reply, {
+      now: () => clock,
+      connection: wrappedConnection,
+    });
+    const normalRuntime = runtimeFor(f, reply, { now: () => clock });
+    const first = await chat(faultedRuntime, principal, 'router/faulted-select-402');
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(calls, ['p1', 'h1']);
+    const skipped = traceOf(first.body)?.attempts?.find(
+      (attempt) => attempt.candidateId === 'p1sib',
+    );
+    assert.equal(skipped?.status, 'skipped');
+    assert.equal(skipped?.fallbackReason, 'cooldown');
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          "SELECT http_status FROM model_health_state WHERE account_id='pay'",
+          [],
+        )
+      ).rows,
+      [{ http_status: 402 }],
+    );
+
+    calls.length = 0;
+    clock += 29_999;
+    const normal = await chat(normalRuntime, principal, 'router/faulted-select-402');
+    assert.equal(normal.status, 200, JSON.stringify(normal.body));
+    assert.deepEqual(calls, ['h1']);
+    calls.length = 0;
+    const cooled = await chat(faultedRuntime, principal, 'router/faulted-select-402');
+    assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
+    assert.deepEqual(calls, ['h1']);
+
+    calls.length = 0;
+    clock += 1;
+    paymentReply = { body: okCompletion('p1') };
+    const recovered = await chat(faultedRuntime, principal, 'router/faulted-select-402');
+    assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+    assert.deepEqual(calls, ['p1']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('degraded durable health writes still skip siblings in-route and use the account soft cooldown across requests, recovering after expiry', async () => {
   const f = await selfServiceFixture();
   try {
@@ -616,7 +735,12 @@ test('degraded durable health writes still skip siblings in-route and use the ac
     );
 
     calls.length = 0;
-    clock += 30_000;
+    clock += 29_999;
+    const cooled = await chat(runtime, principal, 'router/degraded-402');
+    assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
+    assert.deepEqual(calls, ['h1']);
+    calls.length = 0;
+    clock += 1;
     paymentReply = { body: okCompletion('p1') };
     const recovered = await chat(runtime, principal, 'router/degraded-402');
     assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
@@ -838,11 +962,18 @@ test('402 failover keeps hard/incomplete 429, incomplete 2xx, client abort, over
         let firstAttempt = true;
         let pReply: UpstreamReply = paymentRequired;
         const calls: string[] = [];
-        const shouldFail = (sql: string, params: readonly unknown[]) =>
-          (mode === 'usage-failure' && sql.includes('INSERT INTO usage_records')) ||
-          (mode === 'audit-failure' &&
-            sql.includes('INSERT INTO gateway_audit_events') &&
-            params[1] === 'attempt');
+        let faultAvailable = mode === 'usage-failure' || mode === 'audit-failure';
+        const shouldFail = (sql: string, params: readonly unknown[]) => {
+          if (!faultAvailable) return false;
+          const match =
+            (mode === 'usage-failure' && sql.includes('INSERT INTO usage_records')) ||
+            (mode === 'audit-failure' &&
+              sql.includes('INSERT INTO gateway_audit_events') &&
+              params[1] === 'attempt');
+          if (!match) return false;
+          faultAvailable = false;
+          return true;
+        };
         const wrappedConnection: SelfServiceRuntimePorts['connection'] | undefined =
           mode === 'usage-failure' || mode === 'audit-failure'
             ? {
@@ -966,18 +1097,7 @@ test('402 failover keeps hard/incomplete 429, incomplete 2xx, client abort, over
         );
 
         calls.length = 0;
-        const next = await chat(
-          runtimeFor(
-            f,
-            (modelId) => {
-              calls.push(modelId);
-              return { body: okCompletion(modelId) };
-            },
-            { now: () => clock },
-          ),
-          principal,
-          'router/veto',
-        );
+        const next = await chat(runtime, principal, 'router/veto');
         assert.equal(next.status, 200, JSON.stringify(next.body));
         assert.deepEqual(calls, ['p1']);
       } finally {

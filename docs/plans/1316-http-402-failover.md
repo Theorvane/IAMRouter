@@ -57,3 +57,9 @@
   - Account-scoped skip may prefer a healthy backup account over a previously rejected one until its 30 s cooldown expires; expiry/recovery is verified. Soft state is process-local and disappears on restart. Rollback removes the 402 exception and account-scoped skip with no data migration; existing pair-scoped 404/timeout behavior remains unchanged.
 - Verification evidence to include in the pull request:
   - Red/green test evidence, changed files, exact head SHA, scoped and full validation results with exact test counts, and remaining scope notes (no Jev label/timeout/db/reservation changes).
+
+## Round 1 review fixes (review 6569424174)
+
+- P2 shared classifier opt-in: `allowPaymentFailover` defaults to false in `classifyRoutingFailure`; only self-service passes `true` at both its runtime classification and through `OwnedRouteInput`/`JevManagedRouteInput` to managed classification. Non-self-service owned-gateway callers retain terminal 402 stop behavior; same-registration regression proves one send and one possibly-billed record.
+- P2 unreadable health-map SELECTs: per-request `healthMapUnreadable` tracks failed planning/admission health-map reads and treats durable health as degraded for pending and post-handoff soft learning, including commit guards, so the 30 s account soft cooldown still records when the writable upsert works but SELECTs fail; faulted-SELECT, T+29,999 skip, T+30,000 expiry recovery and normal successful SELECT read tests cover it.
+- P3 process-local test gaps: failed-write test now verifies the same runtime skips at T+29,999 before expiry recovery, and veto handoff faults are one-shot while reusing the original runtime so accidental soft learning is caught.

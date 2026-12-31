@@ -52,6 +52,8 @@ export interface ClassifyRoutingFailureInput {
   readonly nonAnswer?: boolean | undefined;
   /** True when a 429 response explicitly reports hard quota/payment exhaustion rather than transient pressure. */
   readonly hardQuotaOrPayment?: boolean | undefined;
+  /** Opt-in only for callers that enforce accountId exclusion across retries (self-service). */
+  readonly allowPaymentFailover?: boolean | undefined;
   readonly diagnosticReason?: Http404DiagnosticReason | undefined;
 }
 
@@ -85,7 +87,8 @@ function safeHttpStatus(value: unknown): number | undefined {
  * 2. Owner-approved cross-provider fallback (`nonUsageHttp404Fallback === true`) proved
  *    no usage and no generated content/stream data; billing remains honestly `unverified`.
  * A complete pre-delivery HTTP 402 payment rejection fails over with exact status 402 and
- * unverified billing; abort, delivered content, hard quota, incomplete 2xx/429, deadline,
+ * unverified billing only when the caller opts into accountId exclusion; otherwise it stays
+ * terminal. Abort, delivered content, hard quota, incomplete 2xx/429, deadline,
  * accounting/audit failure and exhaustion stay terminal. Other 4xx and unclassified errors stop.
  */
 export function classifyRoutingFailure(
@@ -166,7 +169,7 @@ export function classifyRoutingFailure(
     };
   }
 
-  if (httpStatus === 402) {
+  if (httpStatus === 402 && input.allowPaymentFailover === true) {
     return {
       disposition: 'failover',
       cause: 'client-error',

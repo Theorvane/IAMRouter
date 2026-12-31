@@ -1460,6 +1460,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     let healthMode: HealthMode = 'unavailable';
     let healthMap: Awaited<ReturnType<typeof healthStore.getHealthMap>> | undefined;
     let durableHealth = false;
+    let healthMapUnreadable = false;
     let auditAvailable = false;
     const auditSuccessAt = new Map<string, number>();
     const verifiedModelKeys = new Set<string>();
@@ -2257,6 +2258,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               nonUsageHttp404Fallback,
               nonAnswer,
               hardQuotaOrPayment,
+              allowPaymentFailover: true,
               ...(effectiveError instanceof DirectProviderFailure &&
               effectiveError.diagnosticReason !== undefined
                 ? { diagnosticReason: effectiveError.diagnosticReason }
@@ -2344,7 +2346,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   : undefined;
             if (
               pendingSoftCooldownMs !== undefined &&
-              !durableHealth &&
+              (!durableHealth || healthMapUnreadable) &&
               state.retryable === true &&
               !deadlineHit &&
               !input.signal.aborted &&
@@ -2392,6 +2394,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             ]);
           } catch {
             healthMap = undefined;
+            healthMapUnreadable = true;
           }
           if (healthMap) {
             for (const record of healthMap.values())
@@ -2778,6 +2781,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         statements: principal.statements,
         routeStrategy: router.strategy,
         accountDiversity: flexiblePool,
+        allowPaymentFailover: true,
         ...(strategy ? { strategy } : {}),
         maxAttempts: router.maxAttempts,
         totalTimeoutMs: playground
@@ -2871,7 +2875,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             candidate: { readonly id: string },
             observation: SoftCooldownObservation,
           ) => {
-            if (probing || durableHealth || input.signal.aborted || deadlineExpired()) return;
+            if (
+              probing ||
+              (durableHealth && !healthMapUnreadable) ||
+              input.signal.aborted ||
+              deadlineExpired()
+            )
+              return;
             const model = resolvedById.get(candidate.id);
             if (!model) return;
             const observationSequence = softObservationSequences.get(observation);
@@ -2892,7 +2902,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               );
             }
           },
-          durableHealth: () => probing || durableHealth,
+          durableHealth: () => probing || (durableHealth && !healthMapUnreadable),
           reserve: async ({ candidates }) => {
             if (deadlineExpired()) return undefined;
             await fresh();
@@ -2977,6 +2987,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   )
                     return { allowed: false as const, reason: 'cooldown' as const };
                 } catch {
+                  healthMapUnreadable = true;
                   // Unreadable health storage falls back to bounded account soft cooldown.
                 }
               }
