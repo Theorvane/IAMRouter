@@ -95,7 +95,7 @@ import { mapJevReplyDescriptors } from '../routing/owned-strategy.ts';
 import {
   normalizeReviewedRoutingExclusions,
   REVIEWED_ROUTING_EXCLUSIONS,
-  type ReviewedRoutingExclusionRecord,
+  type ReviewedRoutingExclusionSeed,
   resolveReviewedRoutingExclusion,
 } from '../routing/reviewed-routing-exclusions.ts';
 import {
@@ -204,7 +204,7 @@ export interface SelfServiceRuntimePorts {
   /** Immutable reviewed routing-quality seed manifest injection; defaults to the empty catalog. */
   readonly reviewedRoutingQuality?: readonly ReviewedRoutingQualitySeed[];
   /** Immutable reviewed exact-binding exclusion manifest injection; defaults to the server catalog. */
-  readonly reviewedRoutingExclusions?: readonly ReviewedRoutingExclusionRecord[];
+  readonly reviewedRoutingExclusions?: readonly ReviewedRoutingExclusionSeed[];
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
@@ -1859,7 +1859,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     async function refreshPaymentHealth(currentAccountId?: string) {
       const accountIds = new Set<string>();
       if (currentAccountId !== undefined) accountIds.add(currentAccountId);
-      if (routingQualityEnforcementEnabled) {
+      if (currentAccountId === undefined || routingQualityEnforcementEnabled) {
         for (const id of remainingCandidateIds) {
           const candidate = resolvedById.get(id);
           if (candidate) accountIds.add(candidate.accountId);
@@ -1900,21 +1900,31 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (isToolContinuationRequest(request)) return;
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
-      const hasUnattemptedAlternate = () =>
-        routingQualityEnforcementEnabled
-          ? [...remainingCandidateIds].some((id) => {
-              const candidate = resolvedById.get(id);
-              return (
-                candidate !== undefined &&
-                !paymentRejectedAccountIds.has(candidate.accountId) &&
-                !softCooldowns.isAccountCooled(candidate.accountId, now()) &&
-                (admissionPaymentUntil.get(candidate.accountId) ?? 0) <= now() &&
-                (lockedQuotaEligibleByAccount.get(candidate.accountId) ??
-                  localQuotaEligibleByModelId.get(id) ??
-                  true)
-              );
-            })
-          : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
+      const hasUnattemptedAlternate = (health = healthMap) => {
+        const stamp = now();
+        const exclusions = compileRoutingExclusions(stamp);
+        for (const id of remainingCandidateIds) {
+          const candidate = resolvedById.get(id);
+          if (!candidate) continue;
+          const account = accountsById.get(candidate.accountId);
+          if (
+            account &&
+            !isBindingExcludedAt(exclusions, candidate, account) &&
+            !paymentRejectedAccountIds.has(candidate.accountId) &&
+            !softCooldowns.isAccountCooled(candidate.accountId, stamp) &&
+            (admissionPaymentUntil.get(candidate.accountId) ?? 0) <= stamp &&
+            isHealthSelectable(
+              health?.get(modelHealthKey(candidate.accountId, candidate.upstreamModelId)),
+              stamp,
+            ) &&
+            (lockedQuotaEligibleByAccount.get(candidate.accountId) ??
+              localQuotaEligibleByModelId.get(id) ??
+              true)
+          )
+            return true;
+        }
+        return false;
+      };
       if (!hasUnattemptedAlternate()) return;
       if (observedStatus !== 200) return;
       if (completion.choices[0]?.finish_reason !== 'stop') return;
@@ -2026,18 +2036,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         input.signal.aborted ||
         deadlineExpired() ||
         effectiveDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
+      let retryHealth = healthMap;
       let retryRefreshFailed = false;
       // A durable payment rejection may have appeared while Jev was judging.
       // Only a prospective semantic failure needs another health read.
-      if (
-        routingQualityEnforcementEnabled &&
-        retryEnabled &&
-        confident &&
-        !aborted() &&
-        healthMode !== 'unavailable'
-      ) {
+      if (retryEnabled && confident && !aborted() && healthMode !== 'unavailable') {
         try {
-          await refreshPaymentHealth();
+          retryHealth = await refreshPaymentHealth();
         } catch {
           healthMapUnreadable = true;
           // Keep the buffered success when the alternate cannot be confirmed.
@@ -2049,7 +2054,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         retryEnabled &&
         confident &&
         !aborted() &&
-        (!routingQualityEnforcementEnabled || hasUnattemptedAlternate());
+        hasUnattemptedAlternate(retryHealth);
       const boundedProbability = (value: unknown): number | undefined =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
           ? value
@@ -3301,6 +3306,24 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const rankingByModelId = new Map(
         router.candidates.map((candidate) => [candidate.modelId, candidate]),
       );
+      // Finish asynchronous policy reads before freezing the reservation and Jev pool.
+      let requiresReservation = false;
+      if (
+        !routingQualityEnforcementEnabled ||
+        capable.some((model) => qualityEligibleByModelId.get(model.id))
+      ) {
+        try {
+          await fresh();
+          if (deadlineExpired()) return denial('limit');
+          const policy = await connection.query(
+            'SELECT version FROM reservation_principals WHERE principal_id=$1',
+            [principal.id],
+          );
+          requiresReservation = policy.rows.length > 0;
+        } catch {
+          return denial('limit');
+        }
+      }
       const finalAdmissionExclusions = compileRoutingExclusions(now());
       const remainingForReservation = capable.filter((model) => {
         const account = accountsById.get(model.accountId);
@@ -3393,6 +3416,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         ports: {
           now,
           writeAudit: async (event) => {
+            if (event.kind === 'denied' && event.reason === 'no-candidates')
+              return audit.append({ ...event, kind: 'owned-denied', reason: 'no-candidates' });
             if (event.kind === 'attempt') {
               const judgment = judgments.get(event.candidateId);
               const observed = observedHttpStatus.get(event.candidateId);
@@ -3460,13 +3485,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           durableHealth: () => probing || (durableHealth && !healthMapUnreadable),
           reserve: async ({ candidates }) => {
             if (deadlineExpired()) return undefined;
-            await fresh();
-            if (deadlineExpired()) return undefined;
-            const policy = await connection.query(
-              'SELECT version FROM reservation_principals WHERE principal_id=$1',
-              [principal.id],
-            );
-            if (policy.rows.length) {
+            if (requiresReservation) {
               const expiresAt = now() + router.totalTimeoutMs;
               const reserved = await reservations.reserve({
                 principalId: principal.id,
@@ -3515,7 +3534,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             if (!account) throw new SelfServiceError(503);
             if (isBindingExcludedAt(compileRoutingExclusions(now()), model, account))
-              return { allowed: false as const, reason: 'capability' as const };
+              return { allowed: false as const, reason: 'veto' as const };
             if (visionRequired && !(await visionSupported(model, account)))
               return { allowed: false as const, reason: 'capability' as const };
             if (!probing) {
@@ -3583,6 +3602,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 canCoverAnotherAttempt = current.quotaLimit - units - quotaUnits >= quotaUnits;
               }
               if (deadlineExpired()) return 'deadline' as const;
+              if (isBindingExcludedAt(compileRoutingExclusions(now()), model, current))
+                return 'veto' as const;
               const attemptId = handle
                 ? await createDurableReservations({
                     connection: { transaction: (callback) => callback(tx) },
@@ -3607,7 +3628,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               );
               return { attemptId, canCoverAnotherAttempt };
             });
-            if (admitted === 'deadline') return { allowed: false, reason: 'deadline' };
+            if (admitted === 'deadline' || admitted === 'veto')
+              return { allowed: false, reason: admitted };
             if (routingQualityEnforcementEnabled)
               lockedQuotaEligibleByAccount.set(
                 model.accountId,
@@ -4457,6 +4479,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     owns: (route: OwnedChatRoute) => scopes.has(route.reference),
     trace: (requestId: string, canReadConfig = true) => {
       const trace = traces.get(requestId);
+      if (
+        !canReadConfig &&
+        trace?.outcome === 'denied' &&
+        trace.attempts.some((attempt) => attempt.fallbackReason === 'veto')
+      )
+        return undefined;
       return trace && !canReadConfig ? redactRoutingTraceForSelf(trace) : trace;
     },
   };

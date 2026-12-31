@@ -28,9 +28,6 @@ export interface ReviewedRoutingExclusionSeed {
   readonly expiresAtMs: number;
 }
 
-/** Descriptive alias for runtime injection ports. */
-export type ReviewedRoutingExclusionRecord = ReviewedRoutingExclusionSeed;
-
 export type ReviewedRoutingExclusionIssue =
   | 'missing_record'
   | 'invalid_record'

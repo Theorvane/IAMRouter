@@ -779,10 +779,6 @@ const IMAGE_ID =
   /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|text-to-image|image-gen)(?:[^a-z]|$)/iu;
 const NANO_BANANA_IMAGE_LEAF = /(?:^|[^a-z])nano-banana(?:[^a-z]|$)/iu;
 
-function finalSlashLeaf(value: string): string {
-  const slash = value.lastIndexOf('/');
-  return slash >= 0 ? value.slice(slash + 1) : value;
-}
 const STT_ID =
   /(?:^|[^a-z])(?:whisper|transcrib(?:e|er|ing)|transcription|deepgram|parakeet|asr|stt|speech-to-text|speech2text)(?:[^a-z]|$)/iu;
 const TTS_ID =
@@ -817,7 +813,10 @@ export function classifyModelHealthModality(
   if (EMBEDDING_ID.test(value)) {
     return modalityResult('embeddings', 'heuristic', 'heuristic_embeddings');
   }
-  if (IMAGE_ID.test(value) || NANO_BANANA_IMAGE_LEAF.test(finalSlashLeaf(value))) {
+  if (
+    IMAGE_ID.test(value) ||
+    NANO_BANANA_IMAGE_LEAF.test(value.slice(value.lastIndexOf('/') + 1))
+  ) {
     return modalityResult('image', 'heuristic', 'heuristic_image');
   }
   if (STT_ID.test(value)) {
