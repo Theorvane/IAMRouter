@@ -701,6 +701,11 @@ for (const text of [
 }
 
 for (const text of [
+  'Explain what happened in the Korean\nWar',
+  'Explain why so many different languages are spoken in Latin\nAmerica',
+  'Explain why so many ancient temples are located in the Greek\r\n  islands',
+  'Explain the role of women in the French\nRevolution',
+  'Explain daily life in the Roman\nEmpire',
   'Explain the role of Zeus in Greek mythology',
   'Explain how rhyme works in Latin poetry',
   'Explain the role of masks in Japanese theater',
@@ -750,6 +755,11 @@ for (const text of [
   ...outputSuffixes.map((suffix) => `Reply in Finnish ${suffix}`),
   'Reply in "Finnish" War',
   'Reply in Finnish\nPlease keep it short.',
+  'Respond in English\ntext and Finnish text.',
+  'Respond in English\r\n  text and Finnish text.',
+  'Reply in Latin\nAmerica',
+  'Explain the background and reply in Latin\nAmerica is the subject.',
+  'Explain what happened in Latin\n\nAmerica',
   'Reply in Finnish Only',
   'Reply in Finnish\r\nPoetry is the topic.',
   'Explain how rhyme works in Latin',
@@ -782,6 +792,11 @@ for (const text of [
     `Reply in Korean and English ${suffix}`,
   ]),
   'Reply in Korean\nPlease keep it short.',
+  'Reply in Korean\nHistory is the topic.',
+  'Reply in Korean\nWar',
+  'Explain in Korean\nWar is the topic.',
+  'Explain what happened in the Korean\nHistory',
+  'Explain what happened in the Korean\n\nWar',
   'Reply in Korean Only',
   'Reply in Korean\nKeep it formal',
   'Reply in Korean\r\n  History is the topic.',
@@ -911,6 +926,10 @@ test('output lists require every language and distinguish formats from unresolve
 
 test('explicit output-language directives add required languages and keep Korean high-only', () => {
   for (const text of [
+    'Respond in English\ntext and Korean text.',
+    'Respond in English\r\n  text and Korean text.',
+    'Respond in English\nlanguage and Korean language.',
+    'Respond in English\nsummary and "Korean" text.',
     'Reply in formal Korean',
     'Answer in simple Korean only',
     'Reply in both English and Korean',

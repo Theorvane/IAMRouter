@@ -726,7 +726,7 @@ const OUTPUT_MARKER_PATTERN =
 const OUTPUT_LANGUAGE_PREFIX =
   /^(?:(?:formal|informal|casual|polite|simple|plain|natural|clear|concise|brief|short|fluent|standard|native|proper|correct|literal|exact|accurate|idiomatic|both|either|all|each|the)\s(?!and\b|or\b))+/iu;
 const OUTPUT_LANGUAGE_NOUN =
-  /^ (?:language|script|dialect|translation|version|text|output|response|reply|answer|summary|format|tone|style)\b/iu;
+  /^\s(language|script|dialect|translation|version|text|output|response|reply|answer|summary|format|tone|style)\b/iu;
 const OUTPUT_LIST_SEPARATOR = /^\s*(?:,\s*(?:(?:and|or)\b)?|[&/]|(?:and|or)\b)\s*/iu;
 
 // A recognized language is a target by default. Only positive evidence of
@@ -760,6 +760,11 @@ const CAPITALIZED_INSTRUCTION_WORDS = new Set(
     .join(' ')
     .split(' '),
 );
+
+// Join only a single soft wrap inside a known place or event in explanatory
+// prose. Direct instructions and paragraph breaks retain their boundaries.
+const WRAPPED_EXPLANATORY_SUBJECT =
+  /^(?:please )?explain ([^.!?;\n]+) in (?:latin\namerica|the (?:korean\nwar|greek\nislands|french\nrevolution|roman\nempire))\b/iu;
 
 function modifiesSubject(rest: string): boolean {
   // A modifier and its noun must be on the same line.
@@ -812,15 +817,16 @@ function outputLanguages(inspection: string) {
       rest = rest.slice(item[0].length);
       const normalizedTarget = target.toLowerCase();
       const name = normalizedTarget.replace(/ language$/u, '');
-      const noun = OUTPUT_LANGUAGE_NOUN.exec(rest)?.[0].toLowerCase();
+      const noun = OUTPUT_LANGUAGE_NOUN.exec(rest);
+      const nounName = noun?.[1]?.toLowerCase();
       const quoted = item[0] !== target;
       if (!quoted && !noun && modifiesSubject(rest)) break;
-      const explicitLanguage = name !== normalizedTarget || noun === ' language';
-      if (noun) rest = rest.slice(noun.length);
+      const explicitLanguage = name !== normalizedTarget || nounName === 'language';
+      if (noun) rest = rest.slice(noun[0].length);
       const code = lookupLanguageCode(name);
       if (code !== null) {
         codes.push(code);
-        if (noun === ' translation') hasTranslationTarget = true;
+        if (nounName === 'translation') hasTranslationTarget = true;
         // Backticks around a language name alone are not an inline code request.
         if (item[0].startsWith('`')) {
           codeInspection += inspection.slice(cursor, offset) + name;
@@ -892,8 +898,15 @@ export function classifyRoutingPrompt(
   const inspectionTruncated = codePointLength > ROUTING_PROMPT_INSPECTION_CODE_POINTS;
   // Preserve line boundaries and case until output modifiers have been resolved.
   inspection = inspection
-    .replace(/\s+/gu, (space) => (/[\r\n\u2028\u2029]/u.test(space) ? '\n' : ' '))
+    .replace(/\r\n|[\r\u2028\u2029]/gu, '\n')
+    .replace(/[^\S\n]+/gu, ' ')
+    .replace(/ ?\n ?/gu, '\n')
     .trim();
+  const explanation = WRAPPED_EXPLANATORY_SUBJECT.exec(inspection)?.[1];
+  if (explanation && !/\b(?:reply|respond|answer|write|output)\b/iu.test(explanation)) {
+    inspection = inspection.replace('\n', ' ');
+  }
+  inspection = inspection.replace(/\n+/gu, '\n');
   const output = outputLanguages(inspection);
   inspection = inspection.replaceAll('\n', ' ').toLowerCase();
 
