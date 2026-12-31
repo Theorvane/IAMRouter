@@ -1930,6 +1930,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         input.signal.aborted ||
         deadlineExpired() ||
         effectiveDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
+      let retryRefreshFailed = false;
       // A durable payment rejection may have appeared while Jev was judging.
       // Only a prospective semantic failure needs another health read.
       if (
@@ -1943,9 +1944,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           await refreshPaymentHealth();
         } catch {
           healthMapUnreadable = true;
+          // Keep the buffered success when the alternate cannot be confirmed.
+          retryRefreshFailed = true;
         }
       }
       const retryTriggered =
+        !retryRefreshFailed &&
         retryEnabled &&
         confident &&
         !aborted() &&

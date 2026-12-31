@@ -2162,14 +2162,19 @@ for (const source of [
   'primary first',
   'two backups',
   'during judgment',
+  'failed refresh with one backup',
+  'failed refresh with two backups',
+  'healthy third account during judgment',
   'healthy third account',
 ] as const) {
   test(`402-cooled accounts and semantic retry eligibility (${source})`, async () => {
     const f = await selfServiceFixture();
     try {
-      const retry = source === 'healthy third account';
+      const retry = source.startsWith('healthy third account');
+      const failRefresh = source.startsWith('failed refresh');
+      const duringJudgment = failRefresh || source.endsWith('during judgment');
       const rejectedFirst = source === 'upstream' || source === 'admission';
-      const twoBackups = rejectedFirst || source === 'two backups';
+      const twoBackups = rejectedFirst || source.endsWith('two backups');
       if (retry) await f.addAccount({ accountId: 'three' });
       for (const accountId of ['one', 'two']) await f.addAccount({ accountId });
       if (source !== 'upstream')
@@ -2207,6 +2212,12 @@ for (const source of [
         },
       ]);
       const principal = await f.principal('user:payment-quality', ALLOW_ALL);
+      if (duringJudgment)
+        await f.connection.query(
+          "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000,false)",
+          [principal.id],
+        );
+      let failedReads = 0;
       let judgments = 0;
       const calls: string[] = [];
       let time = QUALITY_NOW;
@@ -2218,6 +2229,22 @@ for (const source of [
         );
       const runtime = countingRuntime(f, {
         now: () => time,
+        connection: {
+          transaction: f.connection.transaction,
+          query: (sql, params) => {
+            if (
+              failRefresh &&
+              judgments === 1 &&
+              failedReads === 0 &&
+              /^\s*SELECT/iu.test(sql) &&
+              sql.includes('FROM model_health_state')
+            ) {
+              failedReads++;
+              throw new Error('post-judgment health read failed');
+            }
+            return f.connection.query(sql, params);
+          },
+        },
         manifest: reviewed.map((m) => qualitySeed(m.upstreamModelId)),
         allowSemanticNonAnswerRetry: true,
         jevChoice: {
@@ -2226,7 +2253,7 @@ for (const source of [
             primaryRanks.push(candidates.find(({ id }) => id === 'primary')?.selectionRank);
             if (time !== QUALITY_NOW)
               return { outcome: 'error', choice: null, fallbackStrategy: 'priority' };
-            if (source !== 'upstream' && source !== 'during judgment') await blockBackup();
+            if (source !== 'upstream' && !duringJudgment) await blockBackup();
             return {
               outcome: 'selected',
               choice: rejectedFirst ? 'payment' : 'primary',
@@ -2235,7 +2262,7 @@ for (const source of [
           },
           judgeReply: async () => {
             judgments++;
-            if (source === 'during judgment') await blockBackup();
+            if (duringJudgment) await blockBackup();
             return {
               outcome: 'service_error_only',
               selectedProbability: 0.96,
@@ -2278,6 +2305,7 @@ for (const source of [
         'req-payment',
         messages,
       );
+      assert.equal(failedReads, failRefresh ? 1 : 0);
       const cooled = await invokeOwned(
         runtime,
         principal,
@@ -2291,7 +2319,7 @@ for (const source of [
         'claude/org/primary',
         ...(retry ? ['claude/org/third'] : []),
       ]);
-      assert.equal(judgments, retry || source === 'during judgment' ? 1 : 0);
+      assert.equal(judgments, retry || duringJudgment ? 1 : 0);
       const usage = await f.connection.query(
         "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1 ORDER BY (record->>'attemptNumber')::int",
         ['req-payment'],
@@ -2303,6 +2331,20 @@ for (const source of [
       assert.equal(result.status, 'invoked', JSON.stringify(result));
       if (result.status === 'invoked')
         assert.equal(result.candidate.id, retry ? 'third' : 'primary');
+      if (duringJudgment) {
+        const started = await f.connection.query(
+          'SELECT candidate_id, handed_off FROM routing_reservation_attempts WHERE request_id=$1 AND (attempt_id IS NOT NULL OR handed_off) ORDER BY attempt_id',
+          ['req-payment'],
+        );
+        assert.deepEqual(started.rows, [
+          { candidate_id: 'primary', handed_off: true },
+          ...(retry ? [{ candidate_id: 'third', handed_off: true }] : []),
+        ]);
+        assert.equal(
+          runtime.trace('req-payment', true)?.attempts[0]?.jevJudgment?.retryTriggered,
+          retry,
+        );
+      }
       if (!retry && !rejectedFirst) {
         // After expiry the untouched "payment" wins an ASCII tie. Only a rolling
         // success puts "primary" ahead on this same route with equal evidence.
