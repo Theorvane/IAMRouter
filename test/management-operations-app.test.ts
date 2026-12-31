@@ -49,6 +49,7 @@ function enter(root: Element, label: string, value: string) {
 }
 function reviewIssue(root: Element) {
   enter(root, 'Principal ID', 'person');
+  enter(root, 'Lifetime', 'custom');
   enter(root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)', '2000');
   click(root, 'Review issuance');
 }

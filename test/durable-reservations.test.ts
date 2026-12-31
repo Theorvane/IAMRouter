@@ -88,9 +88,13 @@ for (const entropy of [251, 255]) {
   test(`actual issued base64url credential identity ${entropy} survives reservation and handoff`, async () => {
     const f = await setup();
     try {
-      await f.db.exec(
-        await readFile(new URL('../migrations/002_proxy_credentials.sql', import.meta.url), 'utf8'),
-      );
+      for (const file of [
+        '002_proxy_credentials.sql',
+        '008_token_management_decisions.sql',
+        '023_proxy_token_lifetimes.sql',
+      ]) {
+        await f.db.exec(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+      }
       const tokens = createProxyTokenService({
         store: createPostgresProxyCredentialStore({
           query: (sql, params) => f.db.query(sql, [...params]),

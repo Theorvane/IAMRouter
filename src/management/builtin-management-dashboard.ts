@@ -153,6 +153,69 @@ export interface DashboardController {
   clearSecrets(): void;
 }
 
+// Node replaces erased types with spaces inside serialized functions.
+type Child = DashboardNode | string | null | undefined | false;
+type Json = Record<string, unknown>;
+type ViewId =
+  | 'overview'
+  | 'models'
+  | 'routing'
+  | 'playground'
+  | 'providers'
+  | 'tokens'
+  | 'history'
+  | 'iam'
+  | 'account'
+  | 'settings';
+type DraftRouteStrategy =
+  | 'administrator-priority'
+  | 'priority'
+  | 'weighted'
+  | 'latency'
+  | 'jev-research'
+  | 'jev';
+type DraftCandidate = {
+  id: string;
+  transportProviderId: string;
+  providerId: string;
+  upstreamModelId: string;
+  providerSlug: string | null;
+  priority: number;
+  weight?: number;
+  description?: string;
+};
+type DraftRoute = {
+  name?: string;
+  sourceAlias?: string;
+  id: string;
+  alias: string;
+  strategy: DraftRouteStrategy;
+  maxAttempts?: number;
+  totalTimeoutMs?: number;
+  firstTokenTimeoutMs?: number;
+  sharePrompt: boolean;
+  jevEnabled?: boolean;
+  minProbability?: number;
+  minMargin?: number;
+  timeoutMs?: number;
+  question?: string;
+  onUndecided?: 'priority' | 'weighted' | 'latency';
+  candidates: DraftCandidate[];
+};
+type Load<T> =
+  | { readonly state: 'idle' | 'loading' }
+  | { readonly state: 'ready'; readonly data: T }
+  | { readonly state: 'error'; readonly status: number };
+type Settled =
+  | { readonly state: 'idle' }
+  | { readonly state: 'ready'; readonly data: unknown; readonly status?: number }
+  | {
+      readonly state: 'error';
+      readonly status: number;
+      readonly errorCode?: string;
+      readonly message?: string;
+    };
+
 export function mountManagementDashboard(env: DashboardEnv): DashboardController {
   let selfServicePanel: { node: DashboardNode; key: string; dispose(): void } | undefined;
   let playgroundPanel: { locale: string; refresh(): void; dispose(): void } | undefined;
@@ -174,68 +237,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const mapped = env.i18n?.translateErrorCode?.(errorCode);
     return mapped ?? fallback;
   }
-  type Child = DashboardNode | string | null | undefined | false;
-  type Json = Record<string, unknown>;
-  type ViewId =
-    | 'overview'
-    | 'models'
-    | 'routing'
-    | 'playground'
-    | 'providers'
-    | 'tokens'
-    | 'history'
-    | 'iam'
-    | 'account'
-    | 'settings';
-  type DraftRouteStrategy =
-    | 'administrator-priority'
-    | 'priority'
-    | 'weighted'
-    | 'latency'
-    | 'jev-research'
-    | 'jev';
-  type DraftCandidate = {
-    id: string;
-    transportProviderId: string;
-    providerId: string;
-    upstreamModelId: string;
-    providerSlug: string | null;
-    priority: number;
-    weight?: number;
-    description?: string;
-  };
-  type DraftRoute = {
-    name?: string;
-    sourceAlias?: string;
-    id: string;
-    alias: string;
-    strategy: DraftRouteStrategy;
-    maxAttempts?: number;
-    totalTimeoutMs?: number;
-    firstTokenTimeoutMs?: number;
-    sharePrompt: boolean;
-    jevEnabled?: boolean;
-    minProbability?: number;
-    minMargin?: number;
-    timeoutMs?: number;
-    question?: string;
-    onUndecided?: 'priority' | 'weighted' | 'latency';
-    candidates: DraftCandidate[];
-  };
-  type Load<T> =
-    | { readonly state: 'idle' | 'loading' }
-    | { readonly state: 'ready'; readonly data: T }
-    | { readonly state: 'error'; readonly status: number };
-  type Settled =
-    | { readonly state: 'idle' }
-    | { readonly state: 'ready'; readonly data: unknown; readonly status?: number }
-    | {
-        readonly state: 'error';
-        readonly status: number;
-        readonly errorCode?: string;
-        readonly message?: string;
-      };
-
   const views: readonly {
     id: ViewId;
     labelKey: string;
@@ -553,7 +554,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function str(value: unknown): string | undefined {
     return typeof value === 'string' ? value : undefined;
   }
-  // The serialized dashboard cannot import the shared issuance client's opaque validators.
   function opaque(value: unknown, limit: number): value is string {
     return (
       typeof value === 'string' &&
@@ -799,7 +799,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       try {
         data = await response.json();
       } catch (error) {
-        // Issuance may have committed. Keep the success status for the uncertain-outcome check.
+        // A malformed issuance response may still mean success.
         if (path !== '/management/v1/proxy-tokens') throw error;
       }
       return started === epoch
@@ -6992,6 +6992,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               async () => {
                 const body = pendingIssue;
                 if (!body || busy) return;
+                issuedSecret = undefined;
                 const started = secretEpoch;
                 const result = await mutate('/management/v1/proxy-tokens', body);
                 if (result.state === 'idle') return;

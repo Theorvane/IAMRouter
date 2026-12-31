@@ -610,6 +610,7 @@ for (const locale of ['en', 'ko'] as const) {
         body: { credentialId: 'cred-invalid', token },
       })),
     ]) {
+      const previous = 'rawJson' in reply && reply.rawJson === '';
       const h = harness(
         {
           ...baseRoutes,
@@ -617,7 +618,10 @@ for (const locale of ['en', 'ko'] as const) {
             status: 200,
             body: { object: 'list', scope: 'all', data: [] },
           }),
-          '/management/v1/proxy-tokens': () => reply,
+          '/management/v1/proxy-tokens': (body) =>
+            (body as { principalId: string }).principalId === 'service:previous'
+              ? { status: 201, body: { credentialId: 'old-id', token: 'ogp_previous' } }
+              : reply,
         },
         { tokenWrites: true, overview: true },
         i18n,
@@ -626,22 +630,36 @@ for (const locale of ['en', 'ko'] as const) {
       await flush();
       nav(h.root, 'tokens').fire('click');
       await flush();
-      const principal = all(h.root).find(
-        (node) =>
-          node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+      async function issue(target: string) {
+        const principal = all(h.root).find(
+          (node) =>
+            node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+        );
+        assert.ok(principal);
+        principal.value = target;
+        all(h.root)
+          .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+          ?.fire('submit');
+        byText(h.root, 'button', confirmLabel).fire('click');
+        await flush();
+      }
+      const copy = controller.translateDynamic('tokens.copyToken', 'Copy token');
+      if (previous) {
+        await issue('service:previous');
+        assert.match(content(h.root), /ogp_previous/);
+        byText(h.root, 'button', copy);
+      }
+      await issue('service:ci');
+      assert.doesNotMatch(content(h.root), /ogp_previous/);
+      assert.equal(
+        all(h.root).some((node) => node.tag === 'button' && node.textContent === copy),
+        false,
       );
-      assert.ok(principal);
-      principal.value = 'service:ci';
-      all(h.root)
-        .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
-        ?.fire('submit');
-      byText(h.root, 'button', confirmLabel).fire('click');
-      await flush();
       assert.deepEqual(
         h.calls
           .filter((call) => call.path === '/management/v1/proxy-tokens')
           .map((call) => call.method),
-        ['POST'],
+        previous ? ['POST', 'POST'] : ['POST'],
         'malformed success never auto-retries',
       );
       assert.equal(

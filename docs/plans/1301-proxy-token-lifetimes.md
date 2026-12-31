@@ -62,3 +62,8 @@
 - Exercise the serialized dashboard in English and Korean with undecodable successes, invalid opaque fields and custom dates at and beyond the Date limit. Require uncertain delivery without reveal or retry, and reject unrepresentable dates before review.
 - Keep duplicate-key rejection specific to issuance. Test the existing login and SSO revocation behavior alongside both issue routes.
 - Correct the minimum writer grants without changing SQL statements and distinguish dashboard, English DOM panel and shadcn capabilities in the contracts and PR.
+
+## Round 3 review and CI
+
+- Check the served script against the existing 1 MiB limit and keep erased type declarations outside the serialized dashboard. Test that a second confirmation clears the previous secret and Copy action even when the new outcome is uncertain.
+- Exercise explicit custom selection in account and operations fixtures, apply the current credential schema in the reservation handoff fixture, and scope the SSO duplicate-key contract to issuance.
