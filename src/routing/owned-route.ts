@@ -118,6 +118,8 @@ export interface OwnedRouteInput<T> extends AuditAttribution {
   readonly routeStrategy?: RoutingStrategyName;
   /** Self-service priority/Jev routes interleave accounts within each fallback tier. */
   readonly accountDiversity?: boolean;
+  /** Opt-in only for callers that enforce accountId exclusion; default keeps 402 terminal. */
+  readonly allowPaymentFailover?: boolean;
   readonly jevFallbackStrategy?: StageFallbackStrategy;
   readonly maxAttempts?: number;
   readonly totalTimeoutMs?: number;
@@ -612,6 +614,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         statements,
         captureUnbilledFailures: true,
         ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
+        ...(input.allowPaymentFailover === true ? { allowPaymentFailover: true } : {}),
         ...(input.clientSignal === undefined ? {} : { clientSignal: input.clientSignal }),
         candidates: ordered.map((candidate) => ({
           id: candidate.id,

@@ -55,6 +55,7 @@ async function fixture(
     namedRoutes?: boolean;
     legacy?: boolean;
     sourceNamedRoutes?: boolean;
+    sharedDirectRegistration?: boolean;
   } = {},
 ) {
   const db = await openMigrationTestDatabase();
@@ -87,38 +88,66 @@ async function fixture(
     INSERT INTO iam_principal_policies VALUES ('person','invoke');
     INSERT INTO reservation_principals VALUES ('person','limit-v1','USD',100000,100,100,100000,false);`);
   await client.query('UPDATE iam_policies SET statements=$1::jsonb', [JSON.stringify(allow)]);
-  const providers = [
-    {
-      id: 'direct',
-      kind: 'openai' as const,
-      origin: 'https://api.openai.com',
-      credentialRef: 'secret:direct',
-    },
-    {
-      id: 'router',
-      kind: 'openai' as const,
-      origin: 'https://api.openai.com',
-      credentialRef: 'secret:router',
-    },
-  ];
-  const candidates = [
-    {
-      id: 'direct-slot',
-      transportProviderId: 'direct',
-      providerId: 'direct',
-      upstreamModelId: 'gpt-fixture',
-      providerSlug: null,
-      priority: 0,
-    },
-    {
-      id: 'router-slot',
-      transportProviderId: 'router',
-      providerId: 'router',
-      upstreamModelId: 'openai/gpt-fixture',
-      providerSlug: null,
-      priority: 1,
-    },
-  ];
+  const providers = options.sharedDirectRegistration
+    ? [
+        {
+          id: 'direct',
+          kind: 'openai' as const,
+          origin: 'https://api.openai.com',
+          credentialRef: 'secret:direct',
+        },
+      ]
+    : [
+        {
+          id: 'direct',
+          kind: 'openai' as const,
+          origin: 'https://api.openai.com',
+          credentialRef: 'secret:direct',
+        },
+        {
+          id: 'router',
+          kind: 'openai' as const,
+          origin: 'https://api.openai.com',
+          credentialRef: 'secret:router',
+        },
+      ];
+  const candidates = options.sharedDirectRegistration
+    ? [
+        {
+          id: 'direct-slot',
+          transportProviderId: 'direct',
+          providerId: 'direct',
+          upstreamModelId: 'gpt-fixture',
+          providerSlug: null,
+          priority: 0,
+        },
+        {
+          id: 'shared-direct-slot',
+          transportProviderId: 'direct',
+          providerId: 'direct',
+          upstreamModelId: 'gpt-fixture-alt',
+          providerSlug: null,
+          priority: 1,
+        },
+      ]
+    : [
+        {
+          id: 'direct-slot',
+          transportProviderId: 'direct',
+          providerId: 'direct',
+          upstreamModelId: 'gpt-fixture',
+          providerSlug: null,
+          priority: 0,
+        },
+        {
+          id: 'router-slot',
+          transportProviderId: 'router',
+          providerId: 'router',
+          upstreamModelId: 'openai/gpt-fixture',
+          providerSlug: null,
+          priority: 1,
+        },
+      ];
   const configuration = {
     schemaVersion: 1,
     providers,
@@ -2166,6 +2195,35 @@ test('expiry or policy revocation during secret resolution denies before fetch a
     } finally {
       await f.close();
     }
+  }
+});
+
+test('non-self-service owned gateway keeps pre-delivery HTTP 402 terminal on one shared direct registration', async () => {
+  const f = await fixture({ sharedDirectRegistration: true });
+  try {
+    f.setFetcher(async (url, init) => {
+      f.contacts.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response(JSON.stringify({ error: { message: 'payment required' } }), {
+        status: 402,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const response = await f.call('/v1/chat/completions', requestBody());
+    assert.equal(response.status, 502);
+    assert.equal(f.contacts.length, 1);
+    const rows = (await f.db.query('SELECT record FROM usage_records ORDER BY attempt_id'))
+      .rows as {
+      record: { attemptId: string; possiblyBilled: boolean; possibleDuplicate: boolean };
+    }[];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.record.attemptId, 'request-1/managed/1');
+    assert.equal(rows[0]?.record.possiblyBilled, true);
+    assert.equal(rows[0]?.record.possibleDuplicate, false);
+  } finally {
+    await f.close();
   }
 });
 

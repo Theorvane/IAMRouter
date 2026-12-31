@@ -37,6 +37,8 @@ export type DirectProviderFailureCategory = 'rate-limit' | 'server-error' | 'tim
 export interface SoftCooldownObservation {
   readonly durationMs: number;
   readonly observedAt: number;
+  /** Present only for account-scoped 402 rejection cooldown; absent means pair-scoped. */
+  readonly scope?: 'account';
 }
 export type AttemptAbortCause = 'client-abort' | 'deadline' | 'attempt-timeout';
 export type AttemptDiagnosticReason = (typeof AUDIT_ATTEMPT_DIAGNOSTIC_REASONS)[number];
@@ -229,6 +231,8 @@ export interface JevManagedRouteInput<T>
   readonly captureUnbilledFailures?: boolean;
   /** Optional wall-clock deadline (epoch ms) beyond which no further fallback attempts start. */
   readonly deadlineAtMs?: number;
+  /** Opt-in only for callers that enforce accountId exclusion; default keeps 402 terminal. */
+  readonly allowPaymentFailover?: boolean;
   /** Caller cancellation propagated into managed failover classification. */
   readonly clientSignal?: AbortSignal;
   readonly ports: JevManagedRoutePorts<T>;
@@ -489,6 +493,7 @@ export async function invokeManagedRoute<T>(
             nonUsageHttp404Fallback: failure.nonUsageHttp404Fallback,
             nonAnswer: failure.nonAnswer === true,
             hardQuotaOrPayment,
+            allowPaymentFailover: input.allowPaymentFailover === true,
             ...(failure.diagnosticReason === undefined
               ? {}
               : { diagnosticReason: failure.diagnosticReason }),

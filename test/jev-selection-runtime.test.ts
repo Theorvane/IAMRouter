@@ -2156,6 +2156,118 @@ test('explicit Korean output directives require verified Korean coverage and hig
   }
 });
 
+for (const source of ['upstream', 'admission'] as const) {
+  test(`402-cooled siblings prevent semantic retry and quality-only denial after ${source}`, async () => {
+    const f = await selfServiceFixture();
+    try {
+      for (const accountId of ['one', 'two']) await f.addAccount({ accountId });
+      if (source === 'admission')
+        await f.exec(
+          await readFile(new URL('../contracts/sql/model-health.sql', import.meta.url), 'utf8'),
+        );
+      const models = ['payment', 'primary', 'sibling', 'unreviewed'].map((id) => ({
+        id,
+        accountId: id === 'primary' ? 'one' : 'two',
+        upstreamModelId: `org/${id}`,
+      }));
+      await writeQualityModels(f, models);
+      const reviewed = models.slice(0, 3);
+      for (const model of reviewed)
+        await seedBenchmark(f, { ...model, task: 'chat', tier: 'high' });
+      await writeQualityRouters(f, [
+        {
+          id: 'router/payment',
+          strategy: 'jev',
+          candidates: reviewed.map(({ id }) => ({
+            modelId: id,
+            priority: id === 'sibling' ? 1 : 0,
+          })),
+        },
+        {
+          id: 'router/unreviewed',
+          strategy: 'priority',
+          candidates: [{ modelId: 'unreviewed' }],
+        },
+      ]);
+      const principal = await f.principal('user:payment-quality', ALLOW_ALL);
+      let judgments = 0;
+      const calls: string[] = [];
+      const runtime = countingRuntime(f, {
+        manifest: reviewed.map((m) => qualitySeed(m.upstreamModelId)),
+        allowSemanticNonAnswerRetry: true,
+        jevChoice: {
+          origin: 'https://configured.synthetic.test',
+          decide: async () => {
+            if (source === 'admission')
+              await f.connection.query(
+                "INSERT INTO model_health_state(account_id,model_id,status,cooldown_kind,cooldown_until_ms,http_status,last_checked_at_ms,updated_at_ms) VALUES('two','claude/org/payment','error','short',31000,402,1000,1000)",
+                [],
+              );
+            return { outcome: 'selected', choice: 'payment', fallbackStrategy: 'priority' };
+          },
+          judgeReply: async () => {
+            judgments++;
+            return {
+              outcome: 'service_error_only',
+              selectedProbability: 0.96,
+              margin: 0.94,
+              minProbability: 0.9,
+              minMargin: 0.8,
+            };
+          },
+        },
+        httpsRequest: syntheticUpstream(({ body }) => {
+          const model = (JSON.parse(body) as { model: string }).model;
+          calls.push(model);
+          if (model === 'claude/org/payment')
+            return { status: 402, body: '{"error":{"message":"Payment required"}}' };
+          return {
+            status: 200,
+            body: JSON.stringify({
+              id: 'response',
+              object: 'chat.completion',
+              created: 1,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: 'Service unavailable.' },
+                  finish_reason: 'stop',
+                },
+              ],
+            }),
+          };
+        }),
+      });
+      const messages = [{ role: 'user', content: 'Explain how queues work' }];
+      const result = await invokeOwned(
+        runtime,
+        principal,
+        'router/payment',
+        'req-payment',
+        messages,
+      );
+      const cooled = await invokeOwned(
+        runtime,
+        principal,
+        'router/unreviewed',
+        'req-cooled',
+        messages,
+      );
+      assert.deepEqual(cooled, { status: 'denied', reason: 'no-candidates' });
+      assert.deepEqual(
+        calls,
+        source === 'admission'
+          ? ['claude/org/primary']
+          : ['claude/org/payment', 'claude/org/primary'],
+      );
+      assert.equal(judgments, 0);
+      assert.equal(result.status, 'invoked', JSON.stringify(result));
+    } finally {
+      await f.close();
+    }
+  });
+}
 const semanticRetryScenarios = [
   'shared RPD 1',
   'shared RPD 2',

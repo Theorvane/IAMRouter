@@ -80,7 +80,11 @@ import {
   selectJevTask,
   summarizeRollingReliability,
 } from '../routing/jev-selection-evidence.ts';
-import { classifyModelHealthFailure, isHealthSelectable } from '../routing/model-health-policy.ts';
+import {
+  classifyModelHealthFailure,
+  isCooldownActive,
+  isHealthSelectable,
+} from '../routing/model-health-policy.ts';
 import { invokeOwnedRoute } from '../routing/owned-route.ts';
 import type {
   RoutingStrategy,
@@ -283,6 +287,26 @@ function routingPromptText(request: ChatRequest): {
     }
   }
   return { text, truncated };
+}
+function active402BlockedAccounts(
+  health:
+    | ReadonlyMap<
+        string,
+        {
+          readonly accountId: string;
+          readonly httpStatus: number | null;
+          readonly cooldownUntilMs: number | null;
+        }
+      >
+    | undefined,
+  nowMs: number,
+): Set<string> {
+  const blocked = new Set<string>();
+  if (!health) return blocked;
+  for (const record of health.values()) {
+    if (record.httpStatus === 402 && isCooldownActive(record, nowMs)) blocked.add(record.accountId);
+  }
+  return blocked;
 }
 export interface ModelDiscoveryFailure {
   readonly event: 'model_discovery_failed';
@@ -522,6 +546,7 @@ export const PLAYGROUND_ATTEMPT_TIMEOUT_MS = 7_000;
 export const MAX_SOFT_COOLDOWNS = 1024;
 export const SOFT_COOLDOWN_404_MS = 300_000;
 export const SOFT_COOLDOWN_TIMEOUT_MS = 30_000;
+export const SOFT_COOLDOWN_402_MS = 30_000;
 export interface SoftCooldownEntry {
   readonly observedAt: number;
   readonly until: number;
@@ -550,23 +575,43 @@ export interface SoftCooldownStore {
       | { readonly status: string; readonly lastSource: string; readonly lastCheckedAtMs: number }
       | undefined,
   ): void;
+  isAccountCooled(accountId: string, nowMs: number): boolean;
+  recordAccount(
+    accountId: string,
+    durationMs: number,
+    nowMs: number,
+    observationSequence?: number,
+  ): void;
+  clearAccount(accountId: string, observationSequence?: number, runtimeOkAtMs?: number): void;
+  reconcileDurableAccount(
+    accountId: string,
+    record:
+      | { readonly status: string; readonly lastSource: string; readonly lastCheckedAtMs: number }
+      | undefined,
+  ): void;
+  awaitDurableTakeover(accountId: string, upstreamModelId: string | undefined, seq: number): void;
+  takeOver(accountId: string, upstreamModelId?: string): void;
   clearAll(): void;
   size(): number;
 }
 interface SoftCooldownOrder {
   readonly highestSeq: number;
+  readonly pendingTakeoverSeq?: number;
   readonly runtimeOkAtMs?: number;
   // DB reads only supersede failures at or before the durable check time.
   readonly dbClear?: { readonly seq: number; readonly atMs: number };
 }
 /** Process-local bounded soft cooldown; keys are digests and no raw bodies or secrets are retained. */
 export function createSoftCooldownStore(): SoftCooldownStore {
-  const entries = new Map<string, SoftCooldownEntry>();
+  const entries = new Map<string, SoftCooldownEntry & { readonly awaitingTakeover: boolean }>();
   const ordering = new Map<string, SoftCooldownOrder>();
   let sequence = 0;
   let evictedFloor = 0;
   const keyOf = (accountId: string, upstreamModelId: string) =>
     digest([accountId, upstreamModelId]);
+  const accountKeyOf = (accountId: string) => digest({ scope: 'account-402', accountId });
+  const scopedKey = (accountId: string, upstreamModelId: string | undefined) =>
+    upstreamModelId === undefined ? accountKeyOf(accountId) : keyOf(accountId, upstreamModelId);
   const stale = (seq: number, previous: SoftCooldownOrder | undefined) =>
     seq <= evictedFloor || seq <= (previous?.highestSeq ?? 0);
   const keepOrder = (key: string, guard: SoftCooldownOrder) => {
@@ -576,11 +621,15 @@ export function createSoftCooldownStore(): SoftCooldownStore {
       const oldest = ordering.entries().next().value;
       if (!oldest) break;
       ordering.delete(oldest[0]);
-      evictedFloor = Math.max(evictedFloor, oldest[1].highestSeq, oldest[1].dbClear?.seq ?? 0);
+      evictedFloor = Math.max(
+        evictedFloor,
+        oldest[1].highestSeq,
+        oldest[1].dbClear?.seq ?? 0,
+        oldest[1].pendingTakeoverSeq ?? 0,
+      );
     }
   };
-  const lookup = (accountId: string, upstreamModelId: string, nowMs: number) => {
-    const key = keyOf(accountId, upstreamModelId);
+  const lookupKey = (key: string, nowMs: number) => {
     const value = entries.get(key);
     if (!value) return undefined;
     if (nowMs >= value.until) {
@@ -589,59 +638,107 @@ export function createSoftCooldownStore(): SoftCooldownStore {
     }
     return value;
   };
+  const recordKey = (
+    key: string,
+    durationMs: number,
+    nowMs: number,
+    observationSequence?: number,
+  ) => {
+    if (!Number.isFinite(durationMs) || durationMs <= 0 || !Number.isFinite(nowMs)) return;
+    const seq = observationSequence ?? ++sequence;
+    const previous = ordering.get(key);
+    if (stale(seq, previous)) return;
+    const clear = previous?.dbClear;
+    if (clear && seq <= clear.seq && nowMs <= clear.atMs) return;
+    keepOrder(key, { ...previous, highestSeq: seq });
+    entries.delete(key);
+    entries.set(key, {
+      observedAt: nowMs,
+      until: nowMs + durationMs,
+      awaitingTakeover: previous?.pendingTakeoverSeq === seq,
+    });
+    while (entries.size > MAX_SOFT_COOLDOWNS) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
+  };
+  const clearKey = (key: string, observationSequence?: number, runtimeOkAtMs?: number) => {
+    const seq = observationSequence ?? ++sequence;
+    const previous = ordering.get(key);
+    if (stale(seq, previous)) return;
+    entries.delete(key);
+    keepOrder(key, {
+      ...previous,
+      highestSeq: seq,
+      ...(runtimeOkAtMs !== undefined ? { runtimeOkAtMs } : {}),
+    });
+  };
+  const reconcileDurableKey = (
+    key: string,
+    record:
+      | { readonly status: string; readonly lastSource: string; readonly lastCheckedAtMs: number }
+      | undefined,
+  ) => {
+    if (!record) return;
+    if (record.status !== 'ok' && record.lastSource !== 'manual_reset') return;
+    const entry = entries.get(key);
+    if (entry && record.lastCheckedAtMs < entry.observedAt) return;
+    const previous = ordering.get(key);
+    // Reading our own 200 is not a new success, even when a later failure shares its clock tick.
+    if (record.lastSource === 'runtime' && record.lastCheckedAtMs === previous?.runtimeOkAtMs)
+      return;
+    if (previous?.dbClear && record.lastCheckedAtMs < previous.dbClear.atMs) return;
+    entries.delete(key);
+    keepOrder(key, {
+      ...previous,
+      highestSeq: previous?.highestSeq ?? 0,
+      dbClear: { seq: ++sequence, atMs: record.lastCheckedAtMs },
+    });
+  };
   return {
     observe() {
       return ++sequence;
     },
     isCooled(accountId, upstreamModelId, nowMs) {
-      return lookup(accountId, upstreamModelId, nowMs) !== undefined;
+      return lookupKey(keyOf(accountId, upstreamModelId), nowMs) !== undefined;
     },
     record(accountId, upstreamModelId, durationMs, nowMs, observationSequence) {
-      if (!Number.isFinite(durationMs) || durationMs <= 0 || !Number.isFinite(nowMs)) return;
-      const key = keyOf(accountId, upstreamModelId);
-      const seq = observationSequence ?? ++sequence;
-      const previous = ordering.get(key);
-      if (stale(seq, previous)) return;
-      const clear = previous?.dbClear;
-      if (clear && seq <= clear.seq && nowMs <= clear.atMs) return;
-      keepOrder(key, { ...previous, highestSeq: seq });
-      entries.delete(key);
-      entries.set(key, { observedAt: nowMs, until: nowMs + durationMs });
-      while (entries.size > MAX_SOFT_COOLDOWNS) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        entries.delete(oldest);
-      }
+      recordKey(keyOf(accountId, upstreamModelId), durationMs, nowMs, observationSequence);
     },
     clear(accountId, upstreamModelId, observationSequence, runtimeOkAtMs) {
-      const key = keyOf(accountId, upstreamModelId);
-      const seq = observationSequence ?? ++sequence;
-      const previous = ordering.get(key);
-      if (stale(seq, previous)) return;
-      entries.delete(key);
-      keepOrder(key, {
-        ...previous,
-        highestSeq: seq,
-        ...(runtimeOkAtMs !== undefined ? { runtimeOkAtMs } : {}),
-      });
+      clearKey(keyOf(accountId, upstreamModelId), observationSequence, runtimeOkAtMs);
     },
     reconcileDurable(accountId, upstreamModelId, record) {
-      if (!record) return;
-      if (record.status !== 'ok' && record.lastSource !== 'manual_reset') return;
-      const key = keyOf(accountId, upstreamModelId);
-      const entry = entries.get(key);
-      if (entry && record.lastCheckedAtMs < entry.observedAt) return;
+      reconcileDurableKey(keyOf(accountId, upstreamModelId), record);
+    },
+    isAccountCooled(accountId, nowMs) {
+      return lookupKey(accountKeyOf(accountId), nowMs) !== undefined;
+    },
+    recordAccount(accountId, durationMs, nowMs, observationSequence) {
+      recordKey(accountKeyOf(accountId), durationMs, nowMs, observationSequence);
+    },
+    clearAccount(accountId, observationSequence, runtimeOkAtMs) {
+      clearKey(accountKeyOf(accountId), observationSequence, runtimeOkAtMs);
+    },
+    reconcileDurableAccount(accountId, record) {
+      reconcileDurableKey(accountKeyOf(accountId), record);
+    },
+    awaitDurableTakeover(accountId, upstreamModelId, seq) {
+      const key = scopedKey(accountId, upstreamModelId);
       const previous = ordering.get(key);
-      // Reading our own 200 is not a new success, even when a later failure shares its clock tick.
-      if (record.lastSource === 'runtime' && record.lastCheckedAtMs === previous?.runtimeOkAtMs)
-        return;
-      if (previous?.dbClear && record.lastCheckedAtMs < previous.dbClear.atMs) return;
-      entries.delete(key);
-      keepOrder(key, {
-        ...previous,
-        highestSeq: previous?.highestSeq ?? 0,
-        dbClear: { seq: ++sequence, atMs: record.lastCheckedAtMs },
-      });
+      if (stale(seq, previous) || seq <= (previous?.pendingTakeoverSeq ?? 0)) return;
+      keepOrder(key, { highestSeq: 0, ...previous, pendingTakeoverSeq: seq });
+    },
+    takeOver(accountId, upstreamModelId) {
+      const key = scopedKey(accountId, upstreamModelId);
+      const guard = ordering.get(key);
+      // Fence an in-flight handoff too. Active entries can outlive their ordering guard.
+      if (
+        entries.get(key)?.awaitingTakeover ||
+        (guard?.pendingTakeoverSeq ?? 0) > (guard?.highestSeq ?? 0)
+      )
+        clearKey(key);
     },
     clearAll() {
       entries.clear();
@@ -890,7 +987,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const rollingAttempts = new Map<string, readonly RollingAttemptSample[]>();
   const softCooldowns = createSoftCooldownStore();
   const softObservationSequences = new WeakMap<SoftCooldownObservation, number>();
-  let durableHealthObserved = false;
   const recordRecentOutcome = (key: string, outcome: RecentOutcome) => {
     const existing = recentOutcomes.get(key) ?? [];
     const next = [...existing, outcome].slice(-5);
@@ -1453,6 +1549,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     // A locked observation supersedes the selection snapshot for every model on
     // that account. Each attempt has the same bounded request demand.
     const lockedQuotaEligibleByAccount = new Map<string, boolean>();
+    const paymentRejectedAccountIds = new Set<string>();
+    // Admission can discover a durable 402 after planning. Reuse that read for
+    // sibling retry eligibility without extending the durable cooldown.
+    const admissionPaymentUntil = new Map<string, number>();
     const observedHttpStatus = new Map<string, number>();
     const attempt404Diagnostics = new Map<string, Attempt404Diagnostics>();
     const judgments = new Map<string, JevJudgmentSummary>();
@@ -1463,6 +1563,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     let healthMode: HealthMode = 'unavailable';
     let healthMap: Awaited<ReturnType<typeof healthStore.getHealthMap>> | undefined;
     let durableHealth = false;
+    let healthMapUnreadable = false;
     let auditAvailable = false;
     const auditSuccessAt = new Map<string, number>();
     const verifiedModelKeys = new Set<string>();
@@ -1669,18 +1770,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (isToolContinuationRequest(request)) return;
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
-      const hasUnattemptedAlternate = routingQualityEnforcementEnabled
-        ? [...remainingCandidateIds].some((id) => {
-            const candidate = resolvedById.get(id);
-            return (
-              candidate !== undefined &&
-              (lockedQuotaEligibleByAccount.get(candidate.accountId) ??
-                localQuotaEligibleByModelId.get(id) ??
-                true)
-            );
-          })
-        : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
-      if (!hasUnattemptedAlternate) return;
+      const hasUnattemptedAlternate = () =>
+        routingQualityEnforcementEnabled
+          ? [...remainingCandidateIds].some((id) => {
+              const candidate = resolvedById.get(id);
+              return (
+                candidate !== undefined &&
+                !paymentRejectedAccountIds.has(candidate.accountId) &&
+                !softCooldowns.isAccountCooled(candidate.accountId, now()) &&
+                (admissionPaymentUntil.get(candidate.accountId) ?? 0) <= now() &&
+                (lockedQuotaEligibleByAccount.get(candidate.accountId) ??
+                  localQuotaEligibleByModelId.get(id) ??
+                  true)
+              );
+            })
+          : capable.some((candidate) => candidate.id !== model.id && !attempts.has(candidate.id));
+      if (!hasUnattemptedAlternate()) return;
       if (observedStatus !== 200) return;
       if (completion.choices[0]?.finish_reason !== 'stop') return;
       if (completion.usage !== undefined) return;
@@ -1791,7 +1896,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         input.signal.aborted ||
         deadlineExpired() ||
         effectiveDeadlineAt - now() <= JUDGMENT_DEADLINE_HEADROOM_MS;
-      const retryTriggered = retryEnabled && confident && !aborted;
+      const retryTriggered =
+        retryEnabled &&
+        confident &&
+        !aborted &&
+        (!routingQualityEnforcementEnabled || hasUnattemptedAlternate());
       const boundedProbability = (value: unknown): number | undefined =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
           ? value
@@ -2108,6 +2217,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           const observedAt = now();
           const observedSeq = softCooldowns.observe();
           softCooldowns.clear(model.accountId, model.upstreamModelId, observedSeq, observedAt);
+          softCooldowns.clearAccount(model.accountId, observedSeq, observedAt);
           await persistHealth(model, observedAt, observedSeq, completionHealth, 200);
         }
         const responseCompletion =
@@ -2336,6 +2446,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               nonUsageHttp404Fallback,
               nonAnswer,
               hardQuotaOrPayment,
+              allowPaymentFailover: true,
               ...(effectiveError instanceof DirectProviderFailure &&
               effectiveError.diagnosticReason !== undefined
                 ? { diagnosticReason: effectiveError.diagnosticReason }
@@ -2344,6 +2455,22 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             !deadlineHit &&
             !input.signal.aborted;
           state.uncertain = effectiveError.possiblyBilled;
+          const observedErrorStatus =
+            observedStatus ?? effectiveError.httpStatus ?? effectiveError.upstreamStatus;
+          const paymentRejected =
+            !probing &&
+            started &&
+            observedErrorStatus === 402 &&
+            effectiveError instanceof DirectProviderFailure &&
+            effectiveError.contentDelivered !== true &&
+            state.retryable === true &&
+            !deadlineHit &&
+            !input.signal.aborted &&
+            abortCause !== 'client-abort' &&
+            abortCause !== 'deadline' &&
+            !hardQuotaOrPayment &&
+            !errorBody404Incomplete;
+          if (paymentRejected) paymentRejectedAccountIds.add(model.accountId);
           if (observedStatus === 404 && effectiveError instanceof DirectProviderFailure) {
             const rawReason = effectiveError.diagnosticReason ?? 'read-error';
             const diagnosticReason = (
@@ -2372,8 +2499,6 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             !input.signal.aborted &&
             !successlikeErrorStatus
           ) {
-            const observedErrorStatus =
-              observedStatus ?? effectiveError.httpStatus ?? effectiveError.upstreamStatus;
             const prior = healthMap?.get(modelHealthKey(model.accountId, model.upstreamModelId));
             const priorStreak = prior?.cooldownKind === 'short' ? prior.consecutiveFailures : 0;
             const failureHealth = classifyModelHealthFailure({
@@ -2404,10 +2529,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               ? SOFT_COOLDOWN_404_MS
               : attemptTimeout
                 ? SOFT_COOLDOWN_TIMEOUT_MS
-                : undefined;
+                : paymentRejected
+                  ? SOFT_COOLDOWN_402_MS
+                  : undefined;
             if (
               pendingSoftCooldownMs !== undefined &&
-              !durableHealth &&
+              (!durableHealth || healthMapUnreadable) &&
               state.retryable === true &&
               !deadlineHit &&
               !input.signal.aborted &&
@@ -2421,7 +2548,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               const observation: SoftCooldownObservation = {
                 durationMs: pendingSoftCooldownMs,
                 observedAt,
+                ...(paymentRejected ? { scope: 'account' as const } : {}),
               };
+              // A failed write after a readable writable map still needs its local cooldown.
+              if (healthMode !== 'read-write' || healthMapUnreadable)
+                softCooldowns.awaitDurableTakeover(
+                  model.accountId,
+                  paymentRejected ? undefined : model.upstreamModelId,
+                  observedSeq,
+                );
               softObservationSequences.set(observation, observedSeq);
               effectiveError.softCooldown = observation;
             }
@@ -2439,24 +2574,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (!probing) {
         healthMode = await probeHealthMode();
         durableHealth = healthMode === 'read-write';
-        if (durableHealth) {
-          if (!durableHealthObserved) {
-            softCooldowns.clearAll();
-            durableHealthObserved = true;
-          }
-        } else {
-          durableHealthObserved = false;
-        }
         if (healthMode !== 'unavailable') {
+          const accountIds = [...new Set(capable.map((m) => m.accountId))];
           try {
-            healthMap = await healthStore.getHealthMap([
-              ...new Set(capable.map((m) => m.accountId)),
-            ]);
+            healthMap = await healthStore.getHealthMap(accountIds);
           } catch {
             healthMap = undefined;
+            healthMapUnreadable = true;
           }
           if (healthMap) {
+            if (durableHealth)
+              for (const accountId of accountIds) softCooldowns.takeOver(accountId);
+            for (const record of healthMap.values())
+              softCooldowns.reconcileDurableAccount(record.accountId, record);
             for (const model of capable) {
+              if (durableHealth) softCooldowns.takeOver(model.accountId, model.upstreamModelId);
               softCooldowns.reconcileDurable(
                 model.accountId,
                 model.upstreamModelId,
@@ -2526,11 +2658,18 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const cacheWarmQuotaByAccountId = new Map<string, boolean>();
       if (handleScope) {
         const stamp = now();
+        const planningPaymentBlocked = active402BlockedAccounts(healthMap, stamp);
         for (const model of capable) {
           if (probing || model.enabled !== true) continue;
           const healthKey = modelHealthKey(model.accountId, model.upstreamModelId);
           if (!isHealthSelectable(healthMap?.get(healthKey), stamp)) continue;
           if (softCooldowns.isCooled(model.accountId, model.upstreamModelId, stamp)) continue;
+          if (
+            !probing &&
+            (planningPaymentBlocked.has(model.accountId) ||
+              softCooldowns.isAccountCooled(model.accountId, stamp))
+          )
+            continue;
           const account = accountsById.get(model.accountId);
           if (!account) continue;
           const scope = cacheWarmScopeFor(model, account);
@@ -2936,6 +3075,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       );
       const flexiblePool = router.strategy === 'priority' || router.strategy === 'jev';
       if (deadlineExpired()) throw new SelfServiceError(503);
+      const candidateAtMs = now();
+      const candidatePaymentBlocked = active402BlockedAccounts(healthMap, candidateAtMs);
       const result = await invokeOwnedRoute<ChatCompletion>({
         principalId: principal.id,
         credentialId: principal.credentialId,
@@ -2947,6 +3088,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         statements: principal.statements,
         routeStrategy: router.strategy,
         accountDiversity: flexiblePool,
+        allowPaymentFailover: true,
         ...(strategy ? { strategy } : {}),
         maxAttempts: router.maxAttempts,
         totalTimeoutMs: playground
@@ -2959,12 +3101,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         ...(ports.random ? { random: ports.random } : {}),
         candidates: capable.map((m) => {
           const healthKey = modelHealthKey(m.accountId, m.upstreamModelId);
-          const healthy = probing || isHealthSelectable(healthMap?.get(healthKey), now());
+          const paymentBlocked =
+            !probing &&
+            (paymentRejectedAccountIds.has(m.accountId) ||
+              candidatePaymentBlocked.has(m.accountId) ||
+              softCooldowns.isAccountCooled(m.accountId, candidateAtMs));
+          const healthy =
+            probing ||
+            (!paymentBlocked && isHealthSelectable(healthMap?.get(healthKey), candidateAtMs));
           const verified = verifiedModelKeys.has(healthKey);
           const cooled =
             !probing &&
             flexiblePool &&
-            softCooldowns.isCooled(m.accountId, m.upstreamModelId, now());
+            softCooldowns.isCooled(m.accountId, m.upstreamModelId, candidateAtMs);
           const qualityAllowed = routingQualityEnforcementEnabled
             ? (qualityEligibleByModelId.get(m.id) ?? false)
             : true;
@@ -3042,18 +3191,34 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             candidate: { readonly id: string },
             observation: SoftCooldownObservation,
           ) => {
-            if (probing || durableHealth || input.signal.aborted || deadlineExpired()) return;
+            if (
+              probing ||
+              (durableHealth && !healthMapUnreadable) ||
+              input.signal.aborted ||
+              deadlineExpired()
+            )
+              return;
             const model = resolvedById.get(candidate.id);
             if (!model) return;
-            softCooldowns.record(
-              model.accountId,
-              model.upstreamModelId,
-              observation.durationMs,
-              observation.observedAt,
-              softObservationSequences.get(observation),
-            );
+            const observationSequence = softObservationSequences.get(observation);
+            if (observation.scope === 'account') {
+              softCooldowns.recordAccount(
+                model.accountId,
+                observation.durationMs,
+                observation.observedAt,
+                observationSequence,
+              );
+            } else {
+              softCooldowns.record(
+                model.accountId,
+                model.upstreamModelId,
+                observation.durationMs,
+                observation.observedAt,
+                observationSequence,
+              );
+            }
           },
-          durableHealth: () => probing || durableHealth,
+          durableHealth: () => probing || (durableHealth && !healthMapUnreadable),
           reserve: async ({ candidates }) => {
             if (deadlineExpired()) return undefined;
             await fresh();
@@ -3112,22 +3277,41 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             if (!account) throw new SelfServiceError(503);
             if (visionRequired && !(await visionSupported(model, account)))
               return { allowed: false as const, reason: 'capability' as const };
-            if (!probing && healthMode !== 'unavailable') {
-              try {
-                const latest = await healthStore.getHealthMap([model.accountId]);
-                const latestRecord = latest.get(
-                  modelHealthKey(model.accountId, model.upstreamModelId),
-                );
-                softCooldowns.reconcileDurable(
-                  model.accountId,
-                  model.upstreamModelId,
-                  latestRecord,
-                );
-                if (!isHealthSelectable(latestRecord, now()))
-                  return { allowed: false as const, reason: 'cooldown' as const };
-              } catch {
-                // Unreadable health storage falls back to legacy routing.
+            if (!probing) {
+              if (paymentRejectedAccountIds.has(model.accountId))
+                return { allowed: false as const, reason: 'cooldown' as const };
+              if (healthMode !== 'unavailable') {
+                try {
+                  const latest = await healthStore.getHealthMap([model.accountId]);
+                  const latestRecord = latest.get(
+                    modelHealthKey(model.accountId, model.upstreamModelId),
+                  );
+                  softCooldowns.reconcileDurable(
+                    model.accountId,
+                    model.upstreamModelId,
+                    latestRecord,
+                  );
+                  let paymentUntil = 0;
+                  for (const record of latest.values()) {
+                    softCooldowns.reconcileDurableAccount(record.accountId, record);
+                    if (record.httpStatus === 402 && isCooldownActive(record, now()))
+                      paymentUntil = Math.max(paymentUntil, record.cooldownUntilMs ?? 0);
+                  }
+                  if (routingQualityEnforcementEnabled)
+                    admissionPaymentUntil.set(model.accountId, paymentUntil);
+                  if (
+                    paymentUntil > 0 ||
+                    !isHealthSelectable(latestRecord, now()) ||
+                    softCooldowns.isAccountCooled(model.accountId, now())
+                  )
+                    return { allowed: false as const, reason: 'cooldown' as const };
+                } catch {
+                  healthMapUnreadable = true;
+                  // Unreadable health storage falls back to bounded account soft cooldown.
+                }
               }
+              if (softCooldowns.isAccountCooled(model.accountId, now()))
+                return { allowed: false as const, reason: 'cooldown' as const };
             }
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             // Persist the admin ceiling as unverified liability before decrypting or contacting upstream.

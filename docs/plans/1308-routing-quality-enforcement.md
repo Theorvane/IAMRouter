@@ -84,3 +84,9 @@
 - Exercise elapsed Playground attempts just below, at and above 7 seconds. Exclude expired successes from rolling evidence while preserving delivery and accounting. Keep the existing seed, trace and compatibility contracts unchanged.
 
 The first focused run failed 9 of 12 tests. Mid chat admitted explicit tasks, output targets were lost, both quota orders discarded the response, and 7,000 and 7,001 ms successes changed the next selection. The 6,999 ms, overall deadline and excluded-backup controls passed. The owned route now reports whether any locally plausible slot remains at admission, superseding the Round 1 static plan callback. Tests also cover quota spent during selection and a format followed by a language.
+
+## Integration with #1318
+
+Exercise a 402 followed by a usage-free 200 with only a sibling of the rejected account left. Preserve the 200 without judgment or another send. On a later request a cooled sibling missing quality evidence must produce ordinary health exclusion, even without durable health tables. Check known account cooldowns alongside remaining quota without extra reads.
+
+Both an upstream 402 without health tables and a durable 402 first read at admission triggered one unexpected judgment before the fix. Both tests passed after excluding rejected and actively cooled accounts from retry eligibility.
