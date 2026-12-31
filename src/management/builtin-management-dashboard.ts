@@ -389,7 +389,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let publication: Load<Json> = { state: 'idle' };
   let publishedConfig: Load<Json | undefined> = { state: 'idle' };
   let modelDetail: { alias: string; load: Load<Json> } | undefined;
-  let modelFilter = { search: '', input: '', output: '', parameter: '', sort: 'alias-asc' };
+  let modelFilter = { search: '', parameter: '', sort: 'alias-asc' };
   let historyMode: 'usage' | 'audit' = 'usage';
   let historyFilters = { principal: '', model: '', requestId: '', from: '', to: '' };
   let historyCursor: string | null = null;
@@ -3353,7 +3353,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const model = detail.load.data;
     const pricing = obj(model.pricing);
     const top = obj(model.top_provider);
-    const architecture = obj(model.architecture);
     const notPub = tr('models.metadataMissing', 'Not provided');
     const value = (input: unknown, unit = '') =>
       input === undefined
@@ -3416,24 +3415,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             value(model.context_length, ' tokens'),
           ],
           [
-            tr('models.fieldInputModalities', 'Input modalities'),
-            value(
-              architecture
-                ? strings(architecture.input_modalities).join(', ') ||
-                    tr('common.noneLower', 'none')
-                : undefined,
-            ),
-          ],
-          [
-            tr('models.fieldOutputModalities', 'Output modalities'),
-            value(
-              architecture
-                ? strings(architecture.output_modalities).join(', ') ||
-                    tr('common.noneLower', 'none')
-                : undefined,
-            ),
-          ],
-          [
             tr('models.fieldSupportedParameters', 'Supported parameters'),
             value(
               Array.isArray(model.supported_parameters)
@@ -3481,12 +3462,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         ),
       ];
     const all = models.data;
-    const inputs = [
-      ...new Set(all.flatMap((m) => strings(obj(m.architecture)?.input_modalities))),
-    ].sort();
-    const outputs = [
-      ...new Set(all.flatMap((m) => strings(obj(m.architecture)?.output_modalities))),
-    ].sort();
     const parameters = [...new Set(all.flatMap((m) => strings(m.supported_parameters)))].sort();
     const search = input(
       modelFilter.search,
@@ -3510,24 +3485,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       node.value = current;
       return node;
     };
-    const inputSelect = select(
-      modelFilter.input,
-      inputs,
-      tr('models.anyInputModality', 'Any input modality'),
-    );
-    inputSelect.addEventListener('change', () => {
-      modelFilter = { ...modelFilter, input: inputSelect.value };
-      renderModelRows();
-    });
-    const outputSelect = select(
-      modelFilter.output,
-      outputs,
-      tr('models.anyOutputModality', 'Any output modality'),
-    );
-    outputSelect.addEventListener('change', () => {
-      modelFilter = { ...modelFilter, output: outputSelect.value };
-      renderModelRows();
-    });
     const parameterSelect = select(
       modelFilter.parameter,
       parameters,
@@ -3562,10 +3519,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             (!query ||
               (str(model.id) ?? '').toLowerCase().includes(query) ||
               (str(model.name) ?? '').toLowerCase().includes(query)) &&
-            (!modelFilter.input ||
-              strings(obj(model.architecture)?.input_modalities).includes(modelFilter.input)) &&
-            (!modelFilter.output ||
-              strings(obj(model.architecture)?.output_modalities).includes(modelFilter.output)) &&
             (!modelFilter.parameter ||
               strings(model.supported_parameters).includes(modelFilter.parameter)),
         )
@@ -3610,7 +3563,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 tr('models.colName', 'Name'),
                 tr('routing.settings.routeSettings', 'Route settings'),
                 tr('models.colContext', 'Context'),
-                tr('models.colModalities', 'Modalities'),
                 tr('models.colBasePriceInOut', 'Base price in / out'),
                 tr('models.colHealth', 'Health'),
               ],
@@ -3636,13 +3588,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       ? '—'
                       : integer(num(model.context_length) ?? 0),
                   ),
-                  text(
-                    'span',
-                    undefined,
-                    obj(model.architecture)
-                      ? `${strings(obj(model.architecture)?.input_modalities).join('+')} → ${strings(obj(model.architecture)?.output_modalities).join('+')}`
-                      : notPub,
-                  ),
                   mono(pricing ? `${str(pricing.prompt)} / ${str(pricing.completion)}` : '—'),
                   badge(tr('common.unknown', 'Unknown'), 'dashed'),
                 ];
@@ -3657,8 +3602,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         'div',
         'dash-filter-row',
         field(tr('models.filterSearch', 'Search'), search),
-        field(tr('models.filterInputModality', 'Input modality'), inputSelect),
-        field(tr('models.filterOutputModality', 'Output modality'), outputSelect),
         field(tr('models.filterSupportedParameter', 'Supported parameter'), parameterSelect),
         field(tr('models.filterSort', 'Sort'), sortSelect),
       ),
@@ -3667,7 +3610,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         'dash-actions',
         counter,
         button(tr('models.clearFilters', 'Clear filters'), 'inline-switch-btn', () => {
-          modelFilter = { search: '', input: '', output: '', parameter: '', sort: 'alias-asc' };
+          modelFilter = { search: '', parameter: '', sort: 'alias-asc' };
           render();
         }),
         button(tr('models.refreshModels', 'Refresh models'), 'inline-switch-btn', () => {
@@ -11924,7 +11867,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     publication = { state: 'idle' };
     publishedConfig = { state: 'idle' };
     modelDetail = undefined;
-    modelFilter = { search: '', input: '', output: '', parameter: '', sort: 'alias-asc' };
+    modelFilter = { search: '', parameter: '', sort: 'alias-asc' };
     historyMode = 'usage';
     historyFilters = { principal: '', model: '', requestId: '', from: '', to: '' };
     historyCursor = null;
