@@ -1,0 +1,1246 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import {
+  admitGuardrailEgress,
+  type GuardrailEgressAdmissionInput,
+  type GuardrailEgressAlertHandoff,
+  type GuardrailEgressJevCandidate,
+  type GuardrailEgressPolicyStore,
+  type GuardrailEgressProviderCandidate,
+  type GuardrailEgressRetentionEvidenceStore,
+} from '../src/gateway/guardrail-egress.ts';
+import {
+  type GuardrailContext,
+  type GuardrailScope,
+  utcCalendarDayWindow,
+  utcCalendarMonthWindow,
+} from '../src/policy/guardrail-policy.ts';
+import {
+  DEFAULT_UNVERIFIED_PROVIDER_KINDS,
+  type RetentionAttestation,
+  type RetentionTarget,
+  type StoredCacheOperationRequest,
+} from '../src/policy/retention-evidence.ts';
+import {
+  compareBudgetKeys,
+  createGuardrailBudgetStore,
+  expandBudgetRequirements,
+  type GuardrailBudgetLedger,
+  type GuardrailBudgetQueryable,
+  type ReserveBudgetsInput,
+  type ReserveBudgetsResult,
+} from '../src/usage/guardrail-budgets.ts';
+
+const NOW_MS = Date.parse('2026-12-30T12:00:00.000Z');
+const NEXT_DAY_MS = Date.parse('2026-12-31T12:00:00.000Z');
+
+function context(overrides: Partial<GuardrailContext> = {}): GuardrailContext {
+  return {
+    orgId: 'org-1',
+    principalId: 'principal-1',
+    keyId: 'key-1',
+    routerId: 'router-1',
+    ...overrides,
+  };
+}
+
+function scope(overrides: Partial<GuardrailScope> = {}): GuardrailScope {
+  return {
+    scopeKind: 'org',
+    scopeId: 'org-1',
+    version: 1,
+    generation: 1,
+    ...overrides,
+  };
+}
+
+interface CandidateSpec {
+  readonly providerKind?: string;
+  readonly accountId?: string;
+  readonly modelId?: string;
+  readonly region?: string;
+  readonly origin?: string;
+  readonly path?: string;
+  readonly operation?: string;
+  readonly credentialRevision?: string | number;
+  readonly modelVersion?: string | null;
+  readonly tierOrPlan?: string;
+}
+
+function targetFixture(
+  overrides: Partial<RetentionTarget> = {},
+  spec: CandidateSpec = {},
+): RetentionTarget {
+  const providerKind = spec.providerKind ?? 'groq';
+  return {
+    providerKind,
+    origin:
+      spec.origin ??
+      (providerKind === 'groq' ? 'https://api.groq.com' : 'https://api.vendor.example.com'),
+    path: spec.path ?? '/openai/v1/chat/completions',
+    operation: spec.operation ?? 'chat_completions',
+    accountId: spec.accountId ?? 'account-1',
+    credentialRevision: spec.credentialRevision ?? 'rev-1',
+    upstreamModelId: spec.modelId ?? 'llama-3.1-8b-instant',
+    modelVersion: spec.modelVersion === undefined ? '1.0' : spec.modelVersion,
+    region: spec.region ?? 'us',
+    tierOrPlan: spec.tierOrPlan ?? 'standard',
+    ...overrides,
+  };
+}
+
+function providerCandidate(spec: CandidateSpec = {}): GuardrailEgressProviderCandidate {
+  const target = targetFixture({}, spec);
+  return {
+    kind: 'provider',
+    destination: {
+      providerKind: target.providerKind,
+      accountId: target.accountId,
+      modelId: target.upstreamModelId,
+      region: target.region,
+    },
+    retentionTarget: target,
+  };
+}
+
+function jevCandidate(sharePrompt = false): GuardrailEgressJevCandidate {
+  const target = targetFixture(
+    {},
+    {
+      providerKind: 'jev',
+      origin: 'https://judge.example.com',
+      path: '/choice',
+      operation: 'jev_choice',
+      accountId: 'account-jev',
+      credentialRevision: 'rev-jev',
+      modelId: 'jev-choice-1',
+      modelVersion: null,
+      tierOrPlan: 'standard',
+    },
+  );
+  return {
+    kind: 'jev',
+    auxiliaryKind: 'jev_choice',
+    sharePrompt,
+    destination: {
+      providerKind: 'jev',
+      accountId: 'account-jev',
+      modelId: 'jev-choice-1',
+      region: 'us',
+    },
+    retentionTarget: target,
+  };
+}
+
+function attestationFor(
+  target: RetentionTarget,
+  overrides: Partial<RetentionAttestation> = {},
+): RetentionAttestation {
+  return {
+    attestationId: 'att-1',
+    ...target,
+    posture: 'verified_zdr',
+    trainingPolicy: 'no_training',
+    collectionPolicy: 'no_collection',
+    cachePolicy: 'no_persistent_cache',
+    evidenceUrl: 'https://vendor.example.com/legal/zdr-2026',
+    contractRevision: 'contract-2026-12',
+    reviewer: 'security-reviewer',
+    verifiedAt: '2026-12-01T00:00:00.000Z',
+    expiresAt: '2027-06-01T00:00:00.000Z',
+    revokedAt: null,
+    generation: 1,
+    ...overrides,
+  };
+}
+
+function policyStore(scopes: readonly GuardrailScope[]): GuardrailEgressPolicyStore {
+  return { loadScopes: async () => scopes };
+}
+
+function evidenceStoreFrom(
+  load: (target: RetentionTarget) => readonly RetentionAttestation[] | null,
+): GuardrailEgressRetentionEvidenceStore {
+  return { loadAttestations: async (target) => load(target) };
+}
+
+const EMPTY_WINDOW_KEYS = {
+  day: utcCalendarDayWindow(NOW_MS).key,
+  month: utcCalendarMonthWindow(NOW_MS).key,
+};
+
+function stubLedger(
+  options: {
+    readonly reserve?: (input: ReserveBudgetsInput) => Promise<ReserveBudgetsResult>;
+  } = {},
+): {
+  readonly ledger: GuardrailBudgetLedger;
+  readonly reserveInputs: ReserveBudgetsInput[];
+  readonly transitionCalls: string[];
+} {
+  const reserveInputs: ReserveBudgetsInput[] = [];
+  const transitionCalls: string[] = [];
+  const ledger: GuardrailBudgetLedger = {
+    async reserveBudgets(input) {
+      reserveInputs.push(input);
+      if (options.reserve) return options.reserve(input);
+      return {
+        outcome: 'reserved',
+        reservationId: input.reservationId,
+        requestId: input.requestId,
+        replayed: false,
+        status: 'held',
+        revision: 1,
+        windowDayKey: utcCalendarDayWindow(input.nowMs).key,
+        windowMonthKey: utcCalendarMonthWindow(input.nowMs).key,
+        allocations: [],
+        alerts: [],
+        insertedAlertKeys: [],
+      };
+    },
+    async settleReservation(input) {
+      transitionCalls.push(`settle:${input.reservationId}`);
+      return {
+        ok: true,
+        reservationId: input.reservationId,
+        status: 'settled',
+        revision: (input.expectedRevision ?? 1) + 1,
+        replayed: false,
+        settledUsdMicros: input.actualUsdMicros,
+        settledTokens: input.actualTokens,
+        windowDayKey: EMPTY_WINDOW_KEYS.day,
+        windowMonthKey: EMPTY_WINDOW_KEYS.month,
+      };
+    },
+    async markReservationUnknown(input) {
+      transitionCalls.push(`unknown:${input.reservationId}`);
+      return {
+        ok: true,
+        reservationId: input.reservationId,
+        status: 'unknown_retained',
+        revision: (input.expectedRevision ?? 1) + 1,
+        replayed: false,
+        settledUsdMicros: null,
+        settledTokens: null,
+        windowDayKey: EMPTY_WINDOW_KEYS.day,
+        windowMonthKey: EMPTY_WINDOW_KEYS.month,
+      };
+    },
+    async releaseReservation(input) {
+      transitionCalls.push(`release:${input.reservationId}`);
+      return {
+        ok: true,
+        reservationId: input.reservationId,
+        status: 'released',
+        revision: (input.expectedRevision ?? 1) + 1,
+        replayed: false,
+        settledUsdMicros: null,
+        settledTokens: null,
+        windowDayKey: EMPTY_WINDOW_KEYS.day,
+        windowMonthKey: EMPTY_WINDOW_KEYS.month,
+      };
+    },
+    async reconcileUnknownReservation(input) {
+      transitionCalls.push(`reconcile:${input.reservationId}`);
+      return { ok: false, reservationId: input.reservationId, reasonCode: 'invalid_state' };
+    },
+    async getReservation() {
+      return null;
+    },
+    async getWindowState() {
+      return null;
+    },
+    async summarizeOutstanding() {
+      return {
+        windows: [],
+        reservations: [],
+        totals: { settled: 0, held: 0, unknownRetained: 0, outstanding: 0 },
+        carriedAcrossRollover: { held: 0, unknownRetained: 0 },
+      };
+    },
+    async recordBudgetAlertIfNew() {
+      return { inserted: false };
+    },
+  };
+  return { ledger, reserveInputs, transitionCalls };
+}
+
+function baseInput(
+  ledger: GuardrailBudgetLedger,
+  overrides: Partial<GuardrailEgressAdmissionInput> = {},
+): GuardrailEgressAdmissionInput {
+  return {
+    context: context(),
+    policyStore: policyStore([]),
+    evidenceStore: evidenceStoreFrom(() => []),
+    candidates: [providerCandidate()],
+    nowMs: NOW_MS,
+    reservationId: 'res-1',
+    requestId: 'req-1',
+    policyVersion: 1,
+    requested: { usdMicros: 0, tokens: 100, requests: 1 },
+    transaction: { ledger },
+    ...overrides,
+  };
+}
+
+function withoutEvidenceStore(input: GuardrailEgressAdmissionInput): GuardrailEgressAdmissionInput {
+  const { evidenceStore: _evidenceStore, ...rest } = input;
+  return rest;
+}
+
+async function setupBudgetDatabase() {
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url),
+    'utf8',
+  );
+  const db = new PGlite();
+  await db.exec(sql);
+  const store = createGuardrailBudgetStore(
+    db as unknown as {
+      query: (sql: string, params?: readonly unknown[]) => Promise<{ rows: readonly unknown[] }>;
+      transaction: <T>(work: (tx: GuardrailBudgetQueryable) => Promise<T>) => Promise<T>;
+    },
+  );
+  return { db, store };
+}
+
+test('policy intersection and deny union cover all five scopes with deny precedence', async () => {
+  const scopes: GuardrailScope[] = [
+    scope({
+      scopeKind: 'org',
+      scopeId: 'org-1',
+      version: 3,
+      generation: 7,
+      allowedProviders: ['groq', 'google'],
+      allowedModels: ['model-a', 'model-b', 'model-z'],
+      deniedRegions: ['eu'],
+    }),
+    scope({
+      scopeKind: 'principal',
+      scopeId: 'principal-1',
+      version: 2,
+      generation: 4,
+      allowedProviders: ['groq', 'google'],
+      deniedModels: ['model-z'],
+    }),
+    scope({
+      scopeKind: 'key',
+      scopeId: 'key-1',
+      version: 1,
+      generation: 2,
+      allowedProviders: ['groq', 'google'],
+      allowedModels: ['model-a', 'model-b', 'model-z'],
+    }),
+    scope({
+      scopeKind: 'router',
+      scopeId: 'router-1',
+      version: 5,
+      generation: 9,
+      allowedProviders: ['groq', 'google'],
+      deniedProviders: ['google'],
+    }),
+    scope({
+      scopeKind: 'provider_account',
+      scopeId: 'account-1',
+      version: 4,
+      generation: 8,
+      allowedProviders: ['groq', 'google'],
+      allowedModels: ['model-a'],
+    }),
+  ];
+  const { ledger, reserveInputs } = stubLedger();
+  const result = await admitGuardrailEgress(
+    baseInput(ledger, {
+      policyStore: policyStore(scopes),
+      candidates: [
+        providerCandidate({ providerKind: 'google', modelId: 'model-a' }),
+        providerCandidate({ providerKind: 'mistral', modelId: 'model-a' }),
+        providerCandidate({ providerKind: 'groq', modelId: 'model-a', region: 'eu' }),
+        providerCandidate({ providerKind: 'groq', modelId: 'model-z' }),
+        providerCandidate({ providerKind: 'groq', modelId: 'model-b' }),
+        providerCandidate({ providerKind: 'groq', modelId: 'model-a' }),
+      ],
+    }),
+  );
+  assert.equal(result.outcome, 'admitted');
+  if (result.outcome !== 'admitted') return;
+  assert.equal(result.httpStatus, 200);
+  assert.equal(result.selected.destination.providerKind, 'groq');
+  assert.equal(result.selected.destination.modelId, 'model-a');
+  assert.deepEqual(
+    result.exclusions.map((entry) => entry.reasonCode),
+    [
+      'denied_provider',
+      'provider_not_allowed',
+      'denied_region',
+      'denied_model',
+      'model_not_allowed',
+    ],
+  );
+  assert.deepEqual(
+    result.policy.matchedScopes.map((entry) => [entry.scopeKind, entry.version, entry.generation]),
+    [
+      ['org', 3, 7],
+      ['principal', 2, 4],
+      ['key', 1, 2],
+      ['router', 5, 9],
+      ['provider_account', 4, 8],
+    ],
+  );
+  assert.equal(reserveInputs.length, 1);
+});
+
+test('strict ZDR locks OR across scopes and request, while account lock is destination-scoped', async () => {
+  const scopesFor = (kind: GuardrailScope['scopeKind']): GuardrailScope[] => [
+    scope({
+      scopeKind: kind,
+      scopeId:
+        kind === 'provider_account'
+          ? 'account-1'
+          : `${kind === 'org' ? 'org' : kind === 'principal' ? 'principal' : kind === 'key' ? 'key' : 'router'}-1`,
+      requireZdr: true,
+    }),
+  ];
+  const account1 = providerCandidate({
+    providerKind: 'groq',
+    accountId: 'account-1',
+    modelId: 'model-a',
+  });
+  const account2 = providerCandidate({
+    providerKind: 'nvidia',
+    accountId: 'account-2',
+    modelId: 'model-b',
+  });
+
+  for (const kind of ['org', 'principal', 'key', 'router'] as const) {
+    const { ledger, reserveInputs } = stubLedger();
+    const result = await admitGuardrailEgress(
+      baseInput(ledger, {
+        policyStore: policyStore(scopesFor(kind)),
+        candidates: [account1, account2],
+      }),
+    );
+    assert.equal(result.outcome, 'denied', kind);
+    if (result.outcome !== 'denied') continue;
+    assert.equal(result.httpStatus, 403);
+    assert.equal(result.reasonCode, 'zdr_evidence_missing');
+    assert.equal(result.exclusions.length, 2);
+    assert.equal(reserveInputs.length, 0);
+  }
+
+  const requestStub = stubLedger();
+  const requestResult = await admitGuardrailEgress(
+    baseInput(requestStub.ledger, {
+      requestRequireZdr: true,
+      candidates: [account1, account2],
+    }),
+  );
+  assert.equal(requestResult.outcome, 'denied');
+  if (requestResult.outcome === 'denied') {
+    assert.equal(requestResult.httpStatus, 403);
+    assert.equal(requestResult.exclusions.length, 2);
+  }
+  assert.equal(requestStub.reserveInputs.length, 0);
+
+  const accountStub = stubLedger();
+  const accountResult = await admitGuardrailEgress(
+    baseInput(accountStub.ledger, {
+      policyStore: policyStore(scopesFor('provider_account')),
+      candidates: [account1, account2],
+    }),
+  );
+  assert.equal(accountResult.outcome, 'admitted');
+  if (accountResult.outcome !== 'admitted') return;
+  assert.equal(accountResult.selected.destination.accountId, 'account-2');
+  assert.equal(accountResult.exclusions.length, 1);
+  assert.equal(accountResult.exclusions[0]?.reasonCode, 'zdr_evidence_missing');
+  assert.equal(accountResult.retention.reasonCode, 'retention_not_required');
+  assert.equal(accountStub.reserveInputs.length, 1);
+});
+
+test('strict ZDR denies missing, expired, revoked, conflicting, not-yet-valid and unreadable evidence with 403', async () => {
+  const candidate = providerCandidate();
+  const target = candidate.retentionTarget;
+  const base = attestationFor(target);
+  const cases: readonly {
+    readonly name: string;
+    readonly store: GuardrailEgressRetentionEvidenceStore;
+    readonly reasonCode: string;
+  }[] = [
+    {
+      name: 'missing-empty',
+      store: evidenceStoreFrom(() => []),
+      reasonCode: 'zdr_evidence_missing',
+    },
+    {
+      name: 'missing-null',
+      store: evidenceStoreFrom(() => null),
+      reasonCode: 'zdr_evidence_missing',
+    },
+    {
+      name: 'expired',
+      store: evidenceStoreFrom(() => [
+        attestationFor(target, { expiresAt: '2026-12-29T00:00:00.000Z' }),
+      ]),
+      reasonCode: 'zdr_evidence_expired',
+    },
+    {
+      name: 'revoked',
+      store: evidenceStoreFrom(() => [
+        attestationFor(target, { revokedAt: '2026-12-29T00:00:00.000Z' }),
+      ]),
+      reasonCode: 'zdr_evidence_revoked',
+    },
+    {
+      name: 'not-yet-valid',
+      store: evidenceStoreFrom(() => [
+        attestationFor(target, {
+          verifiedAt: '2027-01-01T00:00:00.000Z',
+          expiresAt: '2027-06-01T00:00:00.000Z',
+        }),
+      ]),
+      reasonCode: 'zdr_evidence_not_yet_valid',
+    },
+    {
+      name: 'conflict',
+      store: evidenceStoreFrom(() => [
+        attestationFor(target, { attestationId: 'att-1' }),
+        attestationFor(target, {
+          attestationId: 'att-2',
+          posture: 'retains',
+          trainingPolicy: 'may_train',
+        }),
+      ]),
+      reasonCode: 'zdr_evidence_conflict',
+    },
+    {
+      name: 'unreadable',
+      store: evidenceStoreFrom(() => [
+        attestationFor(target, { origin: 'https://api.groq.com/path?q=1' }),
+      ]),
+      reasonCode: 'zdr_evidence_invalid',
+    },
+    {
+      name: 'mismatch',
+      store: evidenceStoreFrom(() => [attestationFor(target, { accountId: 'different-account' })]),
+      reasonCode: 'zdr_evidence_mismatch',
+    },
+  ];
+
+  for (const entry of cases) {
+    const { ledger, reserveInputs } = stubLedger();
+    const result = await admitGuardrailEgress(
+      baseInput(ledger, {
+        requestRequireZdr: true,
+        evidenceStore: entry.store,
+        candidates: [candidate],
+      }),
+    );
+    assert.equal(result.outcome, 'denied', entry.name);
+    if (result.outcome !== 'denied') continue;
+    assert.equal(result.httpStatus, 403, entry.name);
+    assert.equal(result.reasonCode, entry.reasonCode, entry.name);
+    assert.equal(result.exclusions[0]?.reasonCode, entry.reasonCode, entry.name);
+    assert.equal(reserveInputs.length, 0, entry.name);
+  }
+  assert.equal(base.posture, 'verified_zdr');
+});
+
+test('unavailable policy or evidence stores fail closed with 503 without reserving budgets', async () => {
+  const { ledger, reserveInputs } = stubLedger();
+  const policyUnavailable = await admitGuardrailEgress(
+    baseInput(ledger, {
+      policyStore: {
+        loadScopes: async () => {
+          throw new Error('policy database unavailable');
+        },
+      },
+    }),
+  );
+  assert.equal(policyUnavailable.outcome, 'unavailable');
+  if (policyUnavailable.outcome === 'unavailable') {
+    assert.equal(policyUnavailable.httpStatus, 503);
+    assert.equal(policyUnavailable.reasonCode, 'policy_store_unavailable');
+  }
+
+  const nonArrayPolicy = await admitGuardrailEgress(
+    baseInput(ledger, {
+      policyStore: {
+        loadScopes: async () => ({}) as unknown as readonly GuardrailScope[],
+      },
+    }),
+  );
+  assert.equal(nonArrayPolicy.outcome, 'unavailable');
+  if (nonArrayPolicy.outcome === 'unavailable') {
+    assert.equal(nonArrayPolicy.httpStatus, 503);
+    assert.equal(nonArrayPolicy.reasonCode, 'policy_store_unavailable');
+  }
+
+  const evidenceUnavailable = await admitGuardrailEgress(
+    baseInput(ledger, {
+      requestRequireZdr: true,
+      evidenceStore: {
+        loadAttestations: async () => {
+          throw new Error('retention database unavailable');
+        },
+      },
+    }),
+  );
+  assert.equal(evidenceUnavailable.outcome, 'unavailable');
+  if (evidenceUnavailable.outcome === 'unavailable') {
+    assert.equal(evidenceUnavailable.httpStatus, 503);
+    assert.equal(evidenceUnavailable.reasonCode, 'evidence_store_unavailable');
+  }
+
+  const missingEvidenceStore = await admitGuardrailEgress(
+    withoutEvidenceStore(baseInput(ledger, { requestRequireZdr: true })),
+  );
+  assert.equal(missingEvidenceStore.outcome, 'unavailable');
+  if (missingEvidenceStore.outcome === 'unavailable') {
+    assert.equal(missingEvidenceStore.httpStatus, 503);
+    assert.equal(missingEvidenceStore.reasonCode, 'evidence_store_unavailable');
+  }
+  assert.equal(reserveInputs.length, 0);
+});
+
+test('all six live provider kinds default to unverified under strict ZDR', async () => {
+  const candidates = DEFAULT_UNVERIFIED_PROVIDER_KINDS.map((providerKind) =>
+    providerCandidate({
+      providerKind,
+      accountId: `account-${providerKind}`,
+      modelId: `model-${providerKind}`,
+    }),
+  );
+  const { ledger, reserveInputs } = stubLedger();
+  const result = await admitGuardrailEgress(
+    baseInput(ledger, {
+      requestRequireZdr: true,
+      evidenceStore: evidenceStoreFrom(() => []),
+      candidates,
+    }),
+  );
+  assert.equal(result.outcome, 'denied');
+  if (result.outcome !== 'denied') return;
+  assert.equal(result.httpStatus, 403);
+  assert.equal(result.reasonCode, 'zdr_evidence_missing');
+  assert.deepEqual(
+    result.exclusions.map((entry) => entry.providerKind),
+    [...DEFAULT_UNVERIFIED_PROVIDER_KINDS],
+  );
+  assert.ok(result.exclusions.every((entry) => entry.reasonCode === 'zdr_evidence_missing'));
+  assert.equal(reserveInputs.length, 0);
+});
+
+test('unverified Jev is skipped to deterministic compliant fallback even with sharePrompt false', async () => {
+  const jev = jevCandidate(false);
+  const groq = providerCandidate({ providerKind: 'groq', modelId: 'model-a' });
+  const validAttestation = attestationFor(groq.retentionTarget);
+  const store = evidenceStoreFrom((target) =>
+    target.providerKind === 'groq' ? [validAttestation] : [],
+  );
+
+  const { ledger } = stubLedger();
+  const fallback = await admitGuardrailEgress(
+    baseInput(ledger, {
+      requestRequireZdr: true,
+      evidenceStore: store,
+      candidates: [jev, groq],
+    }),
+  );
+  assert.equal(fallback.outcome, 'admitted');
+  if (fallback.outcome !== 'admitted') return;
+  assert.equal(fallback.selected.kind, 'provider');
+  assert.equal(fallback.selected.destination.modelId, 'model-a');
+  assert.equal(fallback.exclusions.length, 1);
+  assert.equal(fallback.exclusions[0]?.candidateKind, 'jev');
+  assert.equal(fallback.exclusions[0]?.reasonCode, 'zdr_evidence_missing');
+  assert.equal(fallback.retention.reasonCode, 'zdr_verified');
+
+  const jevValid = attestationFor(jev.retentionTarget);
+  const { ledger: ledger2 } = stubLedger();
+  const verified = await admitGuardrailEgress(
+    baseInput(ledger2, {
+      requestRequireZdr: true,
+      evidenceStore: evidenceStoreFrom((target) =>
+        target.providerKind === 'jev' ? [jevValid] : [validAttestation],
+      ),
+      candidates: [jev, groq],
+    }),
+  );
+  assert.equal(verified.outcome, 'admitted');
+  if (verified.outcome !== 'admitted') return;
+  assert.equal(verified.selected.kind, 'jev');
+  assert.equal(verified.selected.auxiliaryKind, 'jev_choice');
+  assert.equal(verified.retention.reasonCode, 'zdr_verified');
+});
+
+test('stored cache directives are rejected under strict ZDR and remain allowed when not required', async () => {
+  const cases: readonly {
+    readonly directive: StoredCacheOperationRequest;
+    readonly reasonCode: string;
+    readonly cleanupDeleteOnly: boolean;
+  }[] = [
+    {
+      directive: { cacheKind: 'google_cache', operation: 'create' },
+      reasonCode: 'zdr_stored_cache_forbidden',
+      cleanupDeleteOnly: false,
+    },
+    {
+      directive: { cacheKind: 'google_cache', operation: 'reference' },
+      reasonCode: 'zdr_stored_cache_forbidden',
+      cleanupDeleteOnly: false,
+    },
+    {
+      directive: { cacheKind: 'cached_content', operation: 'create' },
+      reasonCode: 'zdr_stored_cache_forbidden',
+      cleanupDeleteOnly: false,
+    },
+    {
+      directive: { cacheKind: 'cached_content', operation: 'reference' },
+      reasonCode: 'zdr_stored_cache_forbidden',
+      cleanupDeleteOnly: false,
+    },
+    {
+      directive: { cacheKind: 'google_cache', operation: 'delete' },
+      reasonCode: 'cleanup_delete_only',
+      cleanupDeleteOnly: true,
+    },
+    {
+      directive: { cacheKind: 'cached_content', operation: 'delete' },
+      reasonCode: 'cleanup_delete_only',
+      cleanupDeleteOnly: true,
+    },
+    {
+      directive: { cacheKind: 'other_cache', operation: 'create' },
+      reasonCode: 'invalid_cache_operation',
+      cleanupDeleteOnly: false,
+    },
+  ];
+
+  for (const entry of cases) {
+    const { ledger, reserveInputs } = stubLedger();
+    const result = await admitGuardrailEgress(
+      withoutEvidenceStore(
+        baseInput(ledger, {
+          requestRequireZdr: true,
+          storedCache: entry.directive,
+        }),
+      ),
+    );
+    assert.equal(result.outcome, 'denied', entry.directive.cacheKind);
+    if (result.outcome !== 'denied') continue;
+    assert.equal(result.httpStatus, 403);
+    assert.equal(result.reasonCode, entry.reasonCode);
+    assert.equal(result.storedCache?.reasonCode, entry.reasonCode);
+    assert.equal(result.storedCache?.cleanupDeleteOnly, entry.cleanupDeleteOnly);
+    assert.equal(reserveInputs.length, 0);
+  }
+
+  const { ledger, reserveInputs } = stubLedger();
+  const nonStrict = await admitGuardrailEgress(
+    withoutEvidenceStore(
+      baseInput(ledger, {
+        storedCache: { cacheKind: 'google_cache', operation: 'create' },
+      }),
+    ),
+  );
+  assert.equal(nonStrict.outcome, 'admitted');
+  assert.equal(reserveInputs.length, 1);
+});
+
+test('budget hold returns 80% alert handoff only on commit and deduplicates replay', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [scope({ dailyTokens: 1000, alertThresholdPercent: 80 })];
+    const base = baseInput(
+      // replaced by transaction ledger below
+      stubLedger().ledger,
+      {
+        policyStore: policyStore(scopes),
+        requested: { usdMicros: 0, tokens: 800, requests: 1 },
+        reservationId: 'res-alert',
+      },
+    );
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+
+    let sinkCalls = 0;
+    let received: GuardrailEgressAlertHandoff | undefined;
+    let afterCommitWork: (() => void | Promise<void>) | undefined;
+
+    const result = await store.transaction(async (ledger) => {
+      const admitted = await admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        transaction: {
+          ledger,
+          afterCommit: (work) => {
+            afterCommitWork = work;
+          },
+        },
+        onAlertHandoff: (handoff) => {
+          sinkCalls++;
+          received = handoff;
+        },
+      });
+      assert.equal(admitted.outcome, 'admitted');
+      if (admitted.outcome !== 'admitted') return admitted;
+      assert.equal(sinkCalls, 0);
+      assert.equal(admitted.alertHandoff.state, 'pending');
+      assert.equal(admitted.alertHandoff.events.length, 1);
+      assert.equal(admitted.alertHandoff.events[0]?.kind, 'threshold_alert');
+      assert.equal(admitted.alertHandoff.events[0]?.thresholdPercent, 80);
+      assert.equal(admitted.hold.status, 'held');
+      return admitted;
+    });
+
+    assert.equal(result.outcome, 'admitted');
+    if (result.outcome !== 'admitted') return;
+    assert.equal(sinkCalls, 0);
+    assert.ok(afterCommitWork);
+    await afterCommitWork();
+    assert.equal(sinkCalls, 1);
+    assert.equal(received?.events.length, 1);
+    assert.equal(received?.events[0]?.dedupKey, result.alertHandoff.events[0]?.dedupKey);
+    assert.deepEqual(received?.dedupKeys, [result.alertHandoff.events[0]?.dedupKey]);
+
+    const replayCommit = await result.hold.commit();
+    assert.equal(replayCommit, received);
+    assert.equal(sinkCalls, 1);
+    assert.equal(result.alertHandoff.state, 'committed');
+
+    const summary = await store.summarizeOutstanding({ nowMs: NOW_MS });
+    assert.equal(summary.totals.held, 800);
+
+    const replay = await store.transaction(async (ledger) =>
+      admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        transaction: { ledger },
+        onAlertHandoff: () => {
+          sinkCalls++;
+        },
+      }),
+    );
+    assert.equal(replay.outcome, 'admitted');
+    if (replay.outcome !== 'admitted') return;
+    assert.equal(replay.alertHandoff.events.length, 0);
+    await replay.hold.commit();
+    assert.equal(sinkCalls, 1);
+    assert.equal((await store.summarizeOutstanding({ nowMs: NOW_MS })).totals.held, 800);
+  } finally {
+    await db.close();
+  }
+});
+
+test('100% budget hard stop denies with no hold, zero window mutation and committed-only alerts', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [
+      scope({ dailyTokens: 100 }),
+      scope({ scopeKind: 'key', scopeId: 'key-1', dailyTokens: 1000 }),
+    ];
+    const stub = stubLedger();
+    const base = baseInput(stub.ledger, {
+      policyStore: policyStore(scopes),
+      requested: { usdMicros: 0, tokens: 101, requests: 1 },
+      reservationId: 'res-hard',
+    });
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+    let sinkCalls = 0;
+    let afterCommitWork: (() => void | Promise<void>) | undefined;
+
+    const result = await store.transaction(async (ledger) => {
+      const denied = await admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        transaction: {
+          ledger,
+          afterCommit: (work) => {
+            afterCommitWork = work;
+          },
+        },
+        onAlertHandoff: () => {
+          sinkCalls++;
+        },
+      });
+      assert.equal(denied.outcome, 'denied');
+      if (denied.outcome !== 'denied') return denied;
+      assert.equal(denied.httpStatus, 429);
+      assert.equal(denied.reasonCode, 'budget_exceeded');
+      assert.equal('hold' in denied, false);
+      assert.equal(denied.blocking?.scopeKind, 'org');
+      assert.equal(denied.blocking?.cap, 100);
+      assert.equal(denied.blocking?.projected, 101);
+      assert.ok((denied.alertHandoff?.events.length ?? 0) >= 1);
+      assert.equal(sinkCalls, 0);
+      return denied;
+    });
+    assert.equal(result.outcome, 'denied');
+    if (result.outcome !== 'denied') return;
+    assert.equal(sinkCalls, 0);
+    assert.ok(afterCommitWork);
+    await afterCommitWork();
+    assert.equal(sinkCalls, 1);
+    assert.equal(result.alertHandoff?.state, 'committed');
+
+    const summary = await store.summarizeOutstanding({ nowMs: NOW_MS });
+    assert.deepEqual(summary.windows, []);
+    assert.deepEqual(summary.reservations, []);
+    assert.equal(summary.totals.held, 0);
+    const reservation = await store.getReservation('res-hard');
+    assert.equal(reservation?.status, 'denied');
+  } finally {
+    await db.close();
+  }
+});
+
+test('transaction rollback removes holds, suppresses alert handoff and exhausts no partial budget', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [scope({ dailyTokens: 1000 })];
+    const base = baseInput(stubLedger().ledger, {
+      policyStore: policyStore(scopes),
+      requested: { usdMicros: 0, tokens: 800, requests: 1 },
+      reservationId: 'res-rollback',
+    });
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+    let sinkCalls = 0;
+    let captured: Awaited<ReturnType<typeof admitGuardrailEgress>> | undefined;
+    let afterRollbackWork: (() => void | Promise<void>) | undefined;
+
+    await assert.rejects(
+      store.transaction(async (ledger) => {
+        const result = await admitGuardrailEgress({
+          ...inputWithoutEvidence,
+          transaction: {
+            ledger,
+            afterCommit: () => undefined,
+            afterRollback: (work) => {
+              afterRollbackWork = work;
+            },
+          },
+          onAlertHandoff: () => {
+            sinkCalls++;
+          },
+        });
+        captured = result;
+        assert.equal(result.outcome, 'admitted');
+        if (result.outcome === 'admitted') {
+          assert.equal(result.alertHandoff.events.length, 1);
+        }
+        throw new Error('rollback_after_reservation');
+      }),
+      /rollback_after_reservation/,
+    );
+
+    assert.equal(sinkCalls, 0);
+    assert.ok(afterRollbackWork);
+    await afterRollbackWork();
+    if (captured?.outcome === 'admitted') {
+      assert.equal(captured.alertHandoff.state, 'rolled-back');
+      assert.equal(await captured.hold.commit(), null);
+    }
+    assert.equal(sinkCalls, 0);
+    const summary = await store.summarizeOutstanding({ nowMs: NOW_MS });
+    assert.deepEqual(summary.windows, []);
+    assert.deepEqual(summary.reservations, []);
+    assert.equal(await store.getReservation('res-rollback'), null);
+    const alerts = await db.query('SELECT count(*)::int AS count FROM guardrail_budget_alert');
+    assert.equal((alerts.rows[0] as { count: number }).count, 0);
+  } finally {
+    await db.close();
+  }
+});
+
+test('explicit hold rollback releases held counters and suppresses pending alerts', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [scope({ dailyTokens: 1000 })];
+    const base = baseInput(stubLedger().ledger, {
+      policyStore: policyStore(scopes),
+      requested: { usdMicros: 0, tokens: 800, requests: 1 },
+      reservationId: 'res-explicit-rollback',
+    });
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+    let sinkCalls = 0;
+
+    const result = await store.transaction(async (ledger) => {
+      const admitted = await admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        transaction: { ledger },
+        onAlertHandoff: () => {
+          sinkCalls++;
+        },
+      });
+      assert.equal(admitted.outcome, 'admitted');
+      if (admitted.outcome !== 'admitted') return admitted;
+      const rollback = await admitted.hold.rollback(
+        { reason: 'client_abort', releasedAtMs: NOW_MS + 1 },
+        ledger,
+      );
+      assert.equal(rollback.ok, true);
+      if (rollback.ok) {
+        assert.equal(rollback.status, 'released');
+        assert.equal(rollback.revision, 2);
+      }
+      assert.equal(admitted.hold.status, 'released');
+      assert.equal(admitted.hold.revision, 2);
+      assert.equal(admitted.alertHandoff.state, 'rolled-back');
+      assert.equal(await admitted.hold.commit(), null);
+      return admitted;
+    });
+
+    assert.equal(result.outcome, 'admitted');
+    assert.equal(sinkCalls, 0);
+    const summary = await store.summarizeOutstanding({ nowMs: NOW_MS });
+    assert.equal(summary.totals.held, 0);
+    assert.equal(summary.totals.outstanding, 0);
+    assert.deepEqual(summary.reservations, []);
+    const reservation = await store.getReservation('res-explicit-rollback');
+    assert.equal(reservation?.status, 'released');
+  } finally {
+    await db.close();
+  }
+});
+
+test('budget reservation follows deterministic Lane B lock order across multi-scope caps', async () => {
+  // Lock keys are recorded from the real unregistered Lane B SQL contract.
+  const sql = await readFile(
+    new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url),
+    'utf8',
+  );
+  const db = new PGlite();
+  try {
+    await db.exec(sql);
+    const lockKeys: string[] = [];
+    const recordingStore = createGuardrailBudgetStore({
+      query: async (querySql, params) => {
+        if (querySql.includes('pg_advisory_xact_lock')) lockKeys.push(String(params?.[0]));
+        return db.query(querySql, params as unknown[]);
+      },
+      transaction: async (work) =>
+        db.transaction(async (tx) => {
+          const queryable: GuardrailBudgetQueryable = {
+            query: async (querySql, params) => {
+              if (querySql.includes('pg_advisory_xact_lock')) lockKeys.push(String(params?.[0]));
+              return tx.query(querySql, params as unknown[]);
+            },
+          };
+          return work(queryable);
+        }),
+    });
+    const scopes: GuardrailScope[] = [
+      scope({ dailyTokens: 1000 }),
+      scope({ scopeKind: 'principal', scopeId: 'principal-1', monthlyUsdMicros: 100_000 }),
+      scope({ scopeKind: 'key', scopeId: 'key-1', requestsPerDay: 10 }),
+      scope({ scopeKind: 'router', scopeId: 'router-1', dailyTokens: 500, requestsPerMinute: 5 }),
+      scope({ scopeKind: 'provider_account', scopeId: 'account-1', dailyTokens: 300 }),
+    ];
+    const base = baseInput(stubLedger().ledger, {
+      policyStore: policyStore(scopes),
+      reservationId: 'res-lock-order',
+      requested: { usdMicros: 1000, tokens: 100, requests: 1 },
+    });
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+
+    const result = await recordingStore.transaction(async (ledger) => {
+      const admitted = await admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        transaction: { ledger },
+      });
+      assert.equal(admitted.outcome, 'admitted');
+      if (admitted.outcome !== 'admitted') return admitted;
+      const sortedAllocations = [...admitted.hold.allocations].sort(compareBudgetKeys);
+      assert.deepEqual(admitted.hold.allocations, sortedAllocations);
+      return admitted;
+    });
+    assert.equal(result.outcome, 'admitted');
+    assert.equal(lockKeys[0], 'reservation:res-lock-order');
+    const requirements = [
+      ...expandBudgetRequirements(
+        scopes
+          .filter(
+            (entry) =>
+              entry.dailyUsdMicros != null ||
+              entry.monthlyUsdMicros != null ||
+              entry.dailyTokens != null ||
+              entry.monthlyTokens != null ||
+              entry.requestsPerMinute != null ||
+              entry.requestsPerDay != null,
+          )
+          .map((entry) => ({
+            scopeKind: entry.scopeKind,
+            scopeId: entry.scopeId,
+            ...(entry.dailyUsdMicros == null ? {} : { dailyUsdMicros: entry.dailyUsdMicros }),
+            ...(entry.monthlyUsdMicros == null ? {} : { monthlyUsdMicros: entry.monthlyUsdMicros }),
+            ...(entry.dailyTokens == null ? {} : { dailyTokens: entry.dailyTokens }),
+            ...(entry.monthlyTokens == null ? {} : { monthlyTokens: entry.monthlyTokens }),
+            ...(entry.requestsPerMinute == null
+              ? {}
+              : { requestsPerMinute: entry.requestsPerMinute }),
+            ...(entry.requestsPerDay == null ? {} : { requestsPerDay: entry.requestsPerDay }),
+          })),
+        NOW_MS,
+      ),
+    ].sort(compareBudgetKeys);
+    const expectedWindowLocks = requirements.map(
+      (requirement) =>
+        `window:${JSON.stringify([
+          requirement.scopeKind,
+          requirement.scopeId,
+          requirement.metric,
+          requirement.windowKind,
+          requirement.windowKey,
+        ])}`,
+    );
+    assert.deepEqual(lockKeys.slice(1), expectedWindowLocks);
+    assert.equal(new Set(lockKeys).size, lockKeys.length);
+    assert.ok(expectedWindowLocks.some((key) => key.includes('utc-minute:')));
+    assert.ok(expectedWindowLocks.some((key) => key.includes('utc-month:')));
+  } finally {
+    await db.close();
+  }
+});
+
+test('authoritative settlement and unsettled unknown holds remain retained across rollover', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [scope({ dailyTokens: 1000 })];
+    const base = baseInput(stubLedger().ledger, {
+      policyStore: policyStore(scopes),
+      requested: { usdMicros: 0, tokens: 600, requests: 1 },
+      reservationId: 'res-unknown',
+    });
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+    const admitted = await store.transaction(async (ledger) =>
+      admitGuardrailEgress({ ...inputWithoutEvidence, transaction: { ledger } }),
+    );
+    assert.equal(admitted.outcome, 'admitted');
+    if (admitted.outcome !== 'admitted') return;
+    await admitted.hold.commit();
+    const unknown = await admitted.hold.settle(
+      { actualUsdMicros: null, actualTokens: null, settledAtMs: NOW_MS + 1000 },
+      store,
+    );
+    assert.equal(unknown.ok, true);
+    if (unknown.ok) {
+      assert.equal(unknown.status, 'unknown_retained');
+      assert.equal(unknown.revision, 2);
+    }
+    assert.equal(admitted.hold.status, 'unknown_retained');
+    assert.equal(admitted.hold.revision, 2);
+
+    const second = await store.transaction(async (ledger) =>
+      admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        reservationId: 'res-settled',
+        requested: { usdMicros: 0, tokens: 100, requests: 1 },
+        transaction: { ledger },
+      }),
+    );
+    assert.equal(second.outcome, 'admitted');
+    if (second.outcome !== 'admitted') return;
+    const settled = await second.hold.settle(
+      { actualUsdMicros: 0, actualTokens: 90, settledAtMs: NOW_MS + 2000 },
+      store,
+    );
+    assert.equal(settled.ok, true);
+    if (settled.ok) {
+      assert.equal(settled.status, 'settled');
+      assert.equal(settled.settledTokens, 90);
+    }
+    assert.equal(second.hold.status, 'settled');
+
+    const nextDaySummary = await store.summarizeOutstanding({ nowMs: NEXT_DAY_MS });
+    const window = nextDaySummary.windows.find(
+      (entry) =>
+        entry.scopeKind === 'org' &&
+        entry.scopeId === 'org-1' &&
+        entry.metric === 'tokens' &&
+        entry.windowKind === 'day' &&
+        entry.windowKey === utcCalendarDayWindow(NOW_MS).key,
+    );
+    assert.ok(window);
+    assert.equal(window.settled, 90);
+    assert.equal(window.held, 0);
+    assert.equal(window.unknownRetained, 600);
+    assert.equal(window.carriedAcrossRollover, true);
+    assert.equal(nextDaySummary.totals.unknownRetained, 600);
+    assert.equal(nextDaySummary.totals.outstanding, 600);
+    assert.equal(nextDaySummary.carriedAcrossRollover.unknownRetained, 600);
+    const reservation = await store.getReservation('res-unknown');
+    assert.equal(reservation?.status, 'unknown_retained');
+  } finally {
+    await db.close();
+  }
+});
+
+test('input validation and outputs reject or omit prompt, content and secret payloads', async () => {
+  const canary = 'CANARY_SECRET_CONTENT';
+  const { ledger, reserveInputs } = stubLedger();
+
+  const unknownTop = await admitGuardrailEgress({
+    ...baseInput(ledger),
+    prompt: canary,
+  } as unknown as GuardrailEgressAdmissionInput);
+  assert.equal(unknownTop.outcome, 'denied');
+  if (unknownTop.outcome === 'denied') {
+    assert.equal(unknownTop.httpStatus, 400);
+    assert.equal(unknownTop.reasonCode, 'invalid_input');
+    assert.equal(JSON.stringify(unknownTop).includes(canary), false);
+  }
+
+  const unknownCandidate = await admitGuardrailEgress(
+    baseInput(ledger, {
+      candidates: [
+        {
+          ...providerCandidate(),
+          content: canary,
+        } as unknown as GuardrailEgressProviderCandidate,
+      ],
+    }),
+  );
+  assert.equal(unknownCandidate.outcome, 'denied');
+  if (unknownCandidate.outcome === 'denied') {
+    assert.equal(unknownCandidate.httpStatus, 400);
+    assert.equal(JSON.stringify(unknownCandidate).includes(canary), false);
+  }
+
+  const unknownCache = await admitGuardrailEgress(
+    withoutEvidenceStore(
+      baseInput(ledger, {
+        requestRequireZdr: true,
+        storedCache: {
+          cacheKind: 'google_cache',
+          operation: 'create',
+          prompt: canary,
+        } as unknown as StoredCacheOperationRequest,
+      }),
+    ) as GuardrailEgressAdmissionInput,
+  );
+  assert.equal(unknownCache.outcome, 'denied');
+  if (unknownCache.outcome === 'denied') {
+    assert.equal(unknownCache.httpStatus, 400);
+    assert.equal(JSON.stringify(unknownCache).includes(canary), false);
+  }
+
+  const candidate = providerCandidate({ credentialRevision: 'rev-CANARY-credential' });
+  const expired = attestationFor(candidate.retentionTarget, {
+    expiresAt: '2026-12-29T00:00:00.000Z',
+    reviewer: `reviewer-${canary}`,
+    evidenceUrl: `https://vendor.example.com/${canary}`,
+  });
+  const denied = await admitGuardrailEgress(
+    baseInput(ledger, {
+      requestRequireZdr: true,
+      evidenceStore: evidenceStoreFrom(() => [expired]),
+      candidates: [candidate],
+    }),
+  );
+  assert.equal(denied.outcome, 'denied');
+  const serialized = JSON.stringify(denied);
+  assert.equal(serialized.includes(canary), false);
+  assert.equal(serialized.includes('rev-CANARY-credential'), false);
+  assert.equal(serialized.includes('vendor.example.com'), false);
+  assert.equal(reserveInputs.length, 0);
+});

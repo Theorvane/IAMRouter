@@ -1,0 +1,1157 @@
+/**
+ * Transaction-scoped gateway guardrail egress admission adapter.
+ *
+ * Composes Lane A scoped policy/ZDR retention gates with Lane B budget
+ * reservation and alert handoff inside a caller-owned transaction. It never
+ * admits an unverified candidate under strict ZDR, never writes prompt or
+ * secret payloads to results/alerts, and only emits alert handoffs after the
+ * caller commits.
+ */
+
+import {
+  type CandidateGuardrailReasonCode,
+  evaluateGuardrailPolicy,
+  type GuardrailContext,
+  type GuardrailDestination,
+  type GuardrailPolicyResult,
+  GuardrailPolicyValidationError,
+  type GuardrailReasonCode,
+  type GuardrailScope,
+  validateGuardrailScopes,
+} from '../policy/guardrail-policy.ts';
+import {
+  evaluateRetentionEligibility,
+  isJevAllowedUnderZdr,
+  isStoredCacheOperationAllowedUnderZdr,
+  JEV_AUXILIARY_KINDS,
+  type JevAuxiliaryKind,
+  type RetentionAttestation,
+  type RetentionEligibility,
+  type RetentionReasonCode,
+  type RetentionTarget,
+  type StoredCacheDecision,
+  type StoredCacheOperationRequest,
+  type StoredCacheReasonCode,
+} from '../policy/retention-evidence.ts';
+import {
+  type GuardrailBudgetAlertEvent,
+  validateBudgetAlertEvent,
+} from '../usage/guardrail-alerts.ts';
+import {
+  type GuardrailBudgetAllocation,
+  type GuardrailBudgetBlockingScope,
+  type GuardrailBudgetLedger,
+  type GuardrailBudgetRequestAmounts,
+  type GuardrailBudgetScope,
+  GuardrailBudgetValidationError,
+  type GuardrailReservationStatus,
+  type ReservationTransitionResult,
+  type ReserveBudgetsResult,
+} from '../usage/guardrail-budgets.ts';
+
+export interface GuardrailEgressProviderCandidate {
+  readonly kind: 'provider';
+  readonly destination: GuardrailDestination;
+  readonly retentionTarget: RetentionTarget;
+}
+
+export interface GuardrailEgressJevCandidate {
+  readonly kind: 'jev';
+  readonly auxiliaryKind: JevAuxiliaryKind;
+  readonly sharePrompt?: boolean;
+  readonly destination: GuardrailDestination;
+  readonly retentionTarget: RetentionTarget;
+}
+
+export type GuardrailEgressCandidate =
+  | GuardrailEgressProviderCandidate
+  | GuardrailEgressJevCandidate;
+
+export interface GuardrailEgressPolicyStore {
+  loadScopes(context: GuardrailContext): Promise<readonly GuardrailScope[]>;
+}
+
+export interface GuardrailEgressRetentionEvidenceStore {
+  loadAttestations(
+    target: RetentionTarget,
+  ): Promise<readonly RetentionAttestation[] | null | undefined>;
+}
+
+export interface GuardrailEgressTransaction {
+  readonly ledger: GuardrailBudgetLedger;
+  readonly afterCommit?: (work: () => Promise<void> | void) => Promise<void> | void;
+  readonly afterRollback?: (work: () => Promise<void> | void) => Promise<void> | void;
+}
+
+export interface GuardrailEgressAlertHandoff {
+  readonly events: readonly GuardrailBudgetAlertEvent[];
+  readonly dedupKeys: readonly string[];
+}
+
+export interface GuardrailEgressAlertHandoffHandle {
+  readonly state: 'pending' | 'committed' | 'rolled-back';
+  readonly events: readonly GuardrailBudgetAlertEvent[];
+  readonly dedupKeys: readonly string[];
+  commit(): Promise<GuardrailEgressAlertHandoff | null>;
+  rollback(): void;
+}
+
+export interface GuardrailEgressSettlementInput {
+  readonly actualUsdMicros: number | null;
+  readonly actualTokens: number | null;
+  readonly settledAtMs: number;
+}
+
+export interface GuardrailEgressRollbackInput {
+  readonly reason?: string;
+  readonly releasedAtMs?: number;
+}
+
+export interface GuardrailEgressHoldHandle {
+  readonly reservationId: string;
+  readonly requestId: string;
+  readonly status: GuardrailReservationStatus;
+  readonly revision: number;
+  readonly allocations: readonly GuardrailBudgetAllocation[];
+  readonly windowDayKey: string;
+  readonly windowMonthKey: string;
+  readonly alertHandoff: GuardrailEgressAlertHandoffHandle;
+  commit(): Promise<GuardrailEgressAlertHandoff | null>;
+  settle(
+    input: GuardrailEgressSettlementInput,
+    ledger?: GuardrailBudgetLedger,
+  ): Promise<ReservationTransitionResult>;
+  markUnknown(
+    markedAtMs: number,
+    ledger?: GuardrailBudgetLedger,
+  ): Promise<ReservationTransitionResult>;
+  rollback(
+    input?: GuardrailEgressRollbackInput,
+    ledger?: GuardrailBudgetLedger,
+  ): Promise<ReservationTransitionResult>;
+}
+
+export type GuardrailEgressExclusionReasonCode =
+  | CandidateGuardrailReasonCode
+  | RetentionReasonCode
+  | StoredCacheReasonCode
+  | 'candidate_target_mismatch';
+
+export interface GuardrailEgressCandidateExclusion {
+  readonly candidateKind: 'provider' | 'jev';
+  readonly providerKind: string;
+  readonly accountId: string;
+  readonly modelId: string;
+  readonly region: string;
+  readonly auxiliaryKind?: JevAuxiliaryKind;
+  readonly reasonCode: GuardrailEgressExclusionReasonCode;
+}
+
+export interface GuardrailEgressSelectedCandidate {
+  readonly kind: 'provider' | 'jev';
+  readonly destination: GuardrailDestination;
+  readonly auxiliaryKind?: JevAuxiliaryKind;
+}
+
+export type GuardrailEgressUnavailableReasonCode =
+  | 'policy_store_unavailable'
+  | 'evidence_store_unavailable'
+  | 'budget_ledger_unavailable';
+
+export type GuardrailEgressDenialReasonCode =
+  | GuardrailEgressExclusionReasonCode
+  | GuardrailReasonCode
+  | 'empty_eligible_set'
+  | 'invalid_input'
+  | 'budget_exceeded'
+  | 'reservation_conflict';
+
+export interface GuardrailEgressAdmittedResult {
+  readonly outcome: 'admitted';
+  readonly httpStatus: 200;
+  readonly selected: GuardrailEgressSelectedCandidate;
+  readonly policy: GuardrailPolicyResult;
+  readonly retention: RetentionEligibility;
+  readonly exclusions: readonly GuardrailEgressCandidateExclusion[];
+  readonly hold: GuardrailEgressHoldHandle;
+  readonly alertHandoff: GuardrailEgressAlertHandoffHandle;
+}
+
+export interface GuardrailEgressDeniedResult {
+  readonly outcome: 'denied';
+  readonly httpStatus: 400 | 403 | 409 | 429;
+  readonly reasonCode: GuardrailEgressDenialReasonCode;
+  readonly exclusions: readonly GuardrailEgressCandidateExclusion[];
+  readonly validationErrors?: readonly string[];
+  readonly blocking?: GuardrailBudgetBlockingScope;
+  readonly storedCache?: StoredCacheDecision;
+  readonly alertHandoff?: GuardrailEgressAlertHandoffHandle;
+}
+
+export interface GuardrailEgressUnavailableResult {
+  readonly outcome: 'unavailable';
+  readonly httpStatus: 503;
+  readonly reasonCode: GuardrailEgressUnavailableReasonCode;
+}
+
+export type GuardrailEgressAdmissionResult =
+  | GuardrailEgressAdmittedResult
+  | GuardrailEgressDeniedResult
+  | GuardrailEgressUnavailableResult;
+
+export interface GuardrailEgressAdmissionInput {
+  readonly context: GuardrailContext;
+  readonly policyStore: GuardrailEgressPolicyStore;
+  readonly evidenceStore?: GuardrailEgressRetentionEvidenceStore;
+  readonly candidates: readonly GuardrailEgressCandidate[];
+  readonly requestRequireZdr?: boolean;
+  readonly storedCache?: StoredCacheOperationRequest | null;
+  readonly nowMs: number;
+  readonly reservationId: string;
+  readonly requestId: string;
+  readonly policyVersion?: number;
+  readonly requested: GuardrailBudgetRequestAmounts;
+  readonly transaction: GuardrailEgressTransaction;
+  readonly onAlertHandoff?: (handoff: GuardrailEgressAlertHandoff) => Promise<void> | void;
+}
+
+const identifierPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
+
+const inputKeys = new Set([
+  'context',
+  'policyStore',
+  'evidenceStore',
+  'candidates',
+  'requestRequireZdr',
+  'storedCache',
+  'nowMs',
+  'reservationId',
+  'requestId',
+  'policyVersion',
+  'requested',
+  'transaction',
+  'onAlertHandoff',
+]);
+const contextKeys = new Set(['orgId', 'principalId', 'keyId', 'routerId', 'accountId']);
+const destinationKeys = new Set(['providerKind', 'accountId', 'modelId', 'region']);
+const retentionTargetKeys = new Set([
+  'providerKind',
+  'origin',
+  'path',
+  'operation',
+  'accountId',
+  'credentialRevision',
+  'upstreamModelId',
+  'modelVersion',
+  'region',
+  'tierOrPlan',
+]);
+const providerCandidateKeys = new Set(['kind', 'destination', 'retentionTarget']);
+const jevCandidateKeys = new Set([
+  'kind',
+  'auxiliaryKind',
+  'sharePrompt',
+  'destination',
+  'retentionTarget',
+]);
+const requestedKeys = new Set(['usdMicros', 'tokens', 'requests']);
+const storedCacheKeys = new Set(['cacheKind', 'operation']);
+const transactionKeys = new Set(['ledger', 'afterCommit', 'afterRollback']);
+const requiredLedgerMethods = [
+  'reserveBudgets',
+  'settleReservation',
+  'markReservationUnknown',
+  'releaseReservation',
+] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasControlChars(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function safeFieldName(key: string): string {
+  return /^[A-Za-z0-9_]{1,64}$/.test(key) ? key : '<invalid>';
+}
+
+function collectUnknownKeys(
+  value: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  label: string,
+  issues: string[],
+): void {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) issues.push(`${label} has unexpected field ${safeFieldName(key)}`);
+  }
+}
+
+function isIdentifier(value: unknown, maxLength = 256): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= maxLength &&
+    !hasControlChars(value) &&
+    identifierPattern.test(value)
+  );
+}
+
+function isExactString(value: unknown, maxLength = 256): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= maxLength &&
+    value === value.trim() &&
+    !hasControlChars(value)
+  );
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+function isSafeTimestamp(value: unknown): value is number {
+  if (!isNonNegativeSafeInteger(value)) return false;
+  return Number.isFinite(new Date(value).getTime());
+}
+
+function hasFunctionProperty(value: unknown, key: string): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as Record<string, unknown>)[key] === 'function'
+  );
+}
+
+function validateCandidate(raw: unknown, index: number, issues: string[]): void {
+  const label = `candidate[${index}]`;
+  if (!isPlainObject(raw)) {
+    issues.push(`${label} must be an object`);
+    return;
+  }
+  const kind = raw.kind;
+  if (kind !== 'provider' && kind !== 'jev') issues.push(`${label}.kind is invalid`);
+  collectUnknownKeys(raw, kind === 'jev' ? jevCandidateKeys : providerCandidateKeys, label, issues);
+
+  if (!isPlainObject(raw.destination)) {
+    issues.push(`${label}.destination must be an object`);
+  } else {
+    collectUnknownKeys(raw.destination, destinationKeys, `${label}.destination`, issues);
+    if (!isExactString(raw.destination.providerKind, 128)) {
+      issues.push(`${label}.destination.providerKind is invalid`);
+    }
+    if (!isExactString(raw.destination.accountId, 256)) {
+      issues.push(`${label}.destination.accountId is invalid`);
+    }
+    if (!isExactString(raw.destination.modelId, 512)) {
+      issues.push(`${label}.destination.modelId is invalid`);
+    }
+    if (!isExactString(raw.destination.region, 128)) {
+      issues.push(`${label}.destination.region is invalid`);
+    }
+  }
+
+  if (!isPlainObject(raw.retentionTarget)) {
+    issues.push(`${label}.retentionTarget must be an object`);
+  } else {
+    const target = raw.retentionTarget;
+    collectUnknownKeys(target, retentionTargetKeys, `${label}.retentionTarget`, issues);
+    if (!isExactString(target.providerKind, 128)) {
+      issues.push(`${label}.retentionTarget.providerKind is invalid`);
+    }
+    if (!isExactString(target.origin, 512)) {
+      issues.push(`${label}.retentionTarget.origin is invalid`);
+    }
+    if (!isExactString(target.path, 512)) {
+      issues.push(`${label}.retentionTarget.path is invalid`);
+    }
+    if (!isExactString(target.operation, 128)) {
+      issues.push(`${label}.retentionTarget.operation is invalid`);
+    }
+    if (!isExactString(target.accountId, 256)) {
+      issues.push(`${label}.retentionTarget.accountId is invalid`);
+    }
+    const credentialRevision = target.credentialRevision;
+    if (!isExactString(credentialRevision, 256) && !isNonNegativeSafeInteger(credentialRevision)) {
+      issues.push(`${label}.retentionTarget.credentialRevision is invalid`);
+    }
+    if (!isExactString(target.upstreamModelId, 512)) {
+      issues.push(`${label}.retentionTarget.upstreamModelId is invalid`);
+    }
+    if (target.modelVersion !== null && !isExactString(target.modelVersion, 256)) {
+      issues.push(`${label}.retentionTarget.modelVersion is invalid`);
+    }
+    if (!isExactString(target.region, 128)) {
+      issues.push(`${label}.retentionTarget.region is invalid`);
+    }
+    if (!isExactString(target.tierOrPlan, 256)) {
+      issues.push(`${label}.retentionTarget.tierOrPlan is invalid`);
+    }
+  }
+
+  if (kind === 'jev') {
+    const auxiliaryKind = raw.auxiliaryKind;
+    if (
+      typeof auxiliaryKind !== 'string' ||
+      !JEV_AUXILIARY_KINDS.includes(auxiliaryKind as JevAuxiliaryKind)
+    ) {
+      issues.push(`${label}.auxiliaryKind is invalid`);
+    }
+    if (raw.sharePrompt !== undefined && typeof raw.sharePrompt !== 'boolean') {
+      issues.push(`${label}.sharePrompt must be boolean`);
+    }
+  }
+}
+
+function validateInputEnvelope(raw: unknown): readonly string[] {
+  if (!isPlainObject(raw)) return ['input must be an object'];
+  const issues: string[] = [];
+  collectUnknownKeys(raw, inputKeys, 'input', issues);
+
+  if (!isPlainObject(raw.context)) {
+    issues.push('context must be an object');
+  } else {
+    collectUnknownKeys(raw.context, contextKeys, 'context', issues);
+    for (const field of ['orgId', 'principalId', 'keyId', 'routerId'] as const) {
+      if (!isIdentifier(raw.context[field])) issues.push(`context.${field} is invalid`);
+    }
+    if (raw.context.accountId !== undefined && !isIdentifier(raw.context.accountId)) {
+      issues.push('context.accountId is invalid');
+    }
+  }
+
+  if (!hasFunctionProperty(raw.policyStore, 'loadScopes')) {
+    issues.push('policyStore.loadScopes must be a function');
+  }
+  if (
+    raw.evidenceStore !== undefined &&
+    !hasFunctionProperty(raw.evidenceStore, 'loadAttestations')
+  ) {
+    issues.push('evidenceStore.loadAttestations must be a function');
+  }
+
+  if (!Array.isArray(raw.candidates)) {
+    issues.push('candidates must be an array');
+  } else {
+    for (let index = 0; index < raw.candidates.length; index++) {
+      validateCandidate(raw.candidates[index], index, issues);
+    }
+  }
+
+  if (raw.requestRequireZdr !== undefined && typeof raw.requestRequireZdr !== 'boolean') {
+    issues.push('requestRequireZdr must be boolean');
+  }
+
+  if (raw.storedCache !== undefined && raw.storedCache !== null) {
+    if (!isPlainObject(raw.storedCache)) {
+      issues.push('storedCache must be an object or null');
+    } else {
+      collectUnknownKeys(raw.storedCache, storedCacheKeys, 'storedCache', issues);
+      if (typeof raw.storedCache.cacheKind !== 'string') {
+        issues.push('storedCache.cacheKind must be a string');
+      }
+      if (typeof raw.storedCache.operation !== 'string') {
+        issues.push('storedCache.operation must be a string');
+      }
+    }
+  }
+
+  if (!isSafeTimestamp(raw.nowMs)) {
+    issues.push('nowMs must be a non-negative safe integer timestamp');
+  }
+  if (!isExactString(raw.reservationId, 256)) {
+    issues.push('reservationId must be a non-empty trimmed string');
+  }
+  if (!isExactString(raw.requestId, 256)) {
+    issues.push('requestId must be a non-empty trimmed string');
+  }
+  if (raw.policyVersion !== undefined && !isPositiveSafeInteger(raw.policyVersion)) {
+    issues.push('policyVersion must be an integer >= 1');
+  }
+
+  if (!isPlainObject(raw.requested)) {
+    issues.push('requested must be an object');
+  } else {
+    collectUnknownKeys(raw.requested, requestedKeys, 'requested', issues);
+    for (const field of ['usdMicros', 'tokens', 'requests'] as const) {
+      if (!isNonNegativeSafeInteger(raw.requested[field])) {
+        issues.push(`requested.${field} must be a non-negative safe integer`);
+      }
+    }
+  }
+
+  if (!isPlainObject(raw.transaction)) {
+    issues.push('transaction must be an object');
+  } else {
+    collectUnknownKeys(raw.transaction, transactionKeys, 'transaction', issues);
+    const ledger = raw.transaction.ledger;
+    if (typeof ledger !== 'object' || ledger === null) {
+      issues.push('transaction.ledger must be an object');
+    } else {
+      for (const method of requiredLedgerMethods) {
+        if (!hasFunctionProperty(ledger, method)) {
+          issues.push(`transaction.ledger.${method} must be a function`);
+        }
+      }
+    }
+    if (raw.transaction.afterCommit !== undefined) {
+      if (typeof raw.transaction.afterCommit !== 'function') {
+        issues.push('transaction.afterCommit must be a function');
+      }
+    }
+    if (raw.transaction.afterRollback !== undefined) {
+      if (typeof raw.transaction.afterRollback !== 'function') {
+        issues.push('transaction.afterRollback must be a function');
+      }
+    }
+  }
+
+  if (raw.onAlertHandoff !== undefined && typeof raw.onAlertHandoff !== 'function') {
+    issues.push('onAlertHandoff must be a function');
+  }
+  return issues;
+}
+
+function invalidInput(issues: readonly string[]): GuardrailEgressDeniedResult {
+  return {
+    outcome: 'denied',
+    httpStatus: 400,
+    reasonCode: 'invalid_input',
+    exclusions: [],
+    validationErrors: Object.freeze([...issues]),
+  };
+}
+
+function unavailable(
+  reasonCode: GuardrailEgressUnavailableReasonCode,
+): GuardrailEgressUnavailableResult {
+  return { outcome: 'unavailable', httpStatus: 503, reasonCode };
+}
+
+function safeDestinationField(value: unknown, maxLength: number): string {
+  return isIdentifier(value, maxLength) ? value : '<invalid>';
+}
+
+function exclusionFor(
+  candidate: GuardrailEgressCandidate,
+  reasonCode: GuardrailEgressExclusionReasonCode,
+): GuardrailEgressCandidateExclusion {
+  const destination = candidate.destination;
+  const base = {
+    candidateKind: candidate.kind,
+    providerKind: safeDestinationField(destination.providerKind, 128),
+    accountId: safeDestinationField(destination.accountId, 256),
+    modelId: safeDestinationField(destination.modelId, 512),
+    region: safeDestinationField(destination.region, 128),
+    reasonCode,
+  };
+  return candidate.kind === 'jev' ? { ...base, auxiliaryKind: candidate.auxiliaryKind } : base;
+}
+
+function candidateBindingsMatch(candidate: GuardrailEgressCandidate): boolean {
+  const { destination, retentionTarget } = candidate;
+  return (
+    destination.providerKind === retentionTarget.providerKind &&
+    destination.accountId === retentionTarget.accountId &&
+    destination.region === retentionTarget.region &&
+    destination.modelId === retentionTarget.upstreamModelId
+  );
+}
+
+function selectedFor(candidate: GuardrailEgressCandidate): GuardrailEgressSelectedCandidate {
+  const base: GuardrailEgressSelectedCandidate = {
+    kind: candidate.kind,
+    destination: Object.freeze({ ...candidate.destination }),
+  };
+  return candidate.kind === 'jev' ? { ...base, auxiliaryKind: candidate.auxiliaryKind } : base;
+}
+
+function buildAlertHandoffHandle(
+  eventsInput: readonly GuardrailBudgetAlertEvent[],
+  onAlertHandoff: ((handoff: GuardrailEgressAlertHandoff) => Promise<void> | void) | undefined,
+): GuardrailEgressAlertHandoffHandle {
+  const events: readonly GuardrailBudgetAlertEvent[] = Object.freeze(
+    eventsInput.map((event) => Object.freeze({ ...event })),
+  );
+  const dedupKeys: readonly string[] = Object.freeze(events.map((event) => event.dedupKey));
+  const handoff: GuardrailEgressAlertHandoff = Object.freeze({ events, dedupKeys });
+  let state: 'pending' | 'committed' | 'rolled-back' = 'pending';
+  let committed: GuardrailEgressAlertHandoff | null = null;
+  return {
+    get state(): 'pending' | 'committed' | 'rolled-back' {
+      return state;
+    },
+    events,
+    dedupKeys,
+    async commit(): Promise<GuardrailEgressAlertHandoff | null> {
+      if (state === 'rolled-back') return null;
+      if (state === 'committed') return committed;
+      state = 'committed';
+      committed = handoff;
+      if (events.length > 0 && onAlertHandoff !== undefined) {
+        await onAlertHandoff(handoff);
+      }
+      return handoff;
+    },
+    rollback(): void {
+      if (state === 'pending') state = 'rolled-back';
+    },
+  };
+}
+
+function createAlertHandoffHandle(
+  rawAlerts: unknown,
+  rawInsertedKeys: unknown,
+  replayed: boolean,
+  onAlertHandoff: ((handoff: GuardrailEgressAlertHandoff) => Promise<void> | void) | undefined,
+): GuardrailEgressAlertHandoffHandle | null {
+  if (!Array.isArray(rawAlerts) || !Array.isArray(rawInsertedKeys)) return null;
+  const inserted = new Set<string>();
+  for (const key of rawInsertedKeys) {
+    if (typeof key !== 'string') return null;
+    inserted.add(key);
+  }
+  if (replayed) return buildAlertHandoffHandle([], onAlertHandoff);
+  const events: GuardrailBudgetAlertEvent[] = [];
+  const seen = new Set<string>();
+  for (const rawEvent of rawAlerts) {
+    let event: GuardrailBudgetAlertEvent;
+    try {
+      event = validateBudgetAlertEvent(rawEvent);
+    } catch {
+      return null;
+    }
+    if (!inserted.has(event.dedupKey) || seen.has(event.dedupKey)) continue;
+    seen.add(event.dedupKey);
+    events.push(event);
+  }
+  return buildAlertHandoffHandle(events, onAlertHandoff);
+}
+
+async function registerAlertLifecycle(
+  transaction: GuardrailEgressTransaction,
+  handoff: GuardrailEgressAlertHandoffHandle,
+): Promise<void> {
+  if (handoff.events.length === 0) return;
+  if (transaction.afterCommit !== undefined) {
+    await transaction.afterCommit(async () => {
+      await handoff.commit();
+    });
+  }
+  if (transaction.afterRollback !== undefined) {
+    await transaction.afterRollback(() => {
+      handoff.rollback();
+    });
+  }
+}
+
+function createHoldHandle(
+  result: Extract<ReserveBudgetsResult, { readonly outcome: 'reserved' }>,
+  admissionLedger: GuardrailBudgetLedger,
+  alertHandoff: GuardrailEgressAlertHandoffHandle,
+  fallbackNowMs: number,
+): GuardrailEgressHoldHandle {
+  const reservationId = result.reservationId;
+  const allocations: readonly GuardrailBudgetAllocation[] = Object.freeze(
+    result.allocations.map((entry) => Object.freeze({ ...entry })),
+  );
+  let currentStatus = result.status;
+  let currentRevision = result.revision;
+
+  return {
+    reservationId,
+    requestId: result.requestId,
+    get status(): GuardrailReservationStatus {
+      return currentStatus;
+    },
+    get revision(): number {
+      return currentRevision;
+    },
+    allocations,
+    windowDayKey: result.windowDayKey,
+    windowMonthKey: result.windowMonthKey,
+    alertHandoff,
+    commit: () => alertHandoff.commit(),
+    async settle(input, ledger) {
+      const activeLedger = ledger ?? admissionLedger;
+      try {
+        const transition =
+          input.actualUsdMicros === null || input.actualTokens === null
+            ? await activeLedger.markReservationUnknown({
+                reservationId,
+                expectedRevision: currentRevision,
+                markedAtMs: input.settledAtMs,
+              })
+            : await activeLedger.settleReservation({
+                reservationId,
+                expectedRevision: currentRevision,
+                actualUsdMicros: input.actualUsdMicros,
+                actualTokens: input.actualTokens,
+                settledAtMs: input.settledAtMs,
+              });
+        if (transition.ok) {
+          currentStatus = transition.status;
+          currentRevision = transition.revision;
+        }
+        return transition;
+      } catch (error) {
+        if (error instanceof GuardrailBudgetValidationError) {
+          return { ok: false, reservationId, reasonCode: 'invalid_input' };
+        }
+        throw error;
+      }
+    },
+    async markUnknown(markedAtMs, ledger) {
+      const activeLedger = ledger ?? admissionLedger;
+      try {
+        const transition = await activeLedger.markReservationUnknown({
+          reservationId,
+          expectedRevision: currentRevision,
+          markedAtMs,
+        });
+        if (transition.ok) {
+          currentStatus = transition.status;
+          currentRevision = transition.revision;
+        }
+        return transition;
+      } catch (error) {
+        if (error instanceof GuardrailBudgetValidationError) {
+          return { ok: false, reservationId, reasonCode: 'invalid_input' };
+        }
+        throw error;
+      }
+    },
+    async rollback(input = {}, ledger) {
+      alertHandoff.rollback();
+      const activeLedger = ledger ?? admissionLedger;
+      const reason = input.reason ?? 'guardrail_egress_rollback';
+      const releasedAtMs = input.releasedAtMs ?? fallbackNowMs;
+      try {
+        const transition = await activeLedger.releaseReservation({
+          reservationId,
+          expectedRevision: currentRevision,
+          reason,
+          releasedAtMs,
+        });
+        if (transition.ok) {
+          currentStatus = transition.status;
+          currentRevision = transition.revision;
+        }
+        return transition;
+      } catch (error) {
+        if (error instanceof GuardrailBudgetValidationError) {
+          return { ok: false, reservationId, reasonCode: 'invalid_input' };
+        }
+        throw error;
+      }
+    },
+  };
+}
+
+async function bestEffortRelease(
+  ledger: GuardrailBudgetLedger,
+  reservationId: string,
+  nowMs: number,
+): Promise<void> {
+  try {
+    await ledger.releaseReservation({
+      reservationId,
+      reason: 'guardrail_egress_adapter_failure',
+      releasedAtMs: nowMs,
+    });
+  } catch {
+    // The caller will roll back the transaction; preserve the fail-closed result.
+  }
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function buildBudgetScopes(
+  scopes: readonly GuardrailScope[],
+  policy: GuardrailPolicyResult,
+): GuardrailBudgetScope[] {
+  const matchedKeys = new Set(
+    policy.matchedScopes.map((entry) => `${entry.scopeKind}\u0000${entry.scopeId}`),
+  );
+  const threshold = policy.effectiveCaps?.alertThresholdPercent ?? null;
+  const budgetScopes: GuardrailBudgetScope[] = [];
+  for (const scope of scopes) {
+    if (!matchedKeys.has(`${scope.scopeKind}\u0000${scope.scopeId}`)) continue;
+    const hasCap =
+      scope.dailyUsdMicros != null ||
+      scope.monthlyUsdMicros != null ||
+      scope.dailyTokens != null ||
+      scope.monthlyTokens != null ||
+      scope.requestsPerMinute != null ||
+      scope.requestsPerDay != null;
+    if (!hasCap) continue;
+    budgetScopes.push({
+      scopeKind: scope.scopeKind,
+      scopeId: scope.scopeId,
+      ...(scope.dailyUsdMicros == null ? {} : { dailyUsdMicros: scope.dailyUsdMicros }),
+      ...(scope.monthlyUsdMicros == null ? {} : { monthlyUsdMicros: scope.monthlyUsdMicros }),
+      ...(scope.dailyTokens == null ? {} : { dailyTokens: scope.dailyTokens }),
+      ...(scope.monthlyTokens == null ? {} : { monthlyTokens: scope.monthlyTokens }),
+      ...(scope.requestsPerMinute == null ? {} : { requestsPerMinute: scope.requestsPerMinute }),
+      ...(scope.requestsPerDay == null ? {} : { requestsPerDay: scope.requestsPerDay }),
+      ...(threshold === null ? {} : { alertThresholdPercent: threshold }),
+    });
+  }
+  budgetScopes.sort(
+    (left, right) =>
+      compareText(left.scopeKind, right.scopeKind) || compareText(left.scopeId, right.scopeId),
+  );
+  return budgetScopes;
+}
+
+type EvidenceLoadResult =
+  | {
+      readonly kind: 'ok';
+      readonly attestations: readonly RetentionAttestation[] | null | undefined;
+    }
+  | { readonly kind: 'unavailable' };
+
+async function loadRetentionEvidence(
+  store: GuardrailEgressRetentionEvidenceStore | undefined,
+  target: RetentionTarget,
+): Promise<EvidenceLoadResult> {
+  if (store === undefined) return { kind: 'unavailable' };
+  try {
+    const attestations = await store.loadAttestations(target);
+    return { kind: 'ok', attestations };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+function emptyEligibleReason(
+  exclusions: readonly GuardrailEgressCandidateExclusion[],
+): GuardrailEgressDenialReasonCode {
+  const first = exclusions[0];
+  if (first === undefined) return 'empty_eligible_set';
+  return exclusions.every((entry) => entry.reasonCode === first.reasonCode)
+    ? first.reasonCode
+    : 'empty_eligible_set';
+}
+
+export async function admitGuardrailEgress(
+  input: GuardrailEgressAdmissionInput,
+): Promise<GuardrailEgressAdmissionResult> {
+  const validationIssues = validateInputEnvelope(input as unknown);
+  if (validationIssues.length > 0) return invalidInput(validationIssues);
+
+  let rawScopes: unknown;
+  try {
+    rawScopes = await input.policyStore.loadScopes(input.context);
+  } catch {
+    return unavailable('policy_store_unavailable');
+  }
+  if (!Array.isArray(rawScopes)) return unavailable('policy_store_unavailable');
+
+  let scopes: readonly GuardrailScope[];
+  try {
+    scopes = validateGuardrailScopes(rawScopes);
+  } catch (error) {
+    if (error instanceof GuardrailPolicyValidationError) {
+      return {
+        outcome: 'denied',
+        httpStatus: 403,
+        reasonCode: 'invalid_policy',
+        exclusions: [],
+        validationErrors: Object.freeze([...error.issues]),
+      };
+    }
+    return unavailable('policy_store_unavailable');
+  }
+
+  const requestRequireZdr = input.requestRequireZdr === true;
+  const basePolicy = evaluateGuardrailPolicy({
+    scopes,
+    context: input.context,
+    requestRequireZdr,
+    nowMs: input.nowMs,
+  });
+  if (basePolicy.decision === 'deny') {
+    return {
+      outcome: 'denied',
+      httpStatus: 403,
+      reasonCode: basePolicy.reasonCode,
+      exclusions: [],
+      validationErrors: Object.freeze([...basePolicy.validationErrors]),
+    };
+  }
+
+  let storedCacheDecision: StoredCacheDecision | undefined;
+  if (input.storedCache !== undefined && input.storedCache !== null) {
+    storedCacheDecision = isStoredCacheOperationAllowedUnderZdr(input.storedCache);
+    if (storedCacheDecision.reasonCode === 'invalid_cache_operation') {
+      return {
+        outcome: 'denied',
+        httpStatus: 403,
+        reasonCode: storedCacheDecision.reasonCode,
+        exclusions: [],
+        storedCache: Object.freeze({ ...storedCacheDecision }),
+      };
+    }
+    if (basePolicy.effectiveZdrRequired) {
+      return {
+        outcome: 'denied',
+        httpStatus: 403,
+        reasonCode: storedCacheDecision.reasonCode,
+        exclusions: [],
+        storedCache: Object.freeze({ ...storedCacheDecision }),
+      };
+    }
+  }
+
+  if (input.candidates.length === 0) {
+    return {
+      outcome: 'denied',
+      httpStatus: 403,
+      reasonCode: 'empty_eligible_set',
+      exclusions: [],
+    };
+  }
+
+  const exclusions: GuardrailEgressCandidateExclusion[] = [];
+  let eligible:
+    | {
+        readonly candidate: GuardrailEgressCandidate;
+        readonly policy: GuardrailPolicyResult;
+        readonly retention: RetentionEligibility;
+      }
+    | undefined;
+
+  for (const candidate of input.candidates) {
+    const policy = evaluateGuardrailPolicy({
+      scopes,
+      context: input.context,
+      destination: candidate.destination,
+      requestRequireZdr,
+      nowMs: input.nowMs,
+    });
+    if (policy.decision === 'deny') {
+      if (
+        policy.reasonCode === 'invalid_policy' ||
+        policy.reasonCode === 'invalid_context' ||
+        policy.reasonCode === 'invalid_input'
+      ) {
+        return {
+          outcome: 'denied',
+          httpStatus: 403,
+          reasonCode: policy.reasonCode,
+          exclusions: Object.freeze([...exclusions]),
+          validationErrors: Object.freeze([...policy.validationErrors]),
+        };
+      }
+      exclusions.push(exclusionFor(candidate, policy.reasonCode));
+      continue;
+    }
+
+    if (!candidateBindingsMatch(candidate)) {
+      exclusions.push(exclusionFor(candidate, 'candidate_target_mismatch'));
+      continue;
+    }
+
+    if (storedCacheDecision !== undefined && policy.effectiveZdrRequired) {
+      exclusions.push(exclusionFor(candidate, storedCacheDecision.reasonCode));
+      continue;
+    }
+
+    let retention: RetentionEligibility;
+    if (policy.effectiveZdrRequired) {
+      const loaded = await loadRetentionEvidence(input.evidenceStore, candidate.retentionTarget);
+      if (loaded.kind === 'unavailable') return unavailable('evidence_store_unavailable');
+      const attestations = loaded.attestations;
+      if (candidate.kind === 'jev') {
+        const allowed = isJevAllowedUnderZdr(candidate.retentionTarget, attestations, {
+          nowMs: input.nowMs,
+          sharePrompt: candidate.sharePrompt === true,
+          auxiliaryKind: candidate.auxiliaryKind,
+        });
+        const eligibility = evaluateRetentionEligibility(candidate.retentionTarget, attestations, {
+          nowMs: input.nowMs,
+          requireZdr: true,
+          auxiliaryKind: candidate.auxiliaryKind,
+        });
+        if (
+          !allowed ||
+          !eligibility.allowed ||
+          eligibility.reasonCode !== 'zdr_verified' ||
+          !eligibility.zdrVerified
+        ) {
+          exclusions.push(exclusionFor(candidate, eligibility.reasonCode));
+          continue;
+        }
+        retention = eligibility;
+      } else {
+        const eligibility = evaluateRetentionEligibility(candidate.retentionTarget, attestations, {
+          nowMs: input.nowMs,
+          requireZdr: true,
+        });
+        if (
+          !eligibility.allowed ||
+          eligibility.reasonCode !== 'zdr_verified' ||
+          !eligibility.zdrVerified
+        ) {
+          exclusions.push(exclusionFor(candidate, eligibility.reasonCode));
+          continue;
+        }
+        retention = eligibility;
+      }
+    } else {
+      const eligibility = evaluateRetentionEligibility(candidate.retentionTarget, undefined, {
+        nowMs: input.nowMs,
+        requireZdr: false,
+      });
+      if (!eligibility.allowed) {
+        exclusions.push(exclusionFor(candidate, eligibility.reasonCode));
+        continue;
+      }
+      retention = eligibility;
+    }
+
+    eligible = { candidate, policy, retention };
+    break;
+  }
+
+  if (eligible === undefined) {
+    return {
+      outcome: 'denied',
+      httpStatus: 403,
+      reasonCode: emptyEligibleReason(exclusions),
+      exclusions: Object.freeze([...exclusions]),
+    };
+  }
+
+  const budgetScopes = buildBudgetScopes(scopes, eligible.policy);
+  const policyVersion = input.policyVersion ?? 1;
+  let reserveResult: ReserveBudgetsResult;
+  try {
+    reserveResult = await input.transaction.ledger.reserveBudgets({
+      reservationId: input.reservationId,
+      requestId: input.requestId,
+      orgId: input.context.orgId,
+      nowMs: input.nowMs,
+      policyVersion,
+      scopes: budgetScopes,
+      requested: {
+        usdMicros: input.requested.usdMicros,
+        tokens: input.requested.tokens,
+        requests: input.requested.requests,
+      },
+    });
+  } catch (error) {
+    if (error instanceof GuardrailBudgetValidationError) return invalidInput(error.issues);
+    return unavailable('budget_ledger_unavailable');
+  }
+
+  if (!isPlainObject(reserveResult)) return unavailable('budget_ledger_unavailable');
+
+  if (reserveResult.outcome === 'reserved') {
+    if (reserveResult.replayed && reserveResult.status !== 'held') {
+      return {
+        outcome: 'denied',
+        httpStatus: 409,
+        reasonCode: 'reservation_conflict',
+        exclusions: Object.freeze([...exclusions]),
+      };
+    }
+    const malformed =
+      reserveResult.reservationId !== input.reservationId ||
+      reserveResult.requestId !== input.requestId ||
+      !isPositiveSafeInteger(reserveResult.revision) ||
+      typeof reserveResult.status !== 'string' ||
+      typeof reserveResult.windowDayKey !== 'string' ||
+      typeof reserveResult.windowMonthKey !== 'string' ||
+      !Array.isArray(reserveResult.allocations) ||
+      !Array.isArray(reserveResult.alerts) ||
+      !Array.isArray(reserveResult.insertedAlertKeys);
+    if (malformed) {
+      await bestEffortRelease(input.transaction.ledger, input.reservationId, input.nowMs);
+      return unavailable('budget_ledger_unavailable');
+    }
+    const alertHandoff = createAlertHandoffHandle(
+      reserveResult.alerts,
+      reserveResult.insertedAlertKeys,
+      reserveResult.replayed,
+      input.onAlertHandoff,
+    );
+    if (alertHandoff === null) {
+      await bestEffortRelease(input.transaction.ledger, input.reservationId, input.nowMs);
+      return unavailable('budget_ledger_unavailable');
+    }
+    const hold = createHoldHandle(
+      reserveResult,
+      input.transaction.ledger,
+      alertHandoff,
+      input.nowMs,
+    );
+    try {
+      await registerAlertLifecycle(input.transaction, alertHandoff);
+    } catch {
+      alertHandoff.rollback();
+      await bestEffortRelease(input.transaction.ledger, input.reservationId, input.nowMs);
+      return unavailable('budget_ledger_unavailable');
+    }
+    return {
+      outcome: 'admitted',
+      httpStatus: 200,
+      selected: selectedFor(eligible.candidate),
+      policy: eligible.policy,
+      retention: eligible.retention,
+      exclusions: Object.freeze([...exclusions]),
+      hold,
+      alertHandoff,
+    };
+  }
+
+  if (reserveResult.outcome === 'denied') {
+    const budgetReasonCode = reserveResult.reasonCode;
+    if (budgetReasonCode !== 'budget_exceeded' && budgetReasonCode !== 'reservation_conflict') {
+      return unavailable('budget_ledger_unavailable');
+    }
+    const malformed =
+      reserveResult.reservationId !== input.reservationId ||
+      typeof reserveResult.replayed !== 'boolean' ||
+      !Array.isArray(reserveResult.alerts) ||
+      !Array.isArray(reserveResult.insertedAlertKeys);
+    if (malformed) return unavailable('budget_ledger_unavailable');
+    const alertHandoff = createAlertHandoffHandle(
+      reserveResult.alerts,
+      reserveResult.insertedAlertKeys,
+      reserveResult.replayed,
+      input.onAlertHandoff,
+    );
+    if (alertHandoff === null) return unavailable('budget_ledger_unavailable');
+    try {
+      await registerAlertLifecycle(input.transaction, alertHandoff);
+    } catch {
+      alertHandoff.rollback();
+      return unavailable('budget_ledger_unavailable');
+    }
+    return {
+      outcome: 'denied',
+      httpStatus: budgetReasonCode === 'budget_exceeded' ? 429 : 409,
+      reasonCode: budgetReasonCode,
+      exclusions: Object.freeze([...exclusions]),
+      ...(reserveResult.blocking === undefined ? {} : { blocking: reserveResult.blocking }),
+      alertHandoff,
+    };
+  }
+
+  return unavailable('budget_ledger_unavailable');
+}
