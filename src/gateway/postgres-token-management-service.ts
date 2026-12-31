@@ -50,9 +50,11 @@ export function createPostgresTokenManagementService(ports: {
         'SELECT principal_id, kind FROM iam_principals WHERE principal_id = $1',
         [principalId],
       );
-      const row = result.rows[0];
+      const rows = result.rows;
+      if (rows.length === 0) throw new InvalidTokenManagementInput();
+      const row = rows[0];
       if (
-        result.rows.length !== 1 ||
+        rows.length !== 1 ||
         typeof row !== 'object' ||
         row === null ||
         Array.isArray(row) ||
