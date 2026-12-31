@@ -694,7 +694,7 @@ const script = `(function () {
       return mountModelRouterPanel({ root: root, heading: false, document: document, mode: mode, canWrite: canWrite, openRouting: options.openRouting,
         onAccountIssues: options.onAccountIssues,
         providerCatalog: ${JSON.stringify(PROVIDER_CATALOG.map(({ kind, name, protocol, authMechanism, apiBasePath }) => ({ kind, name, protocol, authMechanism, apiBasePath }))).replaceAll('<', '\\u003c')},
-        locale: i18n.getLocale(), request: dashboardRequest,
+        locale: i18n.getLocale(), translate: function (key, fallback) { return i18n.t(key, fallback); }, request: dashboardRequest,
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
         unauthorized: function () { void refresh().catch(showUnavailable); } });
     },

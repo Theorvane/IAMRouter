@@ -13,6 +13,10 @@ const invalidLifetime = {
   name: 'InvalidTokenManagementLifetime',
   message: 'Invalid token management lifetime',
 };
+const invalidInput = {
+  name: 'InvalidTokenManagementInput',
+  message: 'Invalid token management input',
+};
 const denied = { name: 'TokenManagementDenied', message: 'Token management denied' };
 const request = (principalId: string, expiresAt: number) => ({
   authenticatedActorId: 'admin',
@@ -140,12 +144,11 @@ test('policy denial and decision-audit failure stop before owner-kind lookup', a
   }
 });
 
-test('missing and malformed owner rows prevent issuance without leaking data', async () => {
+test('missing owner row is invalid input while malformed, wrong-kind and duplicate rows stay unavailable', async () => {
   const f = await fixture();
   try {
-    await assert.rejects(f.service.issue(request('missing-owner', f.now() + day)), unavailable);
+    await assert.rejects(f.service.issue(request('missing-owner', f.now() + day)), invalidInput);
     for (const rows of [
-      [],
       [{ principal_id: 'wrong', kind: 'human' }],
       [{ principal_id: 'human-owner', kind: 'private-driver-value' }],
       [
