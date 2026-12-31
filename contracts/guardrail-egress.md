@@ -2,7 +2,7 @@
 
 This is the Lane C1 contract for the transaction-scoped gateway admission adapter that composes the [Lane A policy contract](guardrail-policy.md) and the [Lane B budgets contract](guardrail-budgets.md). It adds one library module and offline tests only; it does not wire gateway runtimes, register migrations, apply DDL, deliver alerts through a transport or touch live databases/network. Its [implementation plan](../docs/plans/1322-guardrail-egress.md) records the C1/C2 boundary and verification.
 
-Owner decisions remain locked on `e26080`: single organization plus `principal`, `key`, `router` and `provider_account` scope intersection with deny union; UTC calendar budgets with deduplicated 80% alert handoff and 100% hard stop; strict opt-in administrator-attested ZDR with all six live providers unverified; and opt-in `X-Session-Id` affinity handled only by later lanes.
+Owner decisions remain locked on `e26080`: single organization plus `principal`, `key`, `router` and `provider_account` scope intersection with deny union; UTC calendar budgets with deduplicated 80% alert handoff and the 100% boundary (equality admits the last unit and emits `hard_stop`, exceeding rejects 429 with zero hold/window write); strict opt-in administrator-attested ZDR with all six live providers unverified; and opt-in `X-Session-Id` affinity handled only by later lanes.
 
 ## Module and API
 
@@ -17,19 +17,19 @@ Input:
 - `requestRequireZdr?`: request-level strict ZDR lock.
 - `storedCache?`: optional Lane A `StoredCacheOperationRequest` (`cacheKind` in `google_cache`/`cached_content`, `operation` in `create`/`reference`/`delete`). Any other keys are rejected as invalid input.
 - `nowMs`, `reservationId`, `requestId`, optional positive `policyVersion` (default `1`), `requested` Lane B amounts (`usdMicros`, `tokens`, `requests`) and `transaction`.
-- `transaction`: `{ ledger, afterCommit?, afterRollback? }`. `ledger` is a Lane B `GuardrailBudgetLedger` already bound to the caller's open transaction (for example `createGuardrailBudgetLedger(tx)` or the ledger handed to `createGuardrailBudgetStore(client).transaction(work)`). `afterCommit(work)` and `afterRollback(work)` are optional caller-owned lifecycle hooks that run work only after the underlying transaction commits or rolls back. The adapter does not commit or roll back the database transaction itself.
+- `transaction`: `{ ledger, query?, afterCommit?, afterRollback? }`. `ledger` is a Lane B `GuardrailBudgetLedger` already bound to the caller's open transaction (for example `createGuardrailBudgetLedger(tx)` or the ledger handed to `createGuardrailBudgetStore(client).transaction(work)`). `query` is an optional SQL executor bound to the same open transaction; when supplied, reservation and alert dedup inserts run inside `SAVEPOINT guardrail_egress_reserve` as described below. `afterCommit(work)` and `afterRollback(work)` are optional caller-owned lifecycle hooks that run work only after the underlying transaction commits or rolls back. The adapter does not commit or roll back the database transaction itself.
 - `onAlertHandoff?`: optional sanitized alert sink invoked at most once when the pending handoff commits.
 
 ```
 admitGuardrailEgress(input)
-  -> { outcome: 'admitted', httpStatus: 200, selected, policy, retention,
-       exclusions, hold, alertHandoff }
+  -> { outcome: 'admitted', httpStatus: 200, selectedCandidateIndex, selected,
+       policy, retention, exclusions, hold, alertHandoff }
    | { outcome: 'denied', httpStatus: 400|403|409|429, reasonCode,
        exclusions, validationErrors?, blocking?, storedCache?, alertHandoff? }
    | { outcome: 'unavailable', httpStatus: 503, reasonCode }
 ```
 
-Unknown input, candidate, destination, retention-target or stored-cache fields reject before any store or ledger is called; validation messages name only fixed fields/rules and never echo values. No input field exists for prompts, messages, response bodies, credentials or content, and unknown fields carrying them are rejected and never logged or returned.
+Unknown input, candidate, destination, retention-target or stored-cache fields reject before any store or ledger is called; validation messages are fixed rule strings that never echo caller-controlled key names or values. No input field exists for prompts, messages, response bodies, credentials or content, and unknown fields carrying them are rejected and never logged or returned.
 
 ## Policy, ZDR, Jev and stored-cache gates
 
@@ -43,7 +43,7 @@ Evaluation runs in this deny-by-default order before any budget mutation:
    - Provider candidates call `evaluateRetentionEligibility(target, attestations, { nowMs, requireZdr: true })`; only `allowed && reasonCode === 'zdr_verified' && zdrVerified` is eligible. Missing, mismatched, invalid/unreadable, conflicting, revoked, expired, not-yet-valid, non-strict posture/training/collection/cache evidence excludes that candidate with Lane A's exact `RetentionReasonCode`; the next candidate may be tried, and an empty eligible set denies with `403`.
    - Jev candidates call `isJevAllowedUnderZdr(target, attestations, { nowMs, sharePrompt, auxiliaryKind })`. Unverified Jev is skipped with its Lane A retention reason and `sharePrompt: false` never waives the check; deterministic fallback proceeds to the next candidate in order. Verified Jev proceeds only with exact matching auxiliary operation evidence.
    - Without strict ZDR, candidate targets are still validated with Lane A `requireZdr: false`; the evidence store is not required and no candidate claims `zdr_verified`.
-6. Empty candidate list or empty eligible set denies with HTTP `403`; when all exclusions share one reason that reason is returned, otherwise `empty_eligible_set`. Required policy/evidence store unavailable returns HTTP `503` immediately and never falls through to an unverified candidate.
+6. Empty candidate list or empty eligible set denies with HTTP `403`; when all exclusions share one reason that reason is returned, otherwise `empty_eligible_set`. Required policy/evidence store unavailable returns HTTP `503` immediately and never falls through to an unverified candidate. The admitted result returns `selectedCandidateIndex` (the numeric index into the caller's original `candidates` array) so callers can bind the exact verified entry even when destinations match with different credential revisions, without exposing credential revision details in the result.
 
 Stored-cache directives (both `google_cache` and `cached_content` aliases) are rejected under strict ZDR regardless of evidence. Cleanup delete remains separately authorized and is surfaced only as a denied `cleanup_delete_only` decision; no gateway action is performed here.
 
@@ -51,20 +51,24 @@ Stored-cache directives (both `google_cache` and `cached_content` aliases) are r
 
 After a single eligible candidate is selected, the adapter derives Lane B budget scopes from the matching Lane A scopes (only scopes with at least one configured non-null cap) and applies the resolved effective `alertThresholdPercent` (default `80` only when a cap is configured per Lane A). It calls `transaction.ledger.reserveBudgets({ reservationId, requestId, orgId: context.orgId, nowMs, policyVersion, scopes, requested })` using the caller's transaction. Lane B remains authoritative for canonical lock ordering `(scopeKind, scopeId, windowKind, windowKey, metric)`, transaction-scoped advisory/row locks, all-or-nothing atomic holds, idempotent replay/conflict and integer 80%/100% alert evaluation.
 
+Exact 100% boundary (Lane B unchanged in this disjoint C1 PR): Lane B admits `used + requested <= limit`. A request at `100/100` returns HTTP `200` with a held reservation, window write and `hard_stop` threshold crossing event (budget fully utilized); a `101/100` request returns HTTP `429` `budget_exceeded` with no hold and zero window writes. The adapter does not invent a stricter rule over Lane B; Lane C2 may tighten to strict `<` atomically in the ledger only if the owner decides equality must deny.
+
+Savepoint semantics: when `transaction.query` is supplied, the adapter issues `SAVEPOINT guardrail_egress_reserve` before `reserveBudgets` so the reservation, window deltas and any alert dedup inserts are grouped. An admitted held reservation keeps that savepoint open until the caller's transaction commits (SQL commit releases it automatically). A pre-commit `hold.rollback()` on the admission ledger issues `ROLLBACK TO SAVEPOINT guardrail_egress_reserve` and `RELEASE SAVEPOINT guardrail_egress_reserve`, atomically reverting the reservation and newly inserted alert dedup keys together while preserving any previously committed keys; it suppresses the handoff and returns a synthetic released result at the current revision (idempotent on repeat). If savepoint SQL fails or `query` is absent, pre-commit admission-ledger rollback fails closed with `invalid_state` without releasing or consuming dedup state. Post-commit release instead passes a new Lane B settlement ledger/store (`releaseReservation`) and leaves committed dedup keys intact. Denied outcomes and genuine non-held replay conflicts release the savepoint after validation/lifecycle registration; malformed outcomes roll back to the savepoint (or best-effort release when no savepoint exists) before returning `503`.
+
 Outcomes:
 
-- `reserved` (new or idempotent held replay): returns `hold` and `alertHandoff`. Replayed holds emit no new alerts. Replaying a reservation in a non-`held` state fails closed (`409 reservation_conflict`) without a hold.
-- `denied` `budget_exceeded`: HTTP `429`, no hold, zero window mutation (Lane B atomic hard stop), blocking scope summary and pending `alertHandoff` for any newly inserted 80%/100% events.
+- `reserved` (new or idempotent held replay): requires boolean `replayed`, exact `reservationId`/`requestId`, positive revision, valid UTC day/month window keys, and `status === 'held'` for non-replay admission. Genuine non-held replays return HTTP `409 reservation_conflict` without a hold. Returned `hold` allocations are explicitly projected to Lane A/B allowed fields (`scopeKind`, `scopeId`, `metric`, `windowKind`, `windowKey`, `amount`, `cap`), never spread from arbitrary ledger output. Replayed holds emit no new alerts.
+- `denied` `budget_exceeded`: HTTP `429`, no hold, zero window mutation (Lane B atomic over-limit denial), an explicitly projected blocking summary (`scopeKind`, `scopeId`, `metric`, `windowKind`, `windowKey`, `cap`, `settled`, `held`, `unknownRetained`, `used`, `requested`, `projected`, `remaining`) and pending `alertHandoff` for newly inserted 80%/100% events.
 - `denied` `reservation_conflict`: HTTP `409`, no hold and no alert handoff events.
-- Ledger call throwing or malformed: HTTP `503 budget_ledger_unavailable`, no hold and no alert emission; callers must roll back the caller-owned transaction.
+- Malformed ledger results (non-boolean replay flag, non-held fresh reservation, invalid allocation/blocking/window fields or arrays, missing required blocking fields) return HTTP `503 budget_ledger_unavailable` with no hold and no alert emission; extra untrusted allocation/blocking/top-level keys are never copied into serialized results, and callers must roll back the caller-owned transaction when reservation writes may exist.
 
 Hold handle (`GuardrailEgressHoldHandle`) is bound to the reserved reservation and exposes:
 
-- `reservationId`, `requestId`, current `status`, current `revision`, `allocations`, `windowDayKey`, `windowMonthKey` and `alertHandoff`.
+- `reservationId`, `requestId`, current `status`, current `revision`, projected `allocations`, `windowDayKey`, `windowMonthKey` and `alertHandoff`.
 - `commit()`: flushes the pending sanitized alert handoff once (idempotent; no database commit). Call after the caller's database transaction commits, or let the supplied `afterCommit` hook run it. Before commit, no sink is called.
 - `settle({ actualUsdMicros, actualTokens, settledAtMs }, ledger?)`: settles only with authoritative non-negative integer usage; if either metered amount is `null`, calls Lane B `markReservationUnknown` instead so missing usage never settles from estimates. Updates the handle status/revision. Without an explicit ledger it uses the admission transaction ledger; after commit callers pass a new Lane B store/ledger (for example `createGuardrailBudgetStore(client)`) bound to a settlement transaction. Lane B validation failures map to structured `invalid_input`; valid transitions return Lane B's exact `ReservationTransitionResult` including replay/conflict reason codes.
 - `markUnknown(markedAtMs, ledger?)`: explicit unknown retention transition.
-- `rollback({ reason?, releasedAtMs? }, ledger?)`: suppresses pending alert handoff and calls Lane B `releaseReservation` with the current revision (default reason `guardrail_egress_rollback`), clearing held counters and returning Lane B's transition result. If the caller rolls back the database transaction directly, SQL rollback removes all hold rows; the `afterRollback` hook still suppresses pending alert handoff.
+- `rollback({ reason?, releasedAtMs? }, ledger?)`: suppresses pending alert handoff. On the admission ledger before commit, held reservations roll back through the `guardrail_egress_reserve` savepoint so reservation and alert dedup insert disappear together (failing closed with `invalid_state` if the savepoint is unavailable or fails). With an explicit external Lane B settlement ledger/store, it calls `releaseReservation` with the current revision (default reason `guardrail_egress_rollback`) for post-commit release. If the caller rolls back the database transaction directly, SQL rollback removes all hold rows and alert inserts; the `afterRollback` hook still suppresses pending alert handoff.
 
 Alert handoff handle (`GuardrailEgressAlertHandoffHandle`):
 

@@ -25,6 +25,7 @@ import {
 } from '../src/policy/retention-evidence.ts';
 import {
   compareBudgetKeys,
+  createGuardrailBudgetLedger,
   createGuardrailBudgetStore,
   expandBudgetRequirements,
   type GuardrailBudgetLedger,
@@ -305,6 +306,23 @@ async function setupBudgetDatabase() {
     },
   );
   return { db, store };
+}
+
+async function withRawBudgetTransaction<T>(
+  db: PGlite,
+  work: (ledger: GuardrailBudgetLedger, query: (sql: string) => Promise<unknown>) => Promise<T>,
+  savepointQueries?: string[],
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    const ledger = createGuardrailBudgetLedger({
+      query: async (sql, params) => tx.query(sql, params as unknown[]),
+    });
+    const query = async (sql: string) => {
+      savepointQueries?.push(sql);
+      return tx.query(sql);
+    };
+    return work(ledger, query);
+  });
 }
 
 test('policy intersection and deny union cover all five scopes with deny precedence', async () => {
@@ -677,6 +695,42 @@ test('unverified Jev is skipped to deterministic compliant fallback even with sh
   assert.equal(verified.retention.reasonCode, 'zdr_verified');
 });
 
+test('strict ZDR selection returns the exact candidate index for same-destination credential revisions', async () => {
+  const first = providerCandidate({
+    providerKind: 'groq',
+    accountId: 'account-1',
+    modelId: 'same-model',
+    credentialRevision: 'rev-unverified-canary',
+  });
+  const second = providerCandidate({
+    providerKind: 'groq',
+    accountId: 'account-1',
+    modelId: 'same-model',
+    credentialRevision: 'rev-verified-canary',
+  });
+  assert.deepEqual(first.destination, second.destination);
+  const valid = attestationFor(second.retentionTarget);
+  const { ledger } = stubLedger();
+  const result = await admitGuardrailEgress(
+    baseInput(ledger, {
+      requestRequireZdr: true,
+      evidenceStore: evidenceStoreFrom((target) =>
+        target.credentialRevision === 'rev-verified-canary' ? [valid] : [],
+      ),
+      candidates: [first, second],
+    }),
+  );
+  assert.equal(result.outcome, 'admitted');
+  if (result.outcome !== 'admitted') return;
+  assert.equal(result.selectedCandidateIndex, 1);
+  assert.deepEqual(result.selected.destination, first.destination);
+  assert.equal(result.exclusions.length, 1);
+  assert.equal(result.exclusions[0]?.reasonCode, 'zdr_evidence_missing');
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes('rev-unverified-canary'), false);
+  assert.equal(serialized.includes('rev-verified-canary'), false);
+});
+
 test('stored cache directives are rejected under strict ZDR and remain allowed when not required', async () => {
   const cases: readonly {
     readonly directive: StoredCacheOperationRequest;
@@ -833,7 +887,60 @@ test('budget hold returns 80% alert handoff only on commit and deduplicates repl
   }
 });
 
-test('100% budget hard stop denies with no hold, zero window mutation and committed-only alerts', async () => {
+test('100% budget equality admits the last unit and emits the hard_stop threshold crossing event', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [scope({ dailyTokens: 100, alertThresholdPercent: 80 })];
+    const base = baseInput(stubLedger().ledger, {
+      policyStore: policyStore(scopes),
+      requested: { usdMicros: 0, tokens: 100, requests: 1 },
+      reservationId: 'res-exact-100',
+    });
+    const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
+    let sinkCalls = 0;
+    let received: GuardrailEgressAlertHandoff | undefined;
+    let afterCommitWork: (() => void | Promise<void>) | undefined;
+    const result = await store.transaction(async (ledger) => {
+      const admitted = await admitGuardrailEgress({
+        ...inputWithoutEvidence,
+        transaction: {
+          ledger,
+          afterCommit: (work) => {
+            afterCommitWork = work;
+          },
+        },
+        onAlertHandoff: (handoff) => {
+          sinkCalls++;
+          received = handoff;
+        },
+      });
+      assert.equal(admitted.outcome, 'admitted');
+      if (admitted.outcome !== 'admitted') return admitted;
+      assert.equal(admitted.httpStatus, 200);
+      assert.equal(admitted.hold.status, 'held');
+      const hardStop = admitted.alertHandoff.events.find((event) => event.kind === 'hard_stop');
+      assert.ok(hardStop);
+      assert.equal(hardStop?.thresholdPercent, 100);
+      assert.equal(hardStop?.projected, 100);
+      assert.equal(sinkCalls, 0);
+      return admitted;
+    });
+    assert.equal(result.outcome, 'admitted');
+    if (result.outcome !== 'admitted') return;
+    assert.ok(afterCommitWork);
+    await afterCommitWork();
+    assert.equal(sinkCalls, 1);
+    assert.ok(received?.events.some((event) => event.kind === 'hard_stop'));
+    const summary = await store.summarizeOutstanding({ nowMs: NOW_MS });
+    assert.equal(summary.totals.held, 100);
+    const reservation = await store.getReservation('res-exact-100');
+    assert.equal(reservation?.status, 'held');
+  } finally {
+    await db.close();
+  }
+});
+
+test('101/100 budget request denies with 429, no hold, zero window write and committed-only alerts', async () => {
   const { db, store } = await setupBudgetDatabase();
   try {
     const scopes = [
@@ -872,6 +979,7 @@ test('100% budget hard stop denies with no hold, zero window mutation and commit
       assert.equal(denied.blocking?.cap, 100);
       assert.equal(denied.blocking?.projected, 101);
       assert.ok((denied.alertHandoff?.events.length ?? 0) >= 1);
+      assert.ok(denied.alertHandoff?.events.some((event) => event.kind === 'hard_stop'));
       assert.equal(sinkCalls, 0);
       return denied;
     });
@@ -892,6 +1000,202 @@ test('100% budget hard stop denies with no hold, zero window mutation and commit
   } finally {
     await db.close();
   }
+});
+
+test('malformed reservations fail closed and project only allowed allocation and blocking fields', async () => {
+  const allocationCanary = 'CANARY_ALLOCATION_PROMPT';
+  const blockingCanary = 'CANARY_BLOCKING_SECRET';
+  const dayKey = utcCalendarDayWindow(NOW_MS).key;
+  const monthKey = utcCalendarMonthWindow(NOW_MS).key;
+  const scopes = [scope({ dailyTokens: 1000 })];
+  const reserved = (input: ReserveBudgetsInput, overrides: Record<string, unknown> = {}) => ({
+    outcome: 'reserved',
+    reservationId: input.reservationId,
+    requestId: input.requestId,
+    replayed: false,
+    status: 'held',
+    revision: 1,
+    windowDayKey: dayKey,
+    windowMonthKey: monthKey,
+    allocations: [],
+    alerts: [],
+    insertedAlertKeys: [],
+    ...overrides,
+  });
+  const allocation = {
+    scopeKind: 'org',
+    scopeId: 'org-1',
+    metric: 'tokens',
+    windowKind: 'day',
+    windowKey: dayKey,
+    amount: 100,
+    cap: 1000,
+    prompt: allocationCanary,
+    secret: allocationCanary,
+  };
+
+  const positiveAllocStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        ...reserved(input, { allocations: [allocation], prompt: allocationCanary }),
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const positiveAlloc = await admitGuardrailEgress(
+    baseInput(positiveAllocStub.ledger, { policyStore: policyStore(scopes) }),
+  );
+  assert.equal(positiveAlloc.outcome, 'admitted');
+  if (positiveAlloc.outcome !== 'admitted') return;
+  assert.deepEqual(positiveAlloc.hold.allocations, [
+    {
+      scopeKind: 'org',
+      scopeId: 'org-1',
+      metric: 'tokens',
+      windowKind: 'day',
+      windowKey: dayKey,
+      amount: 100,
+      cap: 1000,
+    },
+  ]);
+  assert.deepEqual(Object.keys(positiveAlloc.hold.allocations[0] ?? {}).sort(), [
+    'amount',
+    'cap',
+    'metric',
+    'scopeId',
+    'scopeKind',
+    'windowKey',
+    'windowKind',
+  ]);
+  assert.equal(JSON.stringify(positiveAlloc).includes(allocationCanary), false);
+
+  const blocking = {
+    scopeKind: 'org',
+    scopeId: 'org-1',
+    metric: 'tokens',
+    windowKind: 'day',
+    windowKey: dayKey,
+    cap: 100,
+    settled: 0,
+    held: 0,
+    unknownRetained: 0,
+    used: 0,
+    requested: 101,
+    projected: 101,
+    remaining: 0,
+    prompt: blockingCanary,
+    secret: blockingCanary,
+  };
+  const positiveDeniedStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        outcome: 'denied',
+        reasonCode: 'budget_exceeded',
+        reservationId: input.reservationId,
+        replayed: false,
+        blocking,
+        alerts: [],
+        insertedAlertKeys: [],
+        prompt: blockingCanary,
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const positiveDenied = await admitGuardrailEgress(baseInput(positiveDeniedStub.ledger));
+  assert.equal(positiveDenied.outcome, 'denied');
+  if (positiveDenied.outcome === 'denied') {
+    assert.equal(positiveDenied.httpStatus, 429);
+    assert.deepEqual(positiveDenied.blocking, {
+      scopeKind: 'org',
+      scopeId: 'org-1',
+      metric: 'tokens',
+      windowKind: 'day',
+      windowKey: dayKey,
+      cap: 100,
+      settled: 0,
+      held: 0,
+      unknownRetained: 0,
+      used: 0,
+      requested: 101,
+      projected: 101,
+      remaining: 0,
+    });
+    assert.deepEqual(Object.keys(positiveDenied.blocking ?? {}).sort(), [
+      'cap',
+      'held',
+      'metric',
+      'projected',
+      'remaining',
+      'requested',
+      'scopeId',
+      'scopeKind',
+      'settled',
+      'unknownRetained',
+      'used',
+      'windowKey',
+      'windowKind',
+    ]);
+  }
+  assert.equal(JSON.stringify(positiveDenied).includes(blockingCanary), false);
+
+  const nonHeldFreshStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        ...reserved(input, { replayed: false, status: 'released', prompt: blockingCanary }),
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const nonHeldFresh = await admitGuardrailEgress(baseInput(nonHeldFreshStub.ledger));
+  assert.equal(nonHeldFresh.outcome, 'unavailable');
+  if (nonHeldFresh.outcome === 'unavailable') {
+    assert.equal(nonHeldFresh.httpStatus, 503);
+    assert.equal(nonHeldFresh.reasonCode, 'budget_ledger_unavailable');
+  }
+  assert.equal(JSON.stringify(nonHeldFresh).includes(blockingCanary), false);
+
+  const nonHeldReplayStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        ...reserved(input, { replayed: true, status: 'released' }),
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const nonHeldReplay = await admitGuardrailEgress(baseInput(nonHeldReplayStub.ledger));
+  assert.equal(nonHeldReplay.outcome, 'denied');
+  if (nonHeldReplay.outcome === 'denied') {
+    assert.equal(nonHeldReplay.httpStatus, 409);
+    assert.equal(nonHeldReplay.reasonCode, 'reservation_conflict');
+    assert.equal('hold' in nonHeldReplay, false);
+  }
+
+  const booleanReplayStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        ...reserved(input, { replayed: 'false', status: 'held' }),
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const booleanReplay = await admitGuardrailEgress(baseInput(booleanReplayStub.ledger));
+  assert.equal(booleanReplay.outcome, 'unavailable');
+
+  const malformedAllocStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        ...reserved(input, { allocations: [{ ...allocation, amount: -1 }] }),
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const malformedAlloc = await admitGuardrailEgress(baseInput(malformedAllocStub.ledger));
+  assert.equal(malformedAlloc.outcome, 'unavailable');
+
+  const malformedBlockingStub = stubLedger({
+    reserve: async (input) =>
+      ({
+        outcome: 'denied',
+        reasonCode: 'budget_exceeded',
+        reservationId: input.reservationId,
+        replayed: false,
+        blocking: { ...blocking, cap: '100' },
+        alerts: [],
+        insertedAlertKeys: [],
+        prompt: blockingCanary,
+      }) as unknown as ReserveBudgetsResult,
+  });
+  const malformedBlocking = await admitGuardrailEgress(baseInput(malformedBlockingStub.ledger));
+  assert.equal(malformedBlocking.outcome, 'unavailable');
+  assert.equal(JSON.stringify(malformedBlocking).includes(blockingCanary), false);
 });
 
 test('transaction rollback removes holds, suppresses alert handoff and exhausts no partial budget', async () => {
@@ -952,7 +1256,7 @@ test('transaction rollback removes holds, suppresses alert handoff and exhausts 
   }
 });
 
-test('explicit hold rollback releases held counters and suppresses pending alerts', async () => {
+test('explicit hold rollback rolls back reservation and alert insert through the reserve savepoint', async () => {
   const { db, store } = await setupBudgetDatabase();
   try {
     const scopes = [scope({ dailyTokens: 1000 })];
@@ -963,41 +1267,180 @@ test('explicit hold rollback releases held counters and suppresses pending alert
     });
     const { evidenceStore: _omitEvidence, ...inputWithoutEvidence } = base;
     let sinkCalls = 0;
+    const savepointQueries: string[] = [];
 
-    const result = await store.transaction(async (ledger) => {
-      const admitted = await admitGuardrailEgress({
-        ...inputWithoutEvidence,
-        transaction: { ledger },
-        onAlertHandoff: () => {
-          sinkCalls++;
-        },
-      });
-      assert.equal(admitted.outcome, 'admitted');
-      if (admitted.outcome !== 'admitted') return admitted;
-      const rollback = await admitted.hold.rollback(
-        { reason: 'client_abort', releasedAtMs: NOW_MS + 1 },
-        ledger,
-      );
-      assert.equal(rollback.ok, true);
-      if (rollback.ok) {
-        assert.equal(rollback.status, 'released');
-        assert.equal(rollback.revision, 2);
-      }
-      assert.equal(admitted.hold.status, 'released');
-      assert.equal(admitted.hold.revision, 2);
-      assert.equal(admitted.alertHandoff.state, 'rolled-back');
-      assert.equal(await admitted.hold.commit(), null);
-      return admitted;
-    });
+    const result = await withRawBudgetTransaction(
+      db,
+      async (ledger, query) => {
+        const admitted = await admitGuardrailEgress({
+          ...inputWithoutEvidence,
+          transaction: { ledger, query },
+          onAlertHandoff: () => {
+            sinkCalls++;
+          },
+        });
+        assert.equal(admitted.outcome, 'admitted');
+        if (admitted.outcome !== 'admitted') return admitted;
+        const rollback = await admitted.hold.rollback({
+          reason: 'client_abort',
+          releasedAtMs: NOW_MS + 1,
+        });
+        assert.equal(rollback.ok, true);
+        if (rollback.ok) {
+          assert.equal(rollback.status, 'released');
+          assert.equal(rollback.revision, 1);
+        }
+        assert.equal(admitted.hold.status, 'released');
+        assert.equal(admitted.hold.revision, 1);
+        assert.equal(admitted.alertHandoff.state, 'rolled-back');
+        assert.equal(await admitted.hold.commit(), null);
+        return admitted;
+      },
+      savepointQueries,
+    );
 
     assert.equal(result.outcome, 'admitted');
     assert.equal(sinkCalls, 0);
+    assert.ok(savepointQueries.includes('SAVEPOINT guardrail_egress_reserve'));
+    assert.ok(savepointQueries.includes('ROLLBACK TO SAVEPOINT guardrail_egress_reserve'));
+    assert.ok(savepointQueries.includes('RELEASE SAVEPOINT guardrail_egress_reserve'));
     const summary = await store.summarizeOutstanding({ nowMs: NOW_MS });
+    assert.deepEqual(summary.windows, []);
+    assert.deepEqual(summary.reservations, []);
     assert.equal(summary.totals.held, 0);
     assert.equal(summary.totals.outstanding, 0);
-    assert.deepEqual(summary.reservations, []);
-    const reservation = await store.getReservation('res-explicit-rollback');
-    assert.equal(reservation?.status, 'released');
+    assert.equal(await store.getReservation('res-explicit-rollback'), null);
+    const alerts = await db.query('SELECT count(*)::int AS count FROM guardrail_budget_alert');
+    assert.equal((alerts.rows[0] as { count: number }).count, 0);
+  } finally {
+    await db.close();
+  }
+});
+
+test('pre-commit hold rollback keeps the next 80% alert available while preserving committed dedup keys', async () => {
+  const { db, store } = await setupBudgetDatabase();
+  try {
+    const scopes = [scope({ dailyTokens: 100, alertThresholdPercent: 80 })];
+    let sinkCalls = 0;
+    const makeInput = (reservationId: string, policyVersion: number) => {
+      const { evidenceStore: _omitEvidence, ...input } = baseInput(stubLedger().ledger, {
+        policyStore: policyStore(scopes),
+        requested: { usdMicros: 0, tokens: 80, requests: 1 },
+        reservationId,
+        policyVersion,
+      });
+      return input;
+    };
+    const alertRows = async () => {
+      const rows = await db.query(
+        'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
+      );
+      return rows.rows.map((row) => (row as { dedup_key: string }).dedup_key);
+    };
+
+    const prior = await withRawBudgetTransaction(db, async (ledger, query) =>
+      admitGuardrailEgress({
+        ...makeInput('res-prior', 1),
+        transaction: { ledger, query },
+        onAlertHandoff: () => {
+          sinkCalls++;
+        },
+      }),
+    );
+    assert.equal(prior.outcome, 'admitted');
+    if (prior.outcome !== 'admitted') return;
+    assert.equal(prior.alertHandoff.events.length, 1);
+    const priorKey = prior.alertHandoff.dedupKeys[0];
+    assert.ok(priorKey);
+    await prior.hold.commit();
+    assert.equal(sinkCalls, 1);
+    assert.deepEqual(await alertRows(), [priorKey]);
+    assert.equal(
+      (
+        await store.releaseReservation({
+          reservationId: 'res-prior',
+          reason: 'free_window',
+          releasedAtMs: NOW_MS + 1,
+        })
+      ).ok,
+      true,
+    );
+
+    const savepointQueries: string[] = [];
+    const rolled = await withRawBudgetTransaction(
+      db,
+      async (ledger, query) => {
+        const admitted = await admitGuardrailEgress({
+          ...makeInput('res-rolled', 2),
+          transaction: { ledger, query },
+        });
+        assert.equal(admitted.outcome, 'admitted');
+        if (admitted.outcome !== 'admitted') return admitted;
+        assert.equal(admitted.alertHandoff.events.length, 1);
+        const rolledKey = admitted.alertHandoff.dedupKeys[0];
+        assert.ok(rolledKey);
+        assert.notEqual(rolledKey, priorKey);
+        const rollback = await admitted.hold.rollback({
+          reason: 'client_abort',
+          releasedAtMs: NOW_MS + 2,
+        });
+        assert.equal(rollback.ok, true);
+        assert.equal(admitted.alertHandoff.state, 'rolled-back');
+        return { admitted, rolledKey };
+      },
+      savepointQueries,
+    );
+    assert.equal(rolled.admitted.outcome, 'admitted');
+    assert.ok(savepointQueries.includes('SAVEPOINT guardrail_egress_reserve'));
+    assert.ok(savepointQueries.includes('ROLLBACK TO SAVEPOINT guardrail_egress_reserve'));
+    assert.ok(savepointQueries.includes('RELEASE SAVEPOINT guardrail_egress_reserve'));
+    assert.equal(sinkCalls, 1);
+    assert.deepEqual(await alertRows(), [priorKey]);
+    assert.equal(await store.getReservation('res-rolled'), null);
+    assert.equal((await store.summarizeOutstanding({ nowMs: NOW_MS })).totals.held, 0);
+
+    const second = await withRawBudgetTransaction(db, async (ledger, query) =>
+      admitGuardrailEgress({
+        ...makeInput('res-next', 2),
+        transaction: { ledger, query },
+        onAlertHandoff: () => {
+          sinkCalls++;
+        },
+      }),
+    );
+    assert.equal(second.outcome, 'admitted');
+    if (second.outcome !== 'admitted') return;
+    assert.equal(second.alertHandoff.events.length, 1);
+    assert.equal(second.alertHandoff.dedupKeys[0], rolled.rolledKey);
+    await second.hold.commit();
+    assert.equal(sinkCalls, 2);
+    assert.deepEqual((await alertRows()).sort(), [priorKey, rolled.rolledKey].sort());
+    assert.equal(
+      (
+        await store.releaseReservation({
+          reservationId: 'res-next',
+          reason: 'free_window',
+          releasedAtMs: NOW_MS + 3,
+        })
+      ).ok,
+      true,
+    );
+
+    const deduplicated = await withRawBudgetTransaction(db, async (ledger, query) =>
+      admitGuardrailEgress({
+        ...makeInput('res-prior-again', 1),
+        transaction: { ledger, query },
+        onAlertHandoff: () => {
+          sinkCalls++;
+        },
+      }),
+    );
+    assert.equal(deduplicated.outcome, 'admitted');
+    if (deduplicated.outcome !== 'admitted') return;
+    assert.equal(deduplicated.alertHandoff.events.length, 0);
+    await deduplicated.hold.commit();
+    assert.equal(sinkCalls, 2);
+    assert.deepEqual((await alertRows()).sort(), [priorKey, rolled.rolledKey].sort());
   } finally {
     await db.close();
   }
@@ -1177,7 +1620,25 @@ test('authoritative settlement and unsettled unknown holds remain retained acros
 
 test('input validation and outputs reject or omit prompt, content and secret payloads', async () => {
   const canary = 'CANARY_SECRET_CONTENT';
+  const lexicalCanary = 'SYNTHETIC_CONTENT';
   const { ledger, reserveInputs } = stubLedger();
+
+  const unknownKeyCanary = await admitGuardrailEgress({
+    ...baseInput(ledger),
+    [lexicalCanary]: lexicalCanary,
+  } as unknown as GuardrailEgressAdmissionInput);
+  assert.equal(unknownKeyCanary.outcome, 'denied');
+  if (unknownKeyCanary.outcome === 'denied') {
+    assert.equal(unknownKeyCanary.httpStatus, 400);
+    assert.equal(unknownKeyCanary.reasonCode, 'invalid_input');
+    const serializedLexical = JSON.stringify(unknownKeyCanary);
+    assert.equal(serializedLexical.includes(lexicalCanary), false);
+    assert.equal(
+      unknownKeyCanary.validationErrors?.some((issue) => issue.includes(lexicalCanary)),
+      false,
+    );
+    assert.ok(unknownKeyCanary.validationErrors?.includes('input has an unexpected field'));
+  }
 
   const unknownTop = await admitGuardrailEgress({
     ...baseInput(ledger),

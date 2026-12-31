@@ -11,12 +11,14 @@
 import {
   type CandidateGuardrailReasonCode,
   evaluateGuardrailPolicy,
+  GUARDRAIL_SCOPE_KINDS,
   type GuardrailContext,
   type GuardrailDestination,
   type GuardrailPolicyResult,
   GuardrailPolicyValidationError,
   type GuardrailReasonCode,
   type GuardrailScope,
+  type GuardrailScopeKind,
   validateGuardrailScopes,
 } from '../policy/guardrail-policy.ts';
 import {
@@ -34,7 +36,12 @@ import {
   type StoredCacheReasonCode,
 } from '../policy/retention-evidence.ts';
 import {
+  GUARDRAIL_BUDGET_METRICS,
+  GUARDRAIL_BUDGET_WINDOW_KINDS,
   type GuardrailBudgetAlertEvent,
+  type GuardrailBudgetExactInteger,
+  type GuardrailBudgetMetric,
+  type GuardrailBudgetWindowKind,
   validateBudgetAlertEvent,
 } from '../usage/guardrail-alerts.ts';
 import {
@@ -79,6 +86,13 @@ export interface GuardrailEgressRetentionEvidenceStore {
 
 export interface GuardrailEgressTransaction {
   readonly ledger: GuardrailBudgetLedger;
+  /**
+   * Optional SQL executor bound to the same open caller transaction. When
+   * supplied, reservation and alert dedup inserts are wrapped in
+   * SAVEPOINT guardrail_egress_reserve so a pre-commit hold.rollback() rolls
+   * back both together.
+   */
+  readonly query?: (sql: string) => Promise<unknown>;
   readonly afterCommit?: (work: () => Promise<void> | void) => Promise<void> | void;
   readonly afterRollback?: (work: () => Promise<void> | void) => Promise<void> | void;
 }
@@ -169,6 +183,7 @@ export type GuardrailEgressDenialReasonCode =
 export interface GuardrailEgressAdmittedResult {
   readonly outcome: 'admitted';
   readonly httpStatus: 200;
+  readonly selectedCandidateIndex: number;
   readonly selected: GuardrailEgressSelectedCandidate;
   readonly policy: GuardrailPolicyResult;
   readonly retention: RetentionEligibility;
@@ -256,7 +271,12 @@ const jevCandidateKeys = new Set([
 ]);
 const requestedKeys = new Set(['usdMicros', 'tokens', 'requests']);
 const storedCacheKeys = new Set(['cacheKind', 'operation']);
-const transactionKeys = new Set(['ledger', 'afterCommit', 'afterRollback']);
+const transactionKeys = new Set(['ledger', 'query', 'afterCommit', 'afterRollback']);
+const RESERVE_SAVEPOINT_NAME = 'guardrail_egress_reserve';
+const dayWindowKeyPattern = /^utc-day:\d{4}-\d{2}-\d{2}$/;
+const monthWindowKeyPattern = /^utc-month:\d{4}-\d{2}$/;
+const minuteWindowKeyPattern = /^utc-minute:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const SQL_BIGINT_MAX = 9223372036854775807n;
 const requiredLedgerMethods = [
   'reserveBudgets',
   'settleReservation',
@@ -276,10 +296,6 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
-function safeFieldName(key: string): string {
-  return /^[A-Za-z0-9_]{1,64}$/.test(key) ? key : '<invalid>';
-}
-
 function collectUnknownKeys(
   value: Record<string, unknown>,
   allowed: ReadonlySet<string>,
@@ -287,7 +303,7 @@ function collectUnknownKeys(
   issues: string[],
 ): void {
   for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) issues.push(`${label} has unexpected field ${safeFieldName(key)}`);
+    if (!allowed.has(key)) issues.push(`${label} has an unexpected field`);
   }
 }
 
@@ -503,6 +519,9 @@ function validateInputEnvelope(raw: unknown): readonly string[] {
         }
       }
     }
+    if (raw.transaction.query !== undefined && typeof raw.transaction.query !== 'function') {
+      issues.push('transaction.query must be a function');
+    }
     if (raw.transaction.afterCommit !== undefined) {
       if (typeof raw.transaction.afterCommit !== 'function') {
         issues.push('transaction.afterCommit must be a function');
@@ -654,18 +673,205 @@ async function registerAlertLifecycle(
   }
 }
 
+interface ReserveSavepointState {
+  readonly query: (sql: string) => Promise<unknown>;
+  active: boolean;
+}
+
+interface ProjectedHoldReservation {
+  readonly reservationId: string;
+  readonly requestId: string;
+  readonly status: 'held';
+  readonly revision: number;
+  readonly allocations: readonly GuardrailBudgetAllocation[];
+  readonly windowDayKey: string;
+  readonly windowMonthKey: string;
+}
+
+function isExactNonNegativeInteger(value: unknown): value is GuardrailBudgetExactInteger {
+  if (typeof value === 'number') return isNonNegativeSafeInteger(value);
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,18})$/.test(value)) return false;
+  return BigInt(value) <= SQL_BIGINT_MAX;
+}
+
+function isWindowKeyForKind(
+  value: unknown,
+  windowKind: GuardrailBudgetWindowKind,
+): value is string {
+  if (typeof value !== 'string') return false;
+  if (windowKind === 'day') return dayWindowKeyPattern.test(value);
+  if (windowKind === 'month') return monthWindowKeyPattern.test(value);
+  return minuteWindowKeyPattern.test(value);
+}
+
+function projectBudgetKey(raw: Record<string, unknown>): {
+  readonly scopeKind: GuardrailScopeKind;
+  readonly scopeId: string;
+  readonly metric: GuardrailBudgetMetric;
+  readonly windowKind: GuardrailBudgetWindowKind;
+  readonly windowKey: string;
+} | null {
+  const scopeKind = raw.scopeKind;
+  if (
+    typeof scopeKind !== 'string' ||
+    !GUARDRAIL_SCOPE_KINDS.includes(scopeKind as GuardrailScopeKind)
+  ) {
+    return null;
+  }
+  const scopeId = raw.scopeId;
+  if (!isIdentifier(scopeId)) return null;
+  const metric = raw.metric;
+  if (
+    typeof metric !== 'string' ||
+    !GUARDRAIL_BUDGET_METRICS.includes(metric as GuardrailBudgetMetric)
+  ) {
+    return null;
+  }
+  const windowKind = raw.windowKind;
+  if (
+    typeof windowKind !== 'string' ||
+    !GUARDRAIL_BUDGET_WINDOW_KINDS.includes(windowKind as GuardrailBudgetWindowKind)
+  ) {
+    return null;
+  }
+  const windowKey = raw.windowKey;
+  if (!isWindowKeyForKind(windowKey, windowKind as GuardrailBudgetWindowKind)) return null;
+  return {
+    scopeKind: scopeKind as GuardrailScopeKind,
+    scopeId,
+    metric: metric as GuardrailBudgetMetric,
+    windowKind: windowKind as GuardrailBudgetWindowKind,
+    windowKey,
+  };
+}
+
+function projectAllocation(raw: unknown): GuardrailBudgetAllocation | null {
+  if (!isPlainObject(raw)) return null;
+  const key = projectBudgetKey(raw);
+  if (key === null) return null;
+  const amount = raw.amount;
+  const cap = raw.cap;
+  if (!isNonNegativeSafeInteger(amount) || !isNonNegativeSafeInteger(cap)) return null;
+  return Object.freeze({
+    scopeKind: key.scopeKind,
+    scopeId: key.scopeId,
+    metric: key.metric,
+    windowKind: key.windowKind,
+    windowKey: key.windowKey,
+    amount,
+    cap,
+  });
+}
+
+function projectAllocations(raw: unknown): readonly GuardrailBudgetAllocation[] | null {
+  if (!Array.isArray(raw)) return null;
+  const allocations: GuardrailBudgetAllocation[] = [];
+  for (const entry of raw) {
+    const allocation = projectAllocation(entry);
+    if (allocation === null) return null;
+    allocations.push(allocation);
+  }
+  return Object.freeze(allocations);
+}
+
+function projectBlocking(raw: unknown): GuardrailBudgetBlockingScope | null {
+  if (!isPlainObject(raw)) return null;
+  const key = projectBudgetKey(raw);
+  if (key === null) return null;
+  if (
+    !isNonNegativeSafeInteger(raw.cap) ||
+    !isNonNegativeSafeInteger(raw.requested) ||
+    !isNonNegativeSafeInteger(raw.remaining) ||
+    !isExactNonNegativeInteger(raw.settled) ||
+    !isExactNonNegativeInteger(raw.held) ||
+    !isExactNonNegativeInteger(raw.unknownRetained) ||
+    !isExactNonNegativeInteger(raw.used) ||
+    !isExactNonNegativeInteger(raw.projected)
+  ) {
+    return null;
+  }
+  return Object.freeze({
+    scopeKind: key.scopeKind,
+    scopeId: key.scopeId,
+    metric: key.metric,
+    windowKind: key.windowKind,
+    windowKey: key.windowKey,
+    cap: raw.cap,
+    settled: raw.settled,
+    held: raw.held,
+    unknownRetained: raw.unknownRetained,
+    used: raw.used,
+    requested: raw.requested,
+    projected: raw.projected,
+    remaining: raw.remaining,
+  });
+}
+
+async function openReserveSavepoint(
+  transaction: GuardrailEgressTransaction,
+): Promise<ReserveSavepointState | null | 'failed'> {
+  if (transaction.query === undefined) return null;
+  try {
+    await transaction.query(`SAVEPOINT ${RESERVE_SAVEPOINT_NAME}`);
+    return { query: transaction.query, active: true };
+  } catch {
+    return 'failed';
+  }
+}
+
+async function rollbackReserveSavepoint(
+  savepoint: ReserveSavepointState | null | undefined,
+): Promise<boolean> {
+  if (savepoint === null || savepoint === undefined || !savepoint.active) return true;
+  try {
+    await savepoint.query(`ROLLBACK TO SAVEPOINT ${RESERVE_SAVEPOINT_NAME}`);
+    await savepoint.query(`RELEASE SAVEPOINT ${RESERVE_SAVEPOINT_NAME}`);
+    savepoint.active = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function releaseReserveSavepoint(
+  savepoint: ReserveSavepointState | null | undefined,
+): Promise<boolean> {
+  if (savepoint === null || savepoint === undefined || !savepoint.active) return true;
+  try {
+    await savepoint.query(`RELEASE SAVEPOINT ${RESERVE_SAVEPOINT_NAME}`);
+    savepoint.active = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createHoldHandle(
-  result: Extract<ReserveBudgetsResult, { readonly outcome: 'reserved' }>,
+  result: ProjectedHoldReservation,
   admissionLedger: GuardrailBudgetLedger,
   alertHandoff: GuardrailEgressAlertHandoffHandle,
   fallbackNowMs: number,
+  savepoint: ReserveSavepointState | undefined,
 ): GuardrailEgressHoldHandle {
   const reservationId = result.reservationId;
   const allocations: readonly GuardrailBudgetAllocation[] = Object.freeze(
-    result.allocations.map((entry) => Object.freeze({ ...entry })),
+    result.allocations.map((entry) =>
+      Object.freeze({
+        scopeKind: entry.scopeKind,
+        scopeId: entry.scopeId,
+        metric: entry.metric,
+        windowKind: entry.windowKind,
+        windowKey: entry.windowKey,
+        amount: entry.amount,
+        cap: entry.cap,
+      }),
+    ),
   );
-  let currentStatus = result.status;
+  const windowDayKey = result.windowDayKey;
+  const windowMonthKey = result.windowMonthKey;
+  let currentStatus: GuardrailReservationStatus = result.status;
   let currentRevision = result.revision;
+  let savepointRolledBack: ReservationTransitionResult | null = null;
 
   return {
     reservationId,
@@ -677,8 +883,8 @@ function createHoldHandle(
       return currentRevision;
     },
     allocations,
-    windowDayKey: result.windowDayKey,
-    windowMonthKey: result.windowMonthKey,
+    windowDayKey,
+    windowMonthKey,
     alertHandoff,
     commit: () => alertHandoff.commit(),
     async settle(input, ledger) {
@@ -732,6 +938,33 @@ function createHoldHandle(
     },
     async rollback(input = {}, ledger) {
       alertHandoff.rollback();
+      const usingAdmissionLedger = ledger === undefined || ledger === admissionLedger;
+      if (usingAdmissionLedger) {
+        if (savepointRolledBack !== null) return savepointRolledBack;
+        if (currentStatus === 'held') {
+          if (savepoint === undefined || !savepoint.active) {
+            return { ok: false, reservationId, reasonCode: 'invalid_state' };
+          }
+          const rolled = await rollbackReserveSavepoint(savepoint);
+          if (!rolled) {
+            return { ok: false, reservationId, reasonCode: 'invalid_state' };
+          }
+          currentStatus = 'released';
+          const resultValue: ReservationTransitionResult = {
+            ok: true,
+            reservationId,
+            status: 'released',
+            revision: currentRevision,
+            replayed: false,
+            settledUsdMicros: null,
+            settledTokens: null,
+            windowDayKey,
+            windowMonthKey,
+          };
+          savepointRolledBack = resultValue;
+          return resultValue;
+        }
+      }
       const activeLedger = ledger ?? admissionLedger;
       const reason = input.reason ?? 'guardrail_egress_rollback';
       const releasedAtMs = input.releasedAtMs ?? fallbackNowMs;
@@ -771,6 +1004,19 @@ async function bestEffortRelease(
   } catch {
     // The caller will roll back the transaction; preserve the fail-closed result.
   }
+}
+
+async function abandonReservation(
+  transaction: GuardrailEgressTransaction,
+  reservationId: string,
+  nowMs: number,
+  savepoint: ReserveSavepointState | null,
+): Promise<void> {
+  if (savepoint?.active) {
+    const rolled = await rollbackReserveSavepoint(savepoint);
+    if (rolled) return;
+  }
+  await bestEffortRelease(transaction.ledger, reservationId, nowMs);
 }
 
 function compareText(left: string, right: string): number {
@@ -929,13 +1175,17 @@ export async function admitGuardrailEgress(
   const exclusions: GuardrailEgressCandidateExclusion[] = [];
   let eligible:
     | {
+        readonly candidateIndex: number;
         readonly candidate: GuardrailEgressCandidate;
         readonly policy: GuardrailPolicyResult;
         readonly retention: RetentionEligibility;
       }
     | undefined;
 
+  let candidateIndex = 0;
   for (const candidate of input.candidates) {
+    const currentCandidateIndex = candidateIndex;
+    candidateIndex += 1;
     const policy = evaluateGuardrailPolicy({
       scopes,
       context: input.context,
@@ -1024,7 +1274,7 @@ export async function admitGuardrailEgress(
       retention = eligibility;
     }
 
-    eligible = { candidate, policy, retention };
+    eligible = { candidateIndex: currentCandidateIndex, candidate, policy, retention };
     break;
   }
 
@@ -1039,6 +1289,9 @@ export async function admitGuardrailEgress(
 
   const budgetScopes = buildBudgetScopes(scopes, eligible.policy);
   const policyVersion = input.policyVersion ?? 1;
+  const openedSavepoint = await openReserveSavepoint(input.transaction);
+  if (openedSavepoint === 'failed') return unavailable('budget_ledger_unavailable');
+  const savepoint = openedSavepoint;
   let reserveResult: ReserveBudgetsResult;
   try {
     reserveResult = await input.transaction.ledger.reserveBudgets({
@@ -1055,61 +1308,110 @@ export async function admitGuardrailEgress(
       },
     });
   } catch (error) {
+    if (savepoint !== null) {
+      const rolled = await rollbackReserveSavepoint(savepoint);
+      if (!rolled) return unavailable('budget_ledger_unavailable');
+    }
     if (error instanceof GuardrailBudgetValidationError) return invalidInput(error.issues);
     return unavailable('budget_ledger_unavailable');
   }
 
-  if (!isPlainObject(reserveResult)) return unavailable('budget_ledger_unavailable');
+  if (!isPlainObject(reserveResult)) {
+    await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+    return unavailable('budget_ledger_unavailable');
+  }
 
   if (reserveResult.outcome === 'reserved') {
-    if (reserveResult.replayed && reserveResult.status !== 'held') {
-      return {
-        outcome: 'denied',
-        httpStatus: 409,
-        reasonCode: 'reservation_conflict',
-        exclusions: Object.freeze([...exclusions]),
-      };
+    const replayed = reserveResult.replayed;
+    if (typeof replayed !== 'boolean') {
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+      return unavailable('budget_ledger_unavailable');
+    }
+    const status = reserveResult.status;
+    if (replayed) {
+      const validReplayStatus =
+        status === 'held' ||
+        status === 'settled' ||
+        status === 'released' ||
+        status === 'unknown_retained' ||
+        status === 'denied';
+      if (!validReplayStatus) {
+        await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+        return unavailable('budget_ledger_unavailable');
+      }
+      if (status !== 'held') {
+        const released = await releaseReserveSavepoint(savepoint);
+        if (!released) {
+          await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+          return unavailable('budget_ledger_unavailable');
+        }
+        return {
+          outcome: 'denied',
+          httpStatus: 409,
+          reasonCode: 'reservation_conflict',
+          exclusions: Object.freeze([...exclusions]),
+        };
+      }
+    } else if (status !== 'held') {
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+      return unavailable('budget_ledger_unavailable');
     }
     const malformed =
       reserveResult.reservationId !== input.reservationId ||
       reserveResult.requestId !== input.requestId ||
       !isPositiveSafeInteger(reserveResult.revision) ||
-      typeof reserveResult.status !== 'string' ||
       typeof reserveResult.windowDayKey !== 'string' ||
+      !dayWindowKeyPattern.test(reserveResult.windowDayKey) ||
       typeof reserveResult.windowMonthKey !== 'string' ||
+      !monthWindowKeyPattern.test(reserveResult.windowMonthKey) ||
       !Array.isArray(reserveResult.allocations) ||
       !Array.isArray(reserveResult.alerts) ||
       !Array.isArray(reserveResult.insertedAlertKeys);
     if (malformed) {
-      await bestEffortRelease(input.transaction.ledger, input.reservationId, input.nowMs);
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+      return unavailable('budget_ledger_unavailable');
+    }
+    const allocations = projectAllocations(reserveResult.allocations);
+    if (allocations === null) {
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
       return unavailable('budget_ledger_unavailable');
     }
     const alertHandoff = createAlertHandoffHandle(
       reserveResult.alerts,
       reserveResult.insertedAlertKeys,
-      reserveResult.replayed,
+      replayed,
       input.onAlertHandoff,
     );
     if (alertHandoff === null) {
-      await bestEffortRelease(input.transaction.ledger, input.reservationId, input.nowMs);
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
       return unavailable('budget_ledger_unavailable');
     }
     const hold = createHoldHandle(
-      reserveResult,
+      {
+        reservationId: reserveResult.reservationId,
+        requestId: reserveResult.requestId,
+        status: 'held',
+        revision: reserveResult.revision,
+        allocations,
+        windowDayKey: reserveResult.windowDayKey,
+        windowMonthKey: reserveResult.windowMonthKey,
+      },
       input.transaction.ledger,
       alertHandoff,
       input.nowMs,
+      savepoint === null ? undefined : savepoint,
     );
     try {
       await registerAlertLifecycle(input.transaction, alertHandoff);
     } catch {
       alertHandoff.rollback();
-      await bestEffortRelease(input.transaction.ledger, input.reservationId, input.nowMs);
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
       return unavailable('budget_ledger_unavailable');
     }
     return {
       outcome: 'admitted',
       httpStatus: 200,
+      selectedCandidateIndex: eligible.candidateIndex,
       selected: selectedFor(eligible.candidate),
       policy: eligible.policy,
       retention: eligible.retention,
@@ -1122,6 +1424,7 @@ export async function admitGuardrailEgress(
   if (reserveResult.outcome === 'denied') {
     const budgetReasonCode = reserveResult.reasonCode;
     if (budgetReasonCode !== 'budget_exceeded' && budgetReasonCode !== 'reservation_conflict') {
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
       return unavailable('budget_ledger_unavailable');
     }
     const malformed =
@@ -1129,18 +1432,40 @@ export async function admitGuardrailEgress(
       typeof reserveResult.replayed !== 'boolean' ||
       !Array.isArray(reserveResult.alerts) ||
       !Array.isArray(reserveResult.insertedAlertKeys);
-    if (malformed) return unavailable('budget_ledger_unavailable');
+    if (malformed) {
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+      return unavailable('budget_ledger_unavailable');
+    }
+    let projectedBlocking: GuardrailBudgetBlockingScope | undefined;
+    if (budgetReasonCode === 'budget_exceeded') {
+      const projected = projectBlocking(reserveResult.blocking);
+      if (projected === null) {
+        await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+        return unavailable('budget_ledger_unavailable');
+      }
+      projectedBlocking = projected;
+    }
     const alertHandoff = createAlertHandoffHandle(
       reserveResult.alerts,
       reserveResult.insertedAlertKeys,
       reserveResult.replayed,
       input.onAlertHandoff,
     );
-    if (alertHandoff === null) return unavailable('budget_ledger_unavailable');
+    if (alertHandoff === null) {
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+      return unavailable('budget_ledger_unavailable');
+    }
     try {
       await registerAlertLifecycle(input.transaction, alertHandoff);
     } catch {
       alertHandoff.rollback();
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
+      return unavailable('budget_ledger_unavailable');
+    }
+    const released = await releaseReserveSavepoint(savepoint);
+    if (!released) {
+      alertHandoff.rollback();
+      await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
       return unavailable('budget_ledger_unavailable');
     }
     return {
@@ -1148,10 +1473,11 @@ export async function admitGuardrailEgress(
       httpStatus: budgetReasonCode === 'budget_exceeded' ? 429 : 409,
       reasonCode: budgetReasonCode,
       exclusions: Object.freeze([...exclusions]),
-      ...(reserveResult.blocking === undefined ? {} : { blocking: reserveResult.blocking }),
+      ...(projectedBlocking === undefined ? {} : { blocking: projectedBlocking }),
       alertHandoff,
     };
   }
 
+  await abandonReservation(input.transaction, input.reservationId, input.nowMs, savepoint);
   return unavailable('budget_ledger_unavailable');
 }
