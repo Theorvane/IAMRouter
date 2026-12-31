@@ -657,6 +657,130 @@ test('failed health-map SELECTs degrade to the account soft cooldown while norma
   }
 });
 
+for (const scenario of [
+  'transient probe failure',
+  'read-only until writable probe',
+  'account takeover',
+  'pair takeover',
+] as const) {
+  test(`soft cooldown survives unreadable writable health maps: ${scenario}`, async () => {
+    const f = await selfServiceFixture();
+    try {
+      const pair = scenario === 'pair takeover';
+      const transient = scenario === 'transient probe failure';
+      const start = 1_750_000_000_000;
+      let clock = start;
+      await f.addAccount({ accountId: 'pay' });
+      await f.addAccount({ accountId: 'good' });
+      await f.service.writeModel(actor, {
+        action: 'activate',
+        models: [model('p1', 'pay'), model('p2', 'pay'), model('h1', 'good')],
+      });
+      const route = (id: string, ...ids: string[]) => ({
+        id: `router/${id}`,
+        strategy: 'priority' as const,
+        maxAttempts: ids.length,
+        candidates: ids.map((modelId, priority) => ({ modelId, priority, weight: 1 })),
+      });
+      await f.service.saveRouters(actor, {
+        expectedGeneration: 0,
+        routers: [
+          route('initial', 'p1', 'h1'),
+          route('backup', 'h1'),
+          route('sibling', 'p2', 'h1'),
+          route('only', 'p2'),
+        ],
+      });
+      await f.exec(healthSql);
+      await f.exec(
+        'CREATE ROLE health_reader; GRANT SELECT ON model_health_state TO health_reader',
+      );
+      const principal = await f.principal('user:health-transition', ALLOW_ALL);
+      let mode: 'read-only' | 'probe-error' | 'writable' = transient ? 'writable' : 'read-only';
+      let readable = !transient;
+      const connection: SelfServiceRuntimePorts['connection'] = {
+        transaction: (callback) => f.connection.transaction(callback),
+        query: (sql, params) => {
+          if (sql.includes("has_table_privilege(current_user, 'model_health_state'")) {
+            if (mode === 'probe-error') return Promise.reject(new Error('probe failed'));
+            if (mode === 'read-only') {
+              return f.connection.transaction(async (tx) => {
+                await tx.exec('SET LOCAL ROLE health_reader');
+                return tx.query(sql, params);
+              });
+            }
+          }
+          if (!readable && /^\s*SELECT/iu.test(sql) && sql.includes('FROM model_health_state'))
+            return Promise.reject(new Error('health map SELECT failed'));
+          return f.connection.query(sql, params);
+        },
+      };
+      const calls: string[] = [];
+      const runtime = runtimeFor(
+        f,
+        (id) => {
+          calls.push(id);
+          if (clock === start && id === 'p1')
+            return pair
+              ? { status: 404, body: JSON.stringify({ detail: 'Not Found' }) }
+              : paymentRequired;
+          return { body: okCompletion(id) };
+        },
+        { now: () => clock, connection },
+      );
+      const first = await chat(runtime, principal, 'router/initial');
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.deepEqual(calls.splice(0), ['p1', 'h1']);
+      assert.deepEqual(
+        (
+          await f.connection.query(
+            "SELECT http_status, cooldown_until_ms::text AS expiry FROM model_health_state WHERE account_id='pay'",
+            [],
+          )
+        ).rows,
+        transient ? [{ http_status: 402, expiry: String(start + 30_000) }] : [],
+      );
+
+      if (transient) {
+        clock = start + 100;
+        mode = 'probe-error';
+        assert.equal((await chat(runtime, principal, 'router/backup')).status, 200);
+        assert.deepEqual(calls.splice(0), ['h1']);
+      }
+      mode = 'writable';
+      readable = false;
+      const mixed = pair ? 'router/initial' : 'router/sibling';
+      for (const elapsed of [101, 29_999]) {
+        clock = start + elapsed;
+        const cooled = await chat(runtime, principal, mixed);
+        assert.equal(cooled.status, 200, JSON.stringify(cooled.body));
+        assert.deepEqual(calls.splice(0), ['h1']);
+        if (!pair) {
+          const blocked = await chat(runtime, principal, 'router/only');
+          assert.equal(blocked.status, 403, JSON.stringify(blocked.body));
+          assert.deepEqual(calls, []);
+          assert.deepEqual(
+            (
+              await f.connection.query(
+                "SELECT model_id FROM self_service_attempt_liabilities WHERE provider_id='pay'",
+                [],
+              )
+            ).rows,
+            [{ model_id: 'p1' }],
+          );
+        }
+      }
+      if (scenario === 'account takeover' || pair) readable = true;
+      else clock = start + 30_000;
+      const recovered = await chat(runtime, principal, mixed);
+      assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+      assert.deepEqual(calls, [pair ? 'p1' : 'p2']);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
 test('degraded durable health writes still skip siblings in-route and use the account soft cooldown across requests, recovering after expiry', async () => {
   const f = await selfServiceFixture();
   try {

@@ -2379,14 +2379,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (!probing) {
         healthMode = await probeHealthMode();
         durableHealth = healthMode === 'read-write';
-        if (durableHealth) {
-          if (!durableHealthObserved) {
-            softCooldowns.clearAll();
-            durableHealthObserved = true;
-          }
-        } else {
-          durableHealthObserved = false;
-        }
+        if (!durableHealth) durableHealthObserved = false;
         if (healthMode !== 'unavailable') {
           try {
             healthMap = await healthStore.getHealthMap([
@@ -2397,6 +2390,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             healthMapUnreadable = true;
           }
           if (healthMap) {
+            if (durableHealth && !durableHealthObserved) {
+              softCooldowns.clearAll();
+              durableHealthObserved = true;
+            }
             for (const record of healthMap.values())
               softCooldowns.reconcileDurableAccount(record.accountId, record);
             for (const model of capable) {
