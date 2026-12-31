@@ -49,7 +49,7 @@ When configured:
 - `GET /management/v1/usage` (query <= 2 KiB, printable ASCII; existing usage parameter allowlist)
 - `GET /management/v1/audit` (query <= 2 KiB, printable ASCII; existing audit parameter allowlist)
 - `POST /management/v1/routing-configurations/read` (JSON <= 4 KiB)
-- `POST /management/v1/proxy-tokens` (JSON <= 4 KiB; opt-in writer; exact `{principalId, expiresAt}` where expiresAt is a nonnegative safe integer epoch millisecond or literal `"never"`; 201 remains exactly `{credentialId, token}`)
+- `POST /management/v1/proxy-tokens` (JSON <= 4 KiB; opt-in writer; exact `{principalId, expiresAt}` where expiresAt is a nonnegative safe integer epoch millisecond or literal `"never"`; repeated decoded JSON property names including unicode escapes reject 400 before dispatch; 201 remains exactly `{credentialId, token}`)
 - `POST /management/v1/proxy-tokens/revoke` (JSON <= 4 KiB; opt-in writer; ID-only and unchanged for indefinite tokens)
 - `GET /management/v1/proxy-tokens/list` (no query; returns `expiresAt: null` only for explicit `never_expires = true` rows, never coerced to 0; revoked wins, then finite expiry <= now, otherwise active)
 - `POST /management/v1/routing-configurations/create` (JSON <= 256 KiB; opt-in writer)

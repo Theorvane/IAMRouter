@@ -522,6 +522,33 @@ test('authenticated empty body rejects before management', async () => {
   );
   assert.deepEqual(f.calls, ['authenticate']);
 });
+test('issue route rejects duplicate decoded JSON keys after unicode escape before dispatch', async () => {
+  const cases = [
+    '{"principalId":"target","expiresAt":10000,"expiresAt":"never"}',
+    '{"principalId":"target","expiresAt":"never","expiresAt":10000}',
+    '{"principalId":"target","principalId":"other","expiresAt":10000}',
+    '{"principalId":"target","expiresAt":10000,"\\u0070rincipalId":"other"}',
+    '{"principalId":"target","expiresAt":10000,"\\u0065xpiresAt":"never"}',
+  ];
+  for (const raw of cases) {
+    const f = fixture();
+    const response = await f.handler(
+      new Request('http://localhost/management/v1/proxy-tokens', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer opaque-SSO-token',
+          'content-type': 'application/json',
+        },
+        body: raw,
+      }),
+    );
+    await checkError(response, 400, 'invalid_request');
+    assert.deepEqual(f.calls, ['authenticate']);
+    assert.deepEqual(f.inputs, []);
+    assert.deepEqual(f.events, []);
+  }
+});
+
 test('cancellation during a stalled body read cancels the stream without mutation', async () => {
   let resolveRead!: () => void;
   const readStarted = new Promise<void>((resolve) => {

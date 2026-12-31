@@ -228,7 +228,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     | { readonly state: 'error'; readonly status: number };
   type Settled =
     | { readonly state: 'idle' }
-    | { readonly state: 'ready'; readonly data: unknown }
+    | { readonly state: 'ready'; readonly data: unknown; readonly status?: number }
     | {
         readonly state: 'error';
         readonly status: number;
@@ -580,6 +580,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (value === undefined) return tr('common.unknown', 'Unknown');
     return `${new Date(value).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
   }
+  function parseExpiry(v: string): number | undefined {
+    if (v.trim() !== v) return;
+    if (/^(?:0|[1-9][0-9]*)$/u.test(v)) {
+      const n = Number(v);
+      return Number.isSafeInteger(n) ? n : undefined;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(v)) return;
+    const n = Date.parse(v);
+    if (!Number.isSafeInteger(n) || n < 0) return;
+    const c = v.length === 20 ? `${v.slice(0, -1)}.000Z` : v;
+    return new Date(n).toISOString() === c ? n : undefined;
+  }
   /** Sum validated decimal strings per currency without floating-point money. */
   function moneyTotals(rows: readonly Json[], key: 'estimatedCost' | 'upstreamBilledCost'): string {
     const totals = new Map<string, { units: bigint; scale: number }>();
@@ -774,7 +786,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           : { state: 'idle' };
       }
       const data = await response.json();
-      return started === epoch ? { state: 'ready', data } : { state: 'idle' };
+      return started === epoch
+        ? { state: 'ready', data, status: response.status }
+        : { state: 'idle' };
     } catch {
       return started === epoch ? { state: 'error', status: 503 } : { state: 'idle' };
     }
@@ -6901,19 +6915,18 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       lifetime.append(option);
     }
     lifetime.value = '7d';
-    const days = input('', tr('tokens.daysPlaceholder', 'days'), 'number');
-    days.setAttribute('min', '1');
-    days.setAttribute('max', '90');
+    const customExpiry = input('', tr('tokens.expiryMsLabel', 'Custom expiry'));
+    customExpiry.disabled = true;
+    lifetime.addEventListener('change', () => {
+      customExpiry.disabled = lifetime.value !== 'custom';
+      if (customExpiry.disabled) customExpiry.value = '';
+    });
     const issueForm = el(
       'form',
       'dash-form',
       field(tr('tokens.targetPrincipalLabel', 'Target principal ID'), principal),
       field(tr('tokens.lifetimeLabel', 'Lifetime'), lifetime),
-      field(
-        tr('tokens.lifetimeDaysLabel', 'Custom days'),
-        days,
-        tr('tokens.lifetimeHint', '30d human / 90d service caps; Never expires needs revoke.'),
-      ),
+      field(tr('tokens.expiryMsLabel', 'Custom expiry'), customExpiry),
       text('button', 'inline-switch-btn', tr('tokens.reviewIssuance', 'Review issuance')),
     );
     issueForm.addEventListener('submit', (event) => {
@@ -6922,8 +6935,9 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       const selected = lifetime.value ?? '7d';
       let expiresAt: number | 'never' | undefined;
       if (selected === 'never') expiresAt = 'never';
+      else if (selected === 'custom') expiresAt = parseExpiry(customExpiry.value ?? '');
       else {
-        const count = Number(selected === 'custom' ? days.value : selected.replace(/d$/u, ''));
+        const count = Number(selected.replace(/d$/u, ''));
         if (Number.isInteger(count) && count >= 1 && count <= 90)
           expiresAt = env.now() + count * 86_400_000;
       }
@@ -6945,18 +6959,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           text(
             'p',
             'dash-confirm-text',
-            pendingIssue.expiresAt === 'never'
-              ? tr('tokens.issueConfirmNeverText', 'No expiry: valid until manually revoked.', {
-                  principalId: pendingIssue.principalId,
-                })
-              : tr(
-                  'tokens.issueConfirmText',
-                  'Issue a proxy token for {{principalId}}, expiring {{expiresAt}}.',
-                  {
-                    principalId: pendingIssue.principalId,
-                    expiresAt: utc(pendingIssue.expiresAt),
-                  },
-                ),
+            `${tr('tokens.issueConfirmText', '{{principalId}} expires {{expiresAt}}.', {
+              principalId: pendingIssue.principalId,
+              expiresAt:
+                pendingIssue.expiresAt === 'never'
+                  ? tr('tokens.neverShort', 'Never')
+                  : `${utc(pendingIssue.expiresAt)} (${pendingIssue.expiresAt} ms)`,
+            })}${pendingIssue.expiresAt === 'never' ? ` ${tr('tokens.neverWarning', 'Valid until manually revoked.')}` : ''}`,
           ),
           el(
             'div',
@@ -6973,9 +6982,20 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                 if (pendingIssue === body) pendingIssue = undefined;
                 if (result.state === 'ready') {
                   const data = obj(result.data);
-                  const credentialId = str(data?.credentialId);
-                  const token = str(data?.token);
-                  if (credentialId && started !== secretEpoch) {
+                  const ok =
+                    result.status === 201 &&
+                    data !== undefined &&
+                    Object.keys(data).length === 2 &&
+                    Object.hasOwn(data, 'credentialId') &&
+                    Object.hasOwn(data, 'token');
+                  const credentialId = ok ? str(data?.credentialId) : undefined;
+                  const token = credentialId ? str(data?.token) : undefined;
+                  if (!credentialId || !token)
+                    tokenNotice = {
+                      tone: 'error',
+                      text: tr('tokens.unexpectedTokenResponse', 'Issuance outcome unknown.'),
+                    };
+                  else if (started !== secretEpoch) {
                     tokenNotice = {
                       tone: 'info',
                       text: tr(
@@ -6984,14 +7004,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                         { credentialId },
                       ),
                     };
-                  } else if (credentialId && token) {
+                  } else {
                     issuedSecret = { credentialId, token, expiresAt: body.expiresAt };
                     tokenNotice = undefined;
-                  } else
-                    tokenNotice = {
-                      tone: 'error',
-                      text: tr('tokens.unexpectedTokenResponse', 'Unexpected issuance response.'),
-                    };
+                  }
                 } else
                   tokenNotice = {
                     tone: 'error',

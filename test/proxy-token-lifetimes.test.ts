@@ -18,6 +18,7 @@ import { createPostgresSsoTokenManagementService } from '../src/gateway/postgres
 import { createPostgresTokenManagementService } from '../src/gateway/postgres-token-management-service.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
 import { createSsoManagementHandler } from '../src/gateway/sso-management-http.ts';
+import { InvalidTokenManagementInput } from '../src/gateway/token-management.ts';
 import { loadPostgresMigrationSources } from '../src/storage/postgres-migration-sources.ts';
 import {
   applyPostgresMigrations,
@@ -432,7 +433,7 @@ test('missing target, non-array rows and query rejection wrapping InvalidTokenMa
       client: {
         query: (sql, params) =>
           ownerQuery(sql)
-            ? Promise.reject(new InvalidTokenManagementInputError())
+            ? Promise.reject(new InvalidTokenManagementInput())
             : f.client.query(sql, params),
       },
     });
@@ -460,13 +461,6 @@ test('missing target, non-array rows and query rejection wrapping InvalidTokenMa
     await f.db.close();
   }
 });
-class InvalidTokenManagementInputError extends Error {
-  constructor() {
-    super('Invalid token management input');
-    this.name = 'InvalidTokenManagementInput';
-  }
-}
-
 test('built-in issue/list/revoke expose null only for explicit never rows and refresh safely', async () => {
   const db = new PGlite();
   try {

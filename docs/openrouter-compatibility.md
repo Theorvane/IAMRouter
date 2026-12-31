@@ -1310,7 +1310,7 @@ The #452 advisory-header regression is corrected: header-only X-Session-Id is va
 
 ## Output modality list extension (#472)
 
-Compatible model discovery accepts only omitted default text, explicit standalone text, or standalone all for output_modalities; combined text,image lists reject before catalog reads, retaining cross-filter conjunction, search/order/paging, current IAM and required audit. Public and installed OpenRouter/OpenAI SDK cases cover standalone all, continuation retention and fresh Deny. Local bounds/duplicate rejection remain stricter than the upstream plain-string schema; broader discovery queries and full discovery remain open. See [plan](plans/472-model-output-filters.md) and [contract](../contracts/model-output-filters.md). Existing three source pins are unchanged.
+Compatible model discovery distinguishes ordinary list and count defaults: ordinary list omits output_modalities with no implicit modality filter, while count defaults omitted output_modalities to text; explicit standalone text or standalone all are accepted on both, and combined text,image lists reject before catalog reads, retaining cross-filter conjunction, search/order/paging, current IAM and required audit. Public and installed OpenRouter/OpenAI SDK cases cover standalone all, continuation retention and fresh Deny. Local bounds/duplicate rejection remain stricter than the upstream plain-string schema; broader discovery queries and full discovery remain open. See [plan](plans/472-model-output-filters.md) and [contract](../contracts/model-output-filters.md). Existing three source pins are unchanged.
 
 ## All-member input and parameter filters (#474)
 

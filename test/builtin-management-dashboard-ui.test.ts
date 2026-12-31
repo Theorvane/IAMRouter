@@ -304,6 +304,10 @@ for (const locale of ['en', 'ko'] as const) {
           status: 201,
           body: { credentialId: 'never-cred', token: 'ogp_never_secret' },
         }),
+        '/management/v1/proxy-tokens/revoke': () => ({
+          status: 200,
+          body: { revoked: true },
+        }),
       },
       { tokenWrites: true, overview: true },
       i18n,
@@ -341,11 +345,11 @@ for (const locale of ['en', 'ko'] as const) {
       'review snapshot hides editable issuance fields',
     );
     const warning = controller.translateDynamic(
-      'tokens.issueConfirmNeverText',
-      'Valid until manually revoked',
-      { principalId: 'service:ci' },
+      'tokens.neverWarning',
+      'Valid until manually revoked.',
     );
-    assert.match(content(h.root), new RegExp(warning.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'));
+    assert.ok(content(h.root).includes('service:ci'));
+    assert.ok(content(h.root).includes(warning));
     assert.equal(
       h.calls.some((call) => call.path === '/management/v1/proxy-tokens'),
       false,
@@ -360,6 +364,272 @@ for (const locale of ['en', 'ko'] as const) {
     assert.doesNotMatch(content(h.root), /Unknown|unknown/);
     assert.match(content(h.root), /never-cred/);
     assert.match(content(h.root), /revoked/);
+    // Both mutations refresh inventory: revoke now triggers another list read.
+    const revokeInput = all(h.root).find(
+      (node) =>
+        node.tag === 'input' &&
+        node.attributes.placeholder ===
+          controller.translateDynamic('tokens.credentialIdPlaceholder', 'credential ID'),
+    );
+    assert.ok(revokeInput);
+    revokeInput.value = 'never-cred';
+    const reviewRevokeLabel = controller.translateDynamic(
+      'tokens.reviewRevocation',
+      'Review revocation',
+    );
+    all(h.root)
+      .find((node) => node.tag === 'form' && content(node).includes(reviewRevokeLabel))
+      ?.fire('submit');
+    byText(
+      h.root,
+      'button',
+      controller.translateDynamic('tokens.confirmRevocation', 'Confirm revocation'),
+    ).fire('click');
+    await flush();
+    assert.equal(listCalls, 3, 'inventory refreshes after revocation');
+    assert.match(content(h.root), /revoked/);
+  });
+}
+
+for (const locale of ['en', 'ko'] as const) {
+  test(`dashboard ${locale} custom UTC/Unix-ms review, invalid/out-of-cap and preset switch`, async () => {
+    const controller = createI18n({ initialLocale: locale });
+    const i18n = {
+      getLocale: () => controller.getLocale(),
+      setLocale: (next: 'en' | 'ko') => controller.setLocale(next),
+      t: (key: string, fallback: string, vars?: Record<string, string | number>) =>
+        controller.translateDynamic(key, fallback, vars),
+      translateErrorCode: (code: string | undefined) => controller.translateErrorCode(code),
+      subscribe: (fn: (next: 'en' | 'ko') => void) => controller.subscribe(fn),
+    };
+    const reviewLabel = controller.translateDynamic('tokens.reviewIssuance', 'Review issuance');
+    const confirmLabel = controller.translateDynamic('tokens.confirmIssuance', 'Confirm issuance');
+    const lifetimeLabel = controller.translateDynamic('tokens.lifetimeLabel', 'Lifetime');
+    const customLabel = controller.translateDynamic('tokens.expiryMsLabel', 'Custom expiry');
+    const setup = (mode: 'exact' | 'invalid' | 'out-of-cap' | 'switch') => {
+      const issueCalls: unknown[] = [];
+      const h = harness(
+        {
+          ...baseRoutes,
+          '/management/v1/proxy-tokens/list': () => ({
+            status: 200,
+            body: { object: 'list', scope: 'all', data: [] },
+          }),
+          '/management/v1/proxy-tokens': (body) => {
+            issueCalls.push(body);
+            if (mode === 'out-of-cap') return { status: 400 };
+            return {
+              status: 201,
+              body: { credentialId: 'custom-cred', token: 'ogp_custom_secret' },
+            };
+          },
+        },
+        { tokenWrites: true, overview: true },
+        i18n,
+      );
+      h.dashboard.open(h.session);
+      return { h, issueCalls };
+    };
+    const fieldInput = (root: FakeNode, placeholder: string) =>
+      all(root).find((node) => node.tag === 'input' && node.attributes.placeholder === placeholder);
+
+    // Exact ISO and exact Unix-ms review both preserve reviewed milliseconds.
+    for (const [input, expected] of [
+      ['2027-01-02T03:04:05.678Z', Date.UTC(2027, 0, 2, 3, 4, 5, 678)],
+      [String(Date.UTC(2028, 4, 6, 7, 8, 9, 10)), Date.UTC(2028, 4, 6, 7, 8, 9, 10)],
+    ] as const) {
+      const { h, issueCalls } = setup('exact');
+      await flush();
+      nav(h.root, 'tokens').fire('click');
+      await flush();
+      const select = all(h.root).find((node) => node.tag === 'select');
+      assert.ok(select);
+      assert.equal(select.value, '7d');
+      const custom = fieldInput(h.root, customLabel);
+      assert.ok(custom);
+      assert.equal(custom.disabled, true, 'custom field stays disabled unless Custom is selected');
+      select.value = 'custom';
+      select.fire('change');
+      assert.equal(custom.disabled, false);
+      const principal = all(h.root).find(
+        (node) =>
+          node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+      );
+      assert.ok(principal);
+      principal.value = 'service:ci';
+      custom.value = input;
+      all(h.root)
+        .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+        ?.fire('submit');
+      assert.equal(issueCalls.length, 0);
+      assert.ok(content(h.root).includes(`(${expected} ms)`));
+      byText(h.root, 'button', confirmLabel).fire('click');
+      await flush();
+      assert.deepEqual(issueCalls, [{ principalId: 'service:ci', expiresAt: expected }]);
+      h.dashboard.close();
+    }
+
+    // Invalid UTC date never reviews or dispatches.
+    {
+      const { h, issueCalls } = setup('invalid');
+      await flush();
+      nav(h.root, 'tokens').fire('click');
+      await flush();
+      const select = all(h.root).find((node) => node.tag === 'select');
+      assert.ok(select);
+      select.value = 'custom';
+      select.fire('change');
+      const custom = fieldInput(h.root, customLabel);
+      assert.ok(custom);
+      custom.value = '2027-02-30T00:00:00Z';
+      const principal = all(h.root).find(
+        (node) =>
+          node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+      );
+      assert.ok(principal);
+      principal.value = 'service:ci';
+      all(h.root)
+        .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+        ?.fire('submit');
+      assert.equal(issueCalls.length, 0);
+      assert.equal(
+        all(h.root).some((node) => node.tag === 'button' && node.textContent === confirmLabel),
+        false,
+      );
+      h.dashboard.close();
+    }
+
+    // Out-of-cap exact UTC reaches the server once and surfaces rejection without reveal.
+    {
+      const { h, issueCalls } = setup('out-of-cap');
+      await flush();
+      nav(h.root, 'tokens').fire('click');
+      await flush();
+      const select = all(h.root).find((node) => node.tag === 'select');
+      assert.ok(select);
+      select.value = 'custom';
+      select.fire('change');
+      const custom = fieldInput(h.root, customLabel);
+      assert.ok(custom);
+      custom.value = '2030-01-01T00:00:00Z';
+      const principal = all(h.root).find(
+        (node) =>
+          node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+      );
+      assert.ok(principal);
+      principal.value = 'service:ci';
+      all(h.root)
+        .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+        ?.fire('submit');
+      byText(h.root, 'button', confirmLabel).fire('click');
+      await flush();
+      assert.deepEqual(issueCalls, [
+        { principalId: 'service:ci', expiresAt: Date.UTC(2030, 0, 1) },
+      ]);
+      assert.doesNotMatch(content(h.root), /ogp_custom_secret|custom-cred/);
+      h.dashboard.close();
+    }
+
+    // Switching back to a preset clears and disables custom input and uses the preset instant.
+    {
+      const { h, issueCalls } = setup('switch');
+      await flush();
+      nav(h.root, 'tokens').fire('click');
+      await flush();
+      const select = all(h.root).find((node) => node.tag === 'select');
+      assert.ok(select);
+      select.value = 'custom';
+      select.fire('change');
+      const custom = fieldInput(h.root, customLabel);
+      assert.ok(custom);
+      custom.value = '2027-01-02T03:04:05.678Z';
+      select.value = '1d';
+      select.fire('change');
+      assert.equal(custom.disabled, true);
+      assert.equal(custom.value, '');
+      const principal = all(h.root).find(
+        (node) =>
+          node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+      );
+      assert.ok(principal);
+      principal.value = 'service:ci';
+      all(h.root)
+        .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+        ?.fire('submit');
+      byText(h.root, 'button', confirmLabel).fire('click');
+      await flush();
+      assert.deepEqual(issueCalls, [
+        { principalId: 'service:ci', expiresAt: Date.UTC(2026, 11, 12) + 86_400_000 },
+      ]);
+      h.dashboard.close();
+    }
+  });
+}
+
+for (const locale of ['en', 'ko'] as const) {
+  test(`dashboard ${locale} rejects malformed issuance successes as uncertain without reveal`, async () => {
+    const controller = createI18n({ initialLocale: locale });
+    const i18n = {
+      getLocale: () => controller.getLocale(),
+      setLocale: (next: 'en' | 'ko') => controller.setLocale(next),
+      t: (key: string, fallback: string, vars?: Record<string, string | number>) =>
+        controller.translateDynamic(key, fallback, vars),
+      translateErrorCode: (code: string | undefined) => controller.translateErrorCode(code),
+      subscribe: (fn: (next: 'en' | 'ko') => void) => controller.subscribe(fn),
+    };
+    const reviewLabel = controller.translateDynamic('tokens.reviewIssuance', 'Review issuance');
+    const confirmLabel = controller.translateDynamic('tokens.confirmIssuance', 'Confirm issuance');
+    const uncertain = controller.translateDynamic(
+      'tokens.unexpectedTokenResponse',
+      'Issuance outcome unknown.',
+    );
+    for (const reply of [
+      {
+        status: 200,
+        body: { credentialId: 'cred-200', token: 'ogp_200_secret', extra: 'private' },
+      },
+      {
+        status: 201,
+        body: { credentialId: 'cred-extra', token: 'ogp_extra_secret', extra: 'private' },
+      },
+      { status: 201, body: { credentialId: 'cred-missing-token' } },
+    ]) {
+      const h = harness(
+        {
+          ...baseRoutes,
+          '/management/v1/proxy-tokens/list': () => ({
+            status: 200,
+            body: { object: 'list', scope: 'all', data: [] },
+          }),
+          '/management/v1/proxy-tokens': () => reply,
+        },
+        { tokenWrites: true, overview: true },
+        i18n,
+      );
+      h.dashboard.open(h.session);
+      await flush();
+      nav(h.root, 'tokens').fire('click');
+      await flush();
+      const principal = all(h.root).find(
+        (node) =>
+          node.tag === 'input' && (node.attributes.placeholder ?? '').includes('service:ci'),
+      );
+      assert.ok(principal);
+      principal.value = 'service:ci';
+      all(h.root)
+        .find((node) => node.tag === 'form' && content(node).includes(reviewLabel))
+        ?.fire('submit');
+      byText(h.root, 'button', confirmLabel).fire('click');
+      await flush();
+      assert.equal(
+        h.calls.filter((call) => call.path === '/management/v1/proxy-tokens').length,
+        1,
+        'malformed success never auto-retries',
+      );
+      assert.doesNotMatch(content(h.root), /ogp_200_secret|ogp_extra_secret|cred-200|cred-extra/);
+      assert.ok(content(h.root).includes(uncertain));
+      h.dashboard.close();
+    }
   });
 }
 

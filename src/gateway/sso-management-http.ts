@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { SsoManagementUnauthenticated } from '../identity/postgres-sso-human-authentication.ts';
 import { type ClientErrorCode, createClientErrorResponse } from './client-errors.ts';
+import { hasDuplicateJsonObjectKeys } from './json-duplicate-keys.ts';
 import { createNodeRequestServer } from './node-request-server.ts';
 import {
   InvalidTokenManagementInput,
@@ -126,6 +127,13 @@ async function readBody(request: Request): Promise<unknown> {
     if (!complete || expired()) return undefined;
     text += decoder.decode();
     parsed = JSON.parse(text) as unknown;
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      hasDuplicateJsonObjectKeys(text)
+    )
+      parsed = undefined;
   } catch {
     parsed = undefined;
   } finally {

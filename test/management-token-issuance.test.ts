@@ -135,6 +135,40 @@ test('panel presets default to 7 days and Never requires an explicit warning bef
   panel.dispose();
 });
 
+test('panel review snapshot is immutable, detached edits cannot change payload', async () => {
+  const root = new Element();
+  let sent: unknown;
+  const panel = mountTokenIssuancePanel(root, async (_path, init) => {
+    sent = JSON.parse(String(init.body));
+    return issued();
+  });
+  const principalInput = nodes(root).filter((n) => n.tag === 'input')[0];
+  const expiryInput = nodes(root).filter((n) => n.tag === 'input')[1];
+  const select = nodes(root).find((n) => n.tag === 'select');
+  assert.ok(principalInput);
+  assert.ok(expiryInput);
+  assert.ok(select);
+  principalInput.value = 'reviewed-principal';
+  expiryInput.value = '2028-02-29T12:34:56.123Z';
+  select.value = 'custom';
+  button(root, 'Review issuance').listeners.click?.();
+  assert.equal(
+    nodes(root).some((n) => n.tag === 'input' || n.tag === 'select'),
+    false,
+    'review removes editable controls',
+  );
+  principalInput.value = 'mutated-later';
+  expiryInput.value = '1';
+  select.value = 'never';
+  button(root, 'Confirm issuance').listeners.click?.();
+  await tick();
+  assert.deepEqual(sent, {
+    principalId: 'reviewed-principal',
+    expiresAt: Date.UTC(2028, 1, 29, 12, 34, 56, 123),
+  });
+  panel.dispose();
+});
+
 test('input validation matches opaque Unicode IDs and safe millisecond expiry, no invalid calls', async () => {
   for (const id of ['', '\0', '\ud800', 'a'.repeat(257)]) {
     assert.equal(validIssuance(id, 0), false);
