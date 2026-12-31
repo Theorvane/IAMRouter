@@ -57,3 +57,7 @@
   3. Run targeted and full validation, commit with required DCO/Assisted-by trailers, push non-force, open draft PR to `main`.
 - Risks and rollback or recovery: listing is read-only and feature-gated; rollback is source revert only. Existing embedding execution, tables, flags and chat behavior remain unchanged. The main risk is missing deferred shared runtime/i18n/contract folds behind active #1303/#1298, listed explicitly for follow-up.
 - Verification evidence to include in the pull request: red/green targeted test output, `no-store` fallback coverage, zero provider/usage assertions, UI text/selector checks, validation command results, exact changed-file list, head SHA and draft PR URL.
+
+## Deferred UI/i18n cleanup (item 2026)
+
+The disjoint Option A deferred UI/i18n cleanup landed separately on `chore/option-a-deferred-ui-i18n-cleanup` from `0562d932af907f8b1e92cef0135bbc3b72f66194`: `src/management/builtin-management-dashboard.ts` drops the obsolete input/output modality filter state, choices, predicates, detail fields, column and controls while retaining supported parameters; the seven obsolete `models.*` keys were removed from both dictionaries; the embedding catalog and loaded-binding selector copy moved into EN/KO i18n dictionaries; and obsolete `allowUnclassified` fixtures were cleared. After PR 3A, only the `EMBEDDING_ALIAS` reservation in `src/gateway/self-service-runtime.ts` and the 4 shared contract-document lines remain as Option A follow-ups.

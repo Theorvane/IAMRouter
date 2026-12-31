@@ -357,6 +357,50 @@ test('a late issuance result seen from another view leaves the credential ID for
   assert.match(content(h.root), /cred-late/);
 });
 
+test('Models retains supported parameters while removing legacy modality filters, column, and detail fields', async () => {
+  const model = {
+    id: 'vision/chat',
+    name: 'Vision Chat',
+    context_length: 128000,
+    architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+    supported_parameters: ['tools', 'temperature'],
+    pricing: { prompt: '0.000001', completion: '0.000002' },
+  };
+  const h = harness({
+    ...baseRoutes,
+    '/management/v1/models': { status: 200, body: { object: 'list', data: [model] } },
+    '/management/v1/models/vision%2Fchat': { status: 200, body: model },
+  });
+  h.dashboard.open(h.session);
+  await flush();
+  nav(h.root, 'models').fire('click');
+  await flush();
+  const visible = content(h.root);
+  assert.match(visible, /Supported parameter/);
+  assert.doesNotMatch(
+    visible,
+    /Input modality|Output modality|Any input modality|Any output modality|Modalities/u,
+  );
+  assert.doesNotMatch(visible, /text\+image|text → text/u);
+  const headers = all(h.root)
+    .filter((node) => node.tag === 'th')
+    .map((node) => node.textContent);
+  assert.deepEqual(headers, [
+    'Alias',
+    'Name',
+    'Route settings',
+    'Context',
+    'Base price in / out',
+    'Health',
+  ]);
+  byText(h.root, 'button', 'vision/chat').fire('click');
+  await flush();
+  const detail = content(h.root);
+  assert.match(detail, /Supported parameters/);
+  assert.match(detail, /tools, temperature/);
+  assert.doesNotMatch(detail, /Input modalities|Output modalities|text, image/u);
+});
+
 test('Providers shows Observed quota separate from configured limits using the authenticated read API', async () => {
   const h = harness(
     {

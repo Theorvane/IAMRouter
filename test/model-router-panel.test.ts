@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInThisContext } from 'node:vm';
+import { DICTIONARIES } from '../src/management/i18n/index.ts';
 import { mountModelRouterPanel as source } from '../src/management/model-router-panel.ts';
 import { PROVIDER_CATALOG } from '../src/providers/provider-catalog.ts';
 import { all, FakeNode } from './helpers/management-dashboard-dom.ts';
@@ -215,6 +216,86 @@ test('129 persisted embedding bindings preserve paged Models controls and Routin
   assert.equal(r.has('Embedding route candidates'), true);
   await r.press('Save embedding routing');
   assert.equal(r.writes('router-models/save').at(-1)?.action, 'embedding-routing');
+});
+
+test('embedding catalog and loaded-binding selector copy follow the active locale', async () => {
+  const embeddings = {
+    available: true,
+    models: [
+      {
+        accountId: 'openai',
+        enabled: true,
+        upstreamModelId: 'text-embedding-3-small',
+        family: 'text-embedding-3-small',
+        dimensions: 1536,
+        execution: {
+          liveEndpoint: '/v1/embeddings',
+          canActivate: true,
+          requiresConfirmation: false,
+          routingEligibility: 'eligible',
+        },
+      },
+    ],
+    routing: {
+      generation: 0,
+      candidates: [],
+      maxAttempts: 1,
+      totalTimeoutMs: 10000,
+      liabilityCeilingUsd: '0.1',
+    },
+  };
+  const copy = {
+    en: {
+      catalog: 'Catalog: GET /v1/embeddings/models · Execution: POST /v1/embeddings',
+      hint: 'Selecting a loaded binding appends it; manual entry remains available.',
+      select: 'Select a loaded binding',
+    },
+    ko: {
+      catalog: '카탈로그: GET /v1/embeddings/models · 실행: POST /v1/embeddings',
+      hint: '불러온 바인딩을 선택하면 추가됩니다. 직접 입력도 가능합니다.',
+      select: '불러온 바인딩 선택',
+    },
+  } as const;
+  for (const locale of ['en', 'ko'] as const) {
+    const other = locale === 'en' ? 'ko' : 'en';
+    const models = panel('models', { locale, embeddings });
+    await settle();
+    assert.ok(models.text().includes(copy[locale].catalog), `${locale} models catalog copy`);
+    assert.equal(models.text().includes(copy[other].catalog), false);
+    assert.equal(models.text().includes(copy[locale].hint), false);
+    assert.equal(models.text().includes(copy[locale].select), false);
+    assert.ok(
+      models.requestedTranslations.includes('models.embedding.catalogEndpoints'),
+      `${locale} models uses the catalog dictionary key`,
+    );
+    assert.equal(
+      models.requestedTranslations.includes('models.embedding.loadedBindingHint'),
+      false,
+    );
+    assert.equal(
+      models.requestedTranslations.includes('models.embedding.selectLoadedBinding'),
+      false,
+    );
+    models.controller.dispose();
+
+    const routing = panel('routing', { locale, embeddings });
+    await settle();
+    assert.ok(routing.text().includes(copy[locale].catalog), `${locale} routing catalog copy`);
+    assert.ok(routing.text().includes(copy[locale].hint), `${locale} routing selector hint`);
+    assert.ok(routing.text().includes(copy[locale].select), `${locale} routing selector option`);
+    assert.equal(routing.text().includes(copy[other].hint), false);
+    assert.equal(routing.text().includes(copy[other].select), false);
+    for (const key of [
+      'models.embedding.catalogEndpoints',
+      'models.embedding.loadedBindingHint',
+      'models.embedding.selectLoadedBinding',
+    ])
+      assert.ok(
+        routing.requestedTranslations.includes(key),
+        `${locale} routing uses ${key} dictionary key`,
+      );
+    routing.controller.dispose();
+  }
 });
 
 test('embedding execution projections fail closed on contradictory or extra eligibility fields', async () => {
@@ -467,12 +548,18 @@ function panel(
   let signedOut = 0;
   let openedRouting = 0;
   const limit = options.limit === undefined ? 1024 : options.limit;
+  const locale = options.locale ?? 'en';
+  const requestedTranslations: string[] = [];
   const controller = mountModelRouterPanel({
     root,
     document: doc,
     mode,
     canWrite: options.canWrite ?? true,
-    locale: options.locale ?? 'en',
+    locale,
+    translate: (key: string, fallback: string) => {
+      requestedTranslations.push(key);
+      return DICTIONARIES[locale][key as keyof (typeof DICTIONARIES)['en']] ?? fallback;
+    },
     providerCatalog: PROVIDER_CATALOG,
     unauthorized: () => {
       signedOut++;
@@ -627,6 +714,7 @@ function panel(
     calls,
     state,
     controller,
+    requestedTranslations,
     signedOut: () => signedOut,
     openedRouting: () => openedRouting,
     /** Text of the bar that stays in view; results must appear here, not at the top. */
