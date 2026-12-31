@@ -17,6 +17,7 @@ import {
   classifyRoutingPrompt,
   combineLeftBuckets,
   compareJevSelectionRows,
+  compareJevSelectionRowsWithRolling,
   compareRollingLatencyBuckets,
   emptyJevSelectionRow,
   evaluateCandidateTierAndLanguage,
@@ -37,6 +38,12 @@ import {
   summarizeRollingReliability,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
+import {
+  compileReviewedRoutingQualityManifest,
+  REVIEWED_ROUTING_QUALITY_CATALOG,
+  resolveReviewedRoutingQuality,
+  validateReviewedRoutingQualityManifest,
+} from '../src/routing/reviewed-routing-quality.ts';
 import { serializeJevDecisionWireBody } from '../src/routing/sanhouse-choice.ts';
 
 test('selection buckets stay closed-set and unknown never rewards a candidate', () => {
@@ -1514,6 +1521,354 @@ test('musical keys and bare C in musical requests stay eligible for mid English'
     assert.equal(gate.requiredTier, 'mid', text);
     assert.equal(gate.allowed, true, text);
   }
+});
+
+test('tightened musical C and C# requests are documented high false-positive regressions alongside mid controls', () => {
+  const falsePositives = [
+    'Write a very short sad piano melody in C#.',
+    'Write a musical piece in C.',
+    'Write a chord in C.',
+    'Write a score in C.',
+    'Write a piece in C.',
+    'Write a verse in C.',
+  ];
+  for (const text of falsePositives) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'code', text);
+    assert.equal(prompt.complexity, 'complex', text);
+    const mid = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(mid.requiredTier, 'high', text);
+    assert.equal(mid.allowed, false, text);
+    assert.equal(mid.reason, 'tier_below_required', text);
+    const high = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: { ...midEnglish, tier: 'high' },
+      nowMs: 1_000_000,
+    });
+    assert.equal(high.allowed, true, text);
+  }
+  const midControls = [
+    'Write a short sad piano melody in C#.',
+    'Write a musical piece in C major.',
+    'Write a chord progression in C.',
+    'Write a score in C minor.',
+    'Write a verse in the key of C.',
+    'Write a melody in C.',
+  ];
+  for (const text of midControls) {
+    const prompt = classifyRoutingPrompt({ text });
+    assert.equal(prompt.task, 'chat', text);
+    assert.equal(prompt.complexity, 'standard', text);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt,
+      evidence: midEnglish,
+      nowMs: 1_000_000,
+    });
+    assert.equal(gate.requiredTier, 'mid', text);
+    assert.equal(gate.allowed, true, text);
+  }
+});
+
+const reviewedSeed = {
+  canonicalOrigin: 'https://api.cerebras.ai',
+  basePath: '/v1',
+  upstreamModelId: 'zai/glm-4.6',
+  revision: 'rev-1',
+  supportedLanguages: ['en', 'ko'],
+  verifiedAtMs: 900,
+  expiresAtMs: 5_000,
+  sourceRef: 'reviewed-rubric-1',
+} as const;
+
+const reviewedBenchmark = {
+  sourceId: 'bench-1',
+  revision: 'bench-rev-1',
+  task: 'chat',
+  tier: 'high',
+  reviewedAtMs: 950,
+  expiresAtMs: 4_000,
+  status: 'current',
+} as const;
+
+test('reviewed routing quality manifest stays immutable and validates missing, duplicate, conflicting, future, expired, and mismatched records', () => {
+  assert.equal(Object.isFrozen(REVIEWED_ROUTING_QUALITY_CATALOG), true);
+  assert.deepEqual(REVIEWED_ROUTING_QUALITY_CATALOG, []);
+
+  const nowMs = 1_000;
+  const valid = validateReviewedRoutingQualityManifest([reviewedSeed], nowMs);
+  assert.equal(valid.ok, true, JSON.stringify(valid.issues));
+  assert.equal(valid.issues.length, 0);
+
+  const cases: readonly [string, unknown, string][] = [
+    ['missing sourceRef', { ...reviewedSeed, sourceRef: undefined }, 'missing_record'],
+    ['empty languages', { ...reviewedSeed, supportedLanguages: [] }, 'invalid_record'],
+    ['malformed language', { ...reviewedSeed, supportedLanguages: ['EN'] }, 'invalid_record'],
+    ['duplicate language', { ...reviewedSeed, supportedLanguages: ['en', 'en'] }, 'invalid_record'],
+    ['future verifiedAt', { ...reviewedSeed, verifiedAtMs: 1_001 }, 'future_record'],
+    ['expired expiry', { ...reviewedSeed, expiresAtMs: 1_000 }, 'expired_record'],
+    [
+      'mismatched origin',
+      { ...reviewedSeed, canonicalOrigin: 'https://api.cerebras.ai/' },
+      'mismatched_record',
+    ],
+    ['mismatched basePath', { ...reviewedSeed, basePath: '/v1/' }, 'mismatched_record'],
+    ['invalid revision', { ...reviewedSeed, revision: 'bad revision' }, 'invalid_record'],
+    ['weak must be boolean', { ...reviewedSeed, explicitWeak: 'yes' }, 'invalid_record'],
+  ];
+  for (const [label, record, reason] of cases) {
+    const validation = validateReviewedRoutingQualityManifest([record as never], nowMs);
+    assert.equal(validation.ok, false, label);
+    assert.equal(
+      validation.issues.some((issue) => issue.reason === reason),
+      true,
+      label,
+    );
+    const resolved = resolveReviewedRoutingQuality({
+      manifest: [record as never],
+      canonicalOrigin: reviewedSeed.canonicalOrigin,
+      basePath: reviewedSeed.basePath,
+      upstreamModelId: reviewedSeed.upstreamModelId,
+      task: 'chat',
+      benchmark: reviewedBenchmark,
+      nowMs,
+    });
+    assert.notEqual(resolved.reason, 'ok', label);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: resolved.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false, label);
+  }
+
+  const duplicate = validateReviewedRoutingQualityManifest(
+    [reviewedSeed, { ...reviewedSeed }],
+    nowMs,
+  );
+  assert.equal(duplicate.ok, false);
+  assert.equal(
+    duplicate.issues.some((issue) => issue.reason === 'duplicate_record'),
+    true,
+  );
+
+  const conflicting = validateReviewedRoutingQualityManifest(
+    [reviewedSeed, { ...reviewedSeed, revision: 'rev-2' }],
+    nowMs,
+  );
+  assert.equal(conflicting.ok, false);
+  assert.equal(
+    conflicting.issues.some((issue) => issue.reason === 'conflicting_record'),
+    true,
+  );
+  for (const manifests of [
+    [reviewedSeed, { ...reviewedSeed }],
+    [reviewedSeed, { ...reviewedSeed, revision: 'rev-2' }],
+  ]) {
+    const resolved = resolveReviewedRoutingQuality({
+      manifest: manifests,
+      canonicalOrigin: reviewedSeed.canonicalOrigin,
+      basePath: reviewedSeed.basePath,
+      upstreamModelId: reviewedSeed.upstreamModelId,
+      task: 'chat',
+      benchmark: reviewedBenchmark,
+      nowMs,
+    });
+    assert.equal(resolved.evidence.conflicting, true);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: resolved.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false);
+    assert.equal(gate.reason, 'evidence_conflicting');
+  }
+});
+
+test('reviewed routing quality joins account-bound current benchmark by task and intersects validity', () => {
+  const nowMs = 1_000;
+  const compiled = compileReviewedRoutingQualityManifest([reviewedSeed], nowMs);
+  const resolved = resolveReviewedRoutingQuality({
+    compiled,
+    canonicalOrigin: reviewedSeed.canonicalOrigin,
+    basePath: reviewedSeed.basePath,
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    nowMs,
+  });
+  assert.equal(resolved.reason, 'ok');
+  assert.equal(resolved.entry?.revision, 'rev-1');
+  assert.equal(resolved.benchmark?.tier, 'high');
+  assert.deepEqual(resolved.evidence, {
+    tier: 'high',
+    supportedLanguages: ['en', 'ko'],
+    verifiedAtMs: 950,
+    expiresAtMs: 4_000,
+    upstreamModelId: 'zai/glm-4.6',
+  });
+  const allowed = evaluateCandidateTierAndLanguage({
+    prompt: classifyRoutingPrompt({ text: 'Hello' }),
+    evidence: resolved.evidence,
+    nowMs,
+  });
+  assert.equal(allowed.allowed, true);
+
+  const emptyResolved = resolveReviewedRoutingQuality({
+    manifest: [],
+    canonicalOrigin: reviewedSeed.canonicalOrigin,
+    basePath: reviewedSeed.basePath,
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    nowMs,
+  });
+  assert.equal(emptyResolved.reason, 'missing_record');
+  assert.equal(
+    evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: emptyResolved.evidence,
+      nowMs,
+    }).allowed,
+    false,
+  );
+
+  for (const [label, benchmark, reason] of [
+    ['missing benchmark', undefined, 'missing_benchmark'],
+    ['wrong task', { ...reviewedBenchmark, task: 'code' }, 'mismatched_benchmark'],
+    [
+      'expired benchmark',
+      { ...reviewedBenchmark, reviewedAtMs: 100, expiresAtMs: 1_000 },
+      'expired_benchmark',
+    ],
+    [
+      'future benchmark',
+      { ...reviewedBenchmark, reviewedAtMs: 1_001, expiresAtMs: 9_000 },
+      'future_benchmark',
+    ],
+    ['invalid benchmark tier', { ...reviewedBenchmark, tier: 'ultra' }, 'invalid_benchmark'],
+  ] as const) {
+    const candidate = resolveReviewedRoutingQuality({
+      compiled,
+      canonicalOrigin: reviewedSeed.canonicalOrigin,
+      basePath: reviewedSeed.basePath,
+      upstreamModelId: reviewedSeed.upstreamModelId,
+      task: 'chat',
+      benchmark,
+      nowMs,
+    });
+    assert.equal(candidate.reason, reason, label);
+    const gate = evaluateCandidateTierAndLanguage({
+      prompt: classifyRoutingPrompt({ text: 'Hello' }),
+      evidence: candidate.evidence,
+      nowMs,
+    });
+    assert.equal(gate.allowed, false, label);
+  }
+
+  const duplicateBenchmark = resolveReviewedRoutingQuality({
+    compiled,
+    canonicalOrigin: reviewedSeed.canonicalOrigin,
+    basePath: reviewedSeed.basePath,
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    duplicateBenchmark: true,
+    nowMs,
+  });
+  assert.equal(duplicateBenchmark.reason, 'conflicting_benchmark');
+  assert.equal(duplicateBenchmark.evidence.conflicting, true);
+
+  const wrongBinding = resolveReviewedRoutingQuality({
+    compiled,
+    canonicalOrigin: 'https://api.openai.com',
+    basePath: '/v1',
+    upstreamModelId: reviewedSeed.upstreamModelId,
+    task: 'chat',
+    benchmark: reviewedBenchmark,
+    nowMs,
+  });
+  assert.equal(wrongBinding.reason, 'missing_record');
+});
+
+test('rolling comparator orders by effective benchmark, descending band, headroom, cost, p95 bucket, room, warmth, and ASCII ID', () => {
+  const baseRow = emptyJevSelectionRow();
+  const rolling = (band: number, latencyBucket: ReturnType<typeof bucketRollingLatency>) => ({
+    band,
+    latencyBucket,
+  });
+  const left = {
+    id: 'a',
+    row: { ...baseRow, bench: 'high' as const },
+    rolling: rolling(6, 'le_1s'),
+  };
+  const right = {
+    id: 'z',
+    row: { ...baseRow, bench: 'mid' as const },
+    rolling: rolling(9, 'le_1s'),
+  };
+  assert.ok(compareJevSelectionRowsWithRolling(left, right) < 0);
+
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: baseRow, rolling: rolling(7, 'le_1s') },
+      { id: 'z', row: baseRow, rolling: rolling(6, 'le_1s') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, localLeft: 'high' }, rolling: rolling(6, 'gt_4s') },
+      { id: 'z', row: { ...baseRow, localLeft: 'low' }, rolling: rolling(6, 'le_1s') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, cost: 'low' }, rolling: rolling(6, 'gt_4s') },
+      { id: 'z', row: { ...baseRow, cost: 'high' }, rolling: rolling(6, 'le_1s') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: baseRow, rolling: rolling(6, 'le_2s') },
+      { id: 'z', row: baseRow, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, room: 'wide' }, rolling: rolling(6, 'unknown') },
+      { id: 'z', row: { ...baseRow, room: 'near' }, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: { ...baseRow, cacheWarm: 'yes' }, rolling: rolling(6, 'unknown') },
+      { id: 'z', row: { ...baseRow, cacheWarm: 'no' }, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      { id: 'a', row: baseRow, rolling: rolling(6, 'unknown') },
+      { id: 'z', row: baseRow, rolling: rolling(6, 'unknown') },
+    ) < 0,
+  );
+  // Stale five-sample reliability/speed buckets no longer break ties before ASCII ID.
+  assert.ok(
+    compareJevSelectionRowsWithRolling(
+      {
+        id: 'a',
+        row: { ...baseRow, reliability: 'poor', speed: 'slow' },
+        rolling: rolling(6, 'unknown'),
+      },
+      {
+        id: 'z',
+        row: { ...baseRow, reliability: 'good', speed: 'fast' },
+        rolling: rolling(6, 'unknown'),
+      },
+    ) < 0,
+  );
 });
 
 for (const text of [

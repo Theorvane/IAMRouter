@@ -729,3 +729,66 @@ test('HTTP boundary returns fallback provider result after retryable failure', a
   assert.equal(((await response.json()) as { id: string }).id, 'backup-completion');
   assert.deepEqual(attempted, ['openai', 'anthropic']);
 });
+
+test('owned quality-only denial returns fixed 403 no_eligible_model in both client formats without IDs or criteria', async () => {
+  const ownedRoute = { kind: 'owned' as const, reference: {}, version: 'self-service/v1' };
+  for (const pathname of ['/v1/chat/completions', '/api/v1/chat/completions']) {
+    const handler = createChatHandler({
+      newRequestId: () => 'req-quality-denied',
+      authenticate: async () => attributedPrincipal,
+      resolveRoute: async () => ownedRoute,
+      invokeOwned: async () => ({
+        status: 'denied' as const,
+        reason: 'no-eligible-model' as const,
+      }),
+      checkLimit: async () => true,
+      resolveSecret: async () => 'key',
+      writeUsage: async () => {},
+      writeAudit: async () => {},
+      invokeDirect: async () => ({}),
+    });
+    const response = await handler(
+      new Request(`http://localhost${pathname}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer proxy-token', 'content-type': 'application/json' },
+        body: JSON.stringify(validBody),
+      }),
+    );
+    assert.equal(response.status, 403, pathname);
+    const body = (await response.json()) as {
+      error: {
+        code: string | number;
+        message: string;
+        metadata?: { iamrouter_code?: string; error_type?: string };
+      };
+      request_id?: string;
+    };
+    const serialized = JSON.stringify(body);
+    for (const leaked of ['chat', 'candidate', 'capability', 'manifest', 'tier', 'primary'])
+      assert.equal(serialized.includes(leaked), false, `${pathname} leaked ${leaked}`);
+    assert.equal(body.error.message, 'No eligible model is available for this request.');
+    if (pathname.startsWith('/api/v1/')) {
+      assert.equal(body.error.code, 403);
+      assert.equal(body.error.metadata?.iamrouter_code, 'no_eligible_model');
+      assert.equal(body.error.metadata?.error_type, 'permission_denied');
+    } else {
+      assert.equal(body.error.code, 'no_eligible_model');
+    }
+    assert.equal(body.request_id, 'req-quality-denied');
+  }
+  const forbiddenHandler = createChatHandler({
+    newRequestId: () => 'req-forbidden',
+    authenticate: async () => attributedPrincipal,
+    resolveRoute: async () => ownedRoute,
+    invokeOwned: async () => ({ status: 'denied' as const, reason: 'no-candidates' as const }),
+    checkLimit: async () => true,
+    resolveSecret: async () => 'key',
+    writeUsage: async () => {},
+    writeAudit: async () => {},
+    invokeDirect: async () => ({}),
+  });
+  const forbidden = await forbiddenHandler(chatRequest(validBody));
+  assert.equal(forbidden.status, 403);
+  const forbiddenBody = (await forbidden.json()) as { error: { code: string } };
+  assert.equal(forbiddenBody.error.code, 'forbidden');
+});

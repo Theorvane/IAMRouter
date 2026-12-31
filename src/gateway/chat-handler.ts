@@ -846,6 +846,8 @@ export function createChatHandler<T>(
         if (result.reason === 'limit') response = errorResponse(429, 'limit_exceeded', requestId);
         else if (result.reason === 'secret-unavailable')
           response = errorResponse(503, 'credential_unavailable', requestId);
+        else if (result.reason === 'no-eligible-model')
+          response = errorResponse(403, 'no_eligible_model', requestId);
         else response = errorResponse(403, 'forbidden', requestId);
       } else if (result.reason === 'provider-failed')
         response = errorResponse(

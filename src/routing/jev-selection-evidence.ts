@@ -415,6 +415,48 @@ export function compareJevSelectionRows(
   );
 }
 
+export interface JevSelectionRollingRank {
+  readonly band: number;
+  readonly latencyBucket: RollingLatencyBucket;
+}
+
+const EMPTY_ROLLING_RANK: JevSelectionRollingRank = Object.freeze({
+  band: 5,
+  latencyBucket: 'unknown',
+});
+
+/** Total order for enforced routing: benchmark, rolling band, headroom, cost, p95, room, warmth, ID. */
+export function compareJevSelectionRowsWithRolling(
+  left: {
+    readonly id: string;
+    readonly row: JevSelectionRow;
+    readonly rolling?: JevSelectionRollingRank | undefined;
+  },
+  right: {
+    readonly id: string;
+    readonly row: JevSelectionRow;
+    readonly rolling?: JevSelectionRollingRank | undefined;
+  },
+): number {
+  const leftRolling = left.rolling ?? EMPTY_ROLLING_RANK;
+  const rightRolling = right.rolling ?? EMPTY_ROLLING_RANK;
+  const leftBand = Number.isFinite(leftRolling.band) ? leftRolling.band : EMPTY_ROLLING_RANK.band;
+  const rightBand = Number.isFinite(rightRolling.band)
+    ? rightRolling.band
+    : EMPTY_ROLLING_RANK.band;
+  return (
+    BENCH_RANK[left.row.bench] - BENCH_RANK[right.row.bench] ||
+    rightBand - leftBand ||
+    LEFT_RANK[left.row.localLeft] - LEFT_RANK[right.row.localLeft] ||
+    LEFT_RANK[left.row.provLeft] - LEFT_RANK[right.row.provLeft] ||
+    COST_RANK[left.row.cost] - COST_RANK[right.row.cost] ||
+    compareRollingLatencyBuckets(leftRolling.latencyBucket, rightRolling.latencyBucket) ||
+    ROOM_RANK[left.row.room] - ROOM_RANK[right.row.room] ||
+    CACHE_WARM_RANK[left.row.cacheWarm] - CACHE_WARM_RANK[right.row.cacheWarm] ||
+    compareAscii(left.id, right.id)
+  );
+}
+
 export function renderJevSelectionRow(row: JevSelectionRow): string {
   return [
     row.bench,

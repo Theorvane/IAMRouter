@@ -45,6 +45,8 @@ export interface OwnedCandidate {
   readonly priority: number;
   /** Trusted request-specific capability, fresh health, and quota evidence; never caller fields. */
   readonly capabilityEligible: boolean;
+  /** Explicit false when an enforced routing-quality gate or quarantine excluded this candidate. */
+  readonly qualityEligible?: boolean;
   readonly healthy: boolean;
   readonly quotaEligible: boolean;
   /** Verified final-provider slug for this exact OpenRouter model/provider pair. */
@@ -310,7 +312,30 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       finalCandidateId: null,
       finalProviderId: null,
     });
-    return deny('no-candidates');
+    const runtimeEligible = (entry: (typeof plannedInputs)[number]): boolean => {
+      const state = targetStateSnapshot?.get(entry.stateKey ?? entry.id);
+      if (!state) return true;
+      if (
+        state.circuit === 'open' &&
+        state.blockedUntilMs !== null &&
+        startedAtMs < state.blockedUntilMs
+      )
+        return false;
+      if (state.circuit === 'half-open' && state.probeInFlight) return false;
+      return true;
+    };
+    const qualityOnlyExhausted = plannedInputs.some(
+      (entry) =>
+        entry.owned.qualityEligible === false &&
+        authorizedIds.has(entry.id) &&
+        entry.quotaEligible !== false &&
+        entry.healthy !== false &&
+        runtimeEligible(entry),
+    );
+    const denied = await deny('no-candidates');
+    if (qualityOnlyExhausted && denied.status === 'denied' && denied.reason === 'no-candidates')
+      return { status: 'denied', reason: 'no-eligible-model' };
+    return denied;
   }
 
   const maxAttempts =

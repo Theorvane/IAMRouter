@@ -65,10 +65,20 @@ import {
   type JevOptionEvidence,
 } from '../routing/jev-request-state.ts';
 import {
+  appendRollingAttempt,
   buildJevSelectionRow,
+  classifyRoutingPrompt,
   compareJevSelectionRows,
+  compareJevSelectionRowsWithRolling,
+  evaluateCandidateTierAndLanguage,
   type JevSelectionRow,
+  type RollingAttemptOutcome,
+  type RollingAttemptSample,
+  type RollingReliabilitySummary,
+  type RoutingPromptClassification,
+  requestUsesReasoning,
   selectJevTask,
+  summarizeRollingReliability,
 } from '../routing/jev-selection-evidence.ts';
 import { classifyModelHealthFailure, isHealthSelectable } from '../routing/model-health-policy.ts';
 import { invokeOwnedRoute } from '../routing/owned-route.ts';
@@ -78,6 +88,12 @@ import type {
   StrategySelectionResult,
 } from '../routing/owned-strategy.ts';
 import { mapJevReplyDescriptors } from '../routing/owned-strategy.ts';
+import {
+  compileReviewedRoutingQualityManifest,
+  REVIEWED_ROUTING_QUALITY_CATALOG,
+  type ReviewedRoutingQualitySeed,
+  resolveReviewedRoutingQualityCandidate,
+} from '../routing/reviewed-routing-quality.ts';
 import {
   createRoutingTraceStore,
   type JevJudgmentSummary,
@@ -167,6 +183,12 @@ export interface SelfServiceRuntimePorts {
   readonly jevChoice?: ManagementJevChoicePort;
   /** Explicit owner opt-in (default false) for retrying a judged service-error 200 under unverified liability. */
   readonly allowSemanticNonAnswerRetry?: boolean;
+  /** Explicit owner opt-in (default false) for reviewed routing-quality gate and quarantine enforcement. */
+  readonly routingQualityEnforcementEnabled?: boolean;
+  /** Immutable reviewed routing-quality seed manifest injection; defaults to the empty catalog. */
+  readonly reviewedRoutingQuality?: readonly ReviewedRoutingQualitySeed[];
+  /** Alias for reviewedRoutingQuality. */
+  readonly routingQualityManifest?: readonly ReviewedRoutingQualitySeed[];
   /** Operational diagnostics: closed codes only, never credentials, URLs or upstream text. */
   readonly log?: (entry: ModelDiscoveryFailure) => void;
   readonly discoveryTimeoutMs?: number;
@@ -231,6 +253,38 @@ function canonicalOriginOf(origin: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+const ROUTING_PROMPT_INSPECTION_CODE_POINTS = 4096;
+function routingPromptText(request: ChatRequest): {
+  readonly text: string;
+  readonly truncated: boolean;
+} {
+  const chunks: string[] = [];
+  for (const message of request.messages) {
+    if (typeof message.content === 'string') chunks.push(message.content);
+    else if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (
+          part !== null &&
+          typeof part === 'object' &&
+          (part as { readonly type?: unknown }).type === 'text' &&
+          typeof (part as { readonly text?: unknown }).text === 'string'
+        )
+          chunks.push((part as { readonly text: string }).text);
+      }
+    }
+  }
+  const text = chunks.join('\n');
+  let codePoints = 0;
+  let truncated = false;
+  for (const _ of text) {
+    codePoints++;
+    if (codePoints > ROUTING_PROMPT_INSPECTION_CODE_POINTS) {
+      truncated = true;
+      break;
+    }
+  }
+  return { text, truncated };
 }
 export interface ModelDiscoveryFailure {
   readonly event: 'model_discovery_failed';
@@ -649,6 +703,11 @@ export interface ModelProbeResult {
 }
 export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
   const { connection, models, now } = ports;
+  const routingQualityEnforcementEnabled = ports.routingQualityEnforcementEnabled === true;
+  const reviewedRoutingQualityManifest =
+    ports.reviewedRoutingQuality ??
+    ports.routingQualityManifest ??
+    REVIEWED_ROUTING_QUALITY_CATALOG;
   const scopes = new WeakMap<object, ProbeScope>();
   const cacheWarm = createCacheWarmStore({ now });
   const googleCacheScopes = new Map<
@@ -832,6 +891,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     readonly latencyMs?: number;
   }
   const recentOutcomes = new Map<string, readonly RecentOutcome[]>();
+  const rollingAttempts = new Map<string, readonly RollingAttemptSample[]>();
   const softCooldowns = createSoftCooldownStore();
   const softObservationSequences = new WeakMap<SoftCooldownObservation, number>();
   let durableHealthObserved = false;
@@ -844,6 +904,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       const oldest = recentOutcomes.keys().next().value;
       if (oldest === undefined) break;
       recentOutcomes.delete(oldest);
+    }
+  };
+  const recordRollingAttempt = (key: string, sample: RollingAttemptSample, nowMs: number) => {
+    const existing = rollingAttempts.get(key) ?? [];
+    const next = appendRollingAttempt(existing, sample, nowMs);
+    rollingAttempts.delete(key);
+    rollingAttempts.set(key, next);
+    while (rollingAttempts.size > 1024) {
+      const oldest = rollingAttempts.keys().next().value;
+      if (oldest === undefined) break;
+      rollingAttempts.delete(oldest);
     }
   };
   /** Independent per-principal windows: catalogue loading and live tests never share capacity. */
@@ -1431,6 +1502,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     let selectionRowsById = new Map<string, JevSelectionRow>();
     let selectionRankById = new Map<string, number>();
+    let rollingKeyByModelId = new Map<string, string>();
+    let qualityEligibleByModelId = new Map<string, boolean>();
     let accountUpdatedAtById = new Map<string, number>();
     function buildEvidenceFor(
       candidateId: string,
@@ -1999,6 +2072,21 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           failed: false,
           latencyMs: Math.max(0, now() - attemptStartedAt),
         });
+        if (routingQualityEnforcementEnabled && !probing) {
+          const rollingKey = rollingKeyByModelId.get(model.id);
+          if (rollingKey !== undefined) {
+            const rollingAt = now();
+            recordRollingAttempt(
+              rollingKey,
+              {
+                at: rollingAt,
+                outcome: 'ok',
+                durationMs: Math.max(0, rollingAt - attemptStartedAt),
+              },
+              rollingAt,
+            );
+          }
+        }
         const completionHealth = classifyModelHealthFailure({ httpStatus: successStatus });
         if (!probing && completionHealth.status === 'ok') {
           const observedAt = now();
@@ -2112,6 +2200,50 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             ok200: false,
             latencyMs: Math.max(0, now() - attemptStartedAt),
           });
+          if (routingQualityEnforcementEnabled && !probing) {
+            const rollingKey = rollingKeyByModelId.get(model.id);
+            const excluded =
+              abortCause === 'client-abort' ||
+              abortCause === 'deadline' ||
+              input.signal.aborted ||
+              deadlineHit ||
+              (effectiveError instanceof DirectProviderFailure && effectiveError.clientAborted);
+            if (rollingKey !== undefined && !excluded) {
+              const status =
+                observedStatus ??
+                (effectiveError instanceof DirectProviderFailure
+                  ? effectiveError.httpStatus
+                  : effectiveError instanceof OpenRouterChatFailure
+                    ? (effectiveError.httpStatus ?? effectiveError.upstreamStatus)
+                    : undefined);
+              const category =
+                effectiveError instanceof DirectProviderFailure
+                  ? effectiveError.classificationCategory
+                  : effectiveError instanceof OpenRouterChatFailure
+                    ? effectiveError.category
+                    : 'other';
+              let outcome: RollingAttemptOutcome;
+              if (status === 429 || category === 'rate-limit') outcome = 'rate_limited_429';
+              else if (
+                (typeof status === 'number' && status >= 500 && status <= 599) ||
+                category === 'server-error'
+              )
+                outcome = 'server_5xx';
+              else if (category === 'timeout' || abortCause === 'attempt-timeout')
+                outcome = 'timeout';
+              else outcome = 'other_failure';
+              const rollingAt = now();
+              recordRollingAttempt(
+                rollingKey,
+                {
+                  at: rollingAt,
+                  outcome,
+                  durationMs: Math.max(0, rollingAt - attemptStartedAt),
+                },
+                rollingAt,
+              );
+            }
+          }
         }
         if (probeCapture) {
           if (!started) {
@@ -2400,13 +2532,51 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         request,
         sharePrompt: router.sharePrompt,
       }).signals;
-      const evidenceTask = selectJevTask({
-        hasImage: visionRequired,
-        ...(request.reasoning_effort !== undefined
-          ? { reasoningEffort: request.reasoning_effort }
-          : {}),
-        ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
-      });
+      let promptClassification: RoutingPromptClassification | undefined;
+      let evidenceTask: ReturnType<typeof selectJevTask>;
+      if (routingQualityEnforcementEnabled) {
+        const promptText = routingPromptText(request);
+        const hasReasoning = requestUsesReasoning({
+          ...(request.reasoning_effort !== undefined
+            ? { reasoningEffort: request.reasoning_effort }
+            : {}),
+          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+        });
+        promptClassification = classifyRoutingPrompt({
+          text: promptText.text,
+          hasPriorHistory: request.messages.length > 1,
+          hasTools: signalsForEvidence.hasTools,
+          hasImages: visionRequired,
+          hasReasoning,
+          truncated: promptText.truncated,
+        });
+        const trustedTask =
+          promptClassification.task === 'code'
+            ? ('code' as const)
+            : promptClassification.task === 'reasoning'
+              ? ('reasoning' as const)
+              : undefined;
+        evidenceTask = selectJevTask({
+          hasImage: visionRequired,
+          ...(request.reasoning_effort !== undefined
+            ? { reasoningEffort: request.reasoning_effort }
+            : {}),
+          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+          ...(trustedTask === undefined ? {} : { trustedTask }),
+        });
+      } else {
+        evidenceTask = selectJevTask({
+          hasImage: visionRequired,
+          ...(request.reasoning_effort !== undefined
+            ? { reasoningEffort: request.reasoning_effort }
+            : {}),
+          ...(request.reasoning !== undefined ? { reasoning: request.reasoning } : {}),
+        });
+      }
+      const qualityNow = routingQualityEnforcementEnabled ? now() : 0;
+      const compiledQualityManifest = routingQualityEnforcementEnabled
+        ? compileReviewedRoutingQualityManifest(reviewedRoutingQualityManifest, qualityNow)
+        : undefined;
       const evidenceCtx = signalsForEvidence.estimatedContextTokens;
       const evidenceOut = signalsForEvidence.requestedMaxOutput ?? 0;
       const evidenceDemandTokens = Math.min(Number.MAX_SAFE_INTEGER, inputTokens + outputTokens);
@@ -2508,6 +2678,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         selectionBindings.map((binding) => [binding.modelId, binding]),
       );
       const nextSelectionRows = new Map<string, JevSelectionRow>();
+      const nextRollingKeyByModelId = new Map<string, string>();
+      const nextRollingById = new Map<string, RollingReliabilitySummary>();
+      const nextQualityEligibleByModelId = new Map<string, boolean>();
       for (const model of capable) {
         const binding = bindingByModelId.get(model.id);
         const bindingKey = binding
@@ -2519,11 +2692,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             })
           : undefined;
         const price = bindingKey ? runtimeEvidence.prices.get(bindingKey) : undefined;
-        const benchmarkRow = bindingKey
-          ? (runtimeEvidence.benchmarks.get(bindingKey) ?? []).find(
-              (row) => row.task === evidenceTask,
-            )
-          : undefined;
+        const benchmarkList = bindingKey ? (runtimeEvidence.benchmarks.get(bindingKey) ?? []) : [];
+        const matchingBenchmarks = benchmarkList.filter((row) => row.task === evidenceTask);
+        const benchmarkRow = matchingBenchmarks[0];
+        const duplicateBenchmark = matchingBenchmarks.length > 1;
         const localQuota = localQuotaByAccount.get(model.accountId);
         const providerBounds = runtimeEvidence.quota
           .filter(
@@ -2539,7 +2711,61 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             limit: row.limitUnits,
             unit: row.unit,
           }));
+        if (routingQualityEnforcementEnabled) {
+          let qualityAllowed = false;
+          if (
+            binding !== undefined &&
+            promptClassification !== undefined &&
+            compiledQualityManifest !== undefined
+          ) {
+            const resolution = resolveReviewedRoutingQualityCandidate(compiledQualityManifest, {
+              canonicalOrigin: binding.canonicalOrigin,
+              basePath: binding.basePath,
+              upstreamModelId: binding.upstreamModelId,
+              task: evidenceTask,
+              benchmark: benchmarkRow,
+              duplicateBenchmark,
+              nowMs: qualityNow,
+            });
+            const gate = evaluateCandidateTierAndLanguage({
+              prompt: promptClassification,
+              evidence: resolution.evidence,
+              nowMs: qualityNow,
+            });
+            const bindingRevision =
+              resolution.reason === 'ok' &&
+              resolution.entry !== undefined &&
+              resolution.benchmark !== undefined
+                ? digest({
+                    accountId: model.accountId,
+                    canonicalOrigin: binding.canonicalOrigin,
+                    basePath: binding.basePath,
+                    upstreamModelId: binding.upstreamModelId,
+                    manifestRevision: resolution.entry.revision,
+                    benchmarkSourceId: resolution.benchmark.sourceId,
+                    benchmarkRevision: resolution.benchmark.revision,
+                  })
+                : undefined;
+            const rollingKey =
+              bindingRevision === undefined
+                ? undefined
+                : digest({
+                    routeFingerprint: requestFingerprint,
+                    bindingRevision,
+                    modelId: model.id,
+                  });
+            if (rollingKey !== undefined) nextRollingKeyByModelId.set(model.id, rollingKey);
+            const rollingSummary = summarizeRollingReliability(
+              rollingKey === undefined ? undefined : rollingAttempts.get(rollingKey),
+              qualityNow,
+            );
+            nextRollingById.set(model.id, rollingSummary);
+            qualityAllowed = gate.allowed && !rollingSummary.quarantined;
+          }
+          nextQualityEligibleByModelId.set(model.id, qualityAllowed);
+        }
         const recent = recentOutcomes.get(`${requestFingerprint}\0${model.id}`) ?? [];
+        const rowNowMs = routingQualityEnforcementEnabled ? qualityNow : now();
         nextSelectionRows.set(
           model.id,
           buildJevSelectionRow({
@@ -2548,7 +2774,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             messageCount: signalsForEvidence.messageCount,
             contextTokens: evidenceCtx,
             outputTokens: evidenceOut,
-            nowMs: now(),
+            nowMs: rowNowMs,
             benchmark: benchmarkRow?.tier ?? null,
             price: price ? { inputRate: price.inputRate, outputRate: price.outputRate } : null,
             localQuota: localQuota ?? null,
@@ -2566,18 +2792,27 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         );
       }
       selectionRowsById = nextSelectionRows;
+      rollingKeyByModelId = nextRollingKeyByModelId;
+      qualityEligibleByModelId = nextQualityEligibleByModelId;
+      const rankedSelectionRows = [...capable]
+        .map((model) => ({
+          id: model.id,
+          row: nextSelectionRows.get(model.id),
+        }))
+        .filter(
+          (entry): entry is { readonly id: string; readonly row: JevSelectionRow } =>
+            entry.row !== undefined,
+        );
       selectionRankById = new Map(
-        [...capable]
-          .map((model) => ({
-            id: model.id,
-            row: nextSelectionRows.get(model.id),
-          }))
-          .filter(
-            (entry): entry is { readonly id: string; readonly row: JevSelectionRow } =>
-              entry.row !== undefined,
-          )
-          .sort(compareJevSelectionRows)
-          .map((entry, index) => [entry.id, index]),
+        (routingQualityEnforcementEnabled
+          ? rankedSelectionRows.sort((left, right) =>
+              compareJevSelectionRowsWithRolling(
+                { ...left, rolling: nextRollingById.get(left.id) },
+                { ...right, rolling: nextRollingById.get(right.id) },
+              ),
+            )
+          : rankedSelectionRows.sort(compareJevSelectionRows)
+        ).map((entry, index) => [entry.id, index]),
       );
       accountUpdatedAtById = new Map();
       if (!probing && playground === undefined) {
@@ -2644,7 +2879,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                         research: { enabled: true, sharePrompt: router.sharePrompt },
                       },
                       candidates,
-                      requestState: { ...baseState, evidence },
+                      requestState: {
+                        ...baseState,
+                        ...(routingQualityEnforcementEnabled ? { task: evidenceTask } : {}),
+                        evidence,
+                      },
                       compact: true,
                       signal: decisionSignal,
                       now,
@@ -2699,6 +2938,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             !probing &&
             flexiblePool &&
             softCooldowns.isCooled(m.accountId, m.upstreamModelId, now());
+          const qualityAllowed = routingQualityEnforcementEnabled
+            ? (qualityEligibleByModelId.get(m.id) ?? false)
+            : true;
           return {
             id: m.id,
             registrationId: m.accountId,
@@ -2711,7 +2953,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               (verified ? 0 : 4) +
               (cooled ? 8 : 0),
             weight: rankingByModelId.get(m.id)?.weight ?? 1,
-            capabilityEligible: true,
+            capabilityEligible: routingQualityEnforcementEnabled ? qualityAllowed : true,
+            ...(routingQualityEnforcementEnabled ? { qualityEligible: qualityAllowed } : {}),
             healthy,
             quotaEligible: true,
             ...(() => {
@@ -3096,7 +3339,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (result.status === 'denied')
         return {
           status: 'denied',
-          reason: result.reason === 'no-candidates' ? 'no-candidates' : 'limit',
+          reason:
+            result.reason === 'no-eligible-model'
+              ? 'no-eligible-model'
+              : result.reason === 'no-candidates'
+                ? 'no-candidates'
+                : 'limit',
         };
       return createdGoogleCache
         ? { ...result, google_cache_handle: createdGoogleCache.name }
@@ -3382,7 +3630,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             (code === 'limit_exceeded' && deadline.deadlineReached))
         )
           return { status: 504, body: playgroundTimeout(requestId, trace) };
-        return { status: result.status, body: { ...failure, ...(trace ? { trace } : {}) } };
+        return {
+          status: result.status,
+          body: {
+            ...failure,
+            ...(trace && code !== 'no_eligible_model' ? { trace } : {}),
+          },
+        };
       }
       const response: unknown = await result.json();
       return {
