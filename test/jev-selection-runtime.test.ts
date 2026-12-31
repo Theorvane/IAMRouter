@@ -1561,73 +1561,14 @@ test('only vetoed binding returns 403 no_eligible_model without leakage or reser
   }
 });
 
-async function setupVetoAdmission(
-  f: Awaited<ReturnType<typeof selfServiceFixture>>,
-  includeSecondControl = false,
-) {
-  await f.addAccount({
-    accountId: 'groq-one',
-    providerKind: 'groq',
-    origin: 'https://api.groq.com',
-  });
-  await f.addAccount({ accountId: 'cerebras-one' });
-  await f.service.writeModel(actor, {
-    action: 'activate',
-    allowUnclassified: true,
-    models: [
-      {
-        id: 'weak-allam',
-        accountId: 'groq-one',
-        upstreamModelId: 'allam-2-7b',
-        basePath: '/openai/v1',
-      },
-      {
-        id: 'control-cerebras',
-        accountId: 'cerebras-one',
-        upstreamModelId: 'gpt-4o',
-        basePath: '/v1',
-      },
-      ...(includeSecondControl
-        ? [
-            {
-              id: 'second-control',
-              accountId: 'cerebras-one',
-              upstreamModelId: 'gpt-4o-mini',
-              basePath: '/v1',
-            },
-          ]
-        : []),
-    ],
-  });
-  await writeQualityRouters(f, [
-    {
-      id: 'router/allam-admission',
-      strategy: 'priority',
-      maxAttempts: 1,
-      candidates: [{ modelId: 'weak-allam', priority: 0 }],
-    },
-    {
-      id: 'router/midflight',
-      strategy: 'jev',
-      maxAttempts: 2,
-      candidates: [
-        { modelId: 'weak-allam', priority: 0 },
-        { modelId: 'control-cerebras', priority: 0 },
-        ...(includeSecondControl ? [{ modelId: 'second-control', priority: 0 }] : []),
-      ],
-    },
-  ]);
-  const principal = await f.principal('user:veto-admission', LLM_ONLY);
-  await f.connection.query(
-    "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
-    [principal.id],
-  );
-
-  return principal;
-}
-
 for (const boundary of [
   'policy read',
+  'reservation lock',
+  'reservation lock fallback',
+  'empty reservation lock',
+  'attempt lock',
+  'shared RPD 1',
+  'shared RPD 2',
   'reservation insert',
   'quota lock',
   'reply judgment',
@@ -1635,13 +1576,68 @@ for (const boundary of [
   test(`reviewed veto activates at ${boundary} with quality enforcement off`, async () => {
     const f = await selfServiceFixture();
     try {
-      const principal = await setupVetoAdmission(f, boundary === 'policy read');
+      const lockedSelection = boundary.startsWith('reservation lock');
+      const fallback = boundary === 'reservation lock fallback';
+      const selection = boundary === 'policy read' || lockedSelection;
+      const shared = boundary === 'shared RPD 1' || boundary === 'shared RPD 2';
+      const judging = shared || boundary === 'reply judgment';
+      const mixed = judging || selection;
+      const controls = [
+        { id: 'control-cerebras', upstreamModelId: 'gpt-4o' },
+        ...(selection || shared ? [{ id: 'second-control', upstreamModelId: 'gpt-4o-mini' }] : []),
+        ...(lockedSelection ? [{ id: 'third-control', upstreamModelId: 'gpt-4.1' }] : []),
+      ];
+      await f.addAccount({
+        accountId: 'groq-one',
+        providerKind: 'groq',
+        origin: 'https://api.groq.com',
+      });
+      await f.addAccount({ accountId: 'cerebras-one' });
+      if (shared)
+        await f.accounts.write(actor, {
+          action: 'update',
+          accountId: 'cerebras-one',
+          label: 'controls',
+          enabled: true,
+          quotaUnit: 'RPD',
+          quotaLimit: boundary === 'shared RPD 1' ? 1 : 2,
+        });
+      await f.service.writeModel(actor, {
+        action: 'activate',
+        allowUnclassified: true,
+        models: [
+          {
+            id: 'weak-allam',
+            accountId: 'groq-one',
+            upstreamModelId: 'allam-2-7b',
+            basePath: '/openai/v1',
+          },
+          ...controls.map((model) => ({ ...model, accountId: 'cerebras-one', basePath: '/v1' })),
+        ],
+      });
+      await writeQualityRouters(f, [
+        {
+          id: 'router/boundary',
+          strategy: mixed ? 'jev' : 'priority',
+          maxAttempts: judging ? controls.length + 1 : 1,
+          candidates: [
+            { modelId: 'weak-allam', priority: 0 },
+            ...(mixed
+              ? controls.map(({ id }) => ({ modelId: id, priority: fallback ? 1 : 0 }))
+              : []),
+          ],
+        },
+      ]);
+      const principal = await f.principal('user:veto-admission', LLM_ONLY);
+      await f.connection.query(
+        "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
+        [principal.id],
+      );
       const verifiedAtMs = 1_798_710_120_000;
       let time = verifiedAtMs - 1;
       const calls: string[] = [];
       const options: string[] = [];
-      const judging = boundary === 'reply judgment';
-      const mixed = judging || boundary === 'policy read';
+      const retry = boundary === 'shared RPD 2';
       const runtime = countingRuntime(f, {
         enabled: false,
         now: () => time,
@@ -1656,11 +1652,22 @@ for (const boundary of [
             return result;
           },
           transaction: (callback) =>
-            f.connection.transaction((tx) =>
-              callback({
+            f.connection.transaction((tx) => {
+              let quotaLocked = false;
+              return callback({
                 ...tx,
                 query: async (sql, params) => {
                   const result = await tx.query(sql, params);
+                  if (sql.includes('pg_advisory_xact_lock(hashtextextended($1, 1211))'))
+                    quotaLocked = true;
+                  if (
+                    sql.includes('FROM reservation_principals') &&
+                    sql.includes('FOR UPDATE') &&
+                    ((boundary === 'attempt lock' && quotaLocked) ||
+                      lockedSelection ||
+                      boundary === 'empty reservation lock')
+                  )
+                    time = verifiedAtMs;
                   if (
                     (boundary === 'reservation insert' &&
                       sql.includes('INSERT INTO routing_reservations(')) ||
@@ -1670,17 +1677,21 @@ for (const boundary of [
                     time = verifiedAtMs;
                   return result;
                 },
-              }),
-            ),
+              });
+            }),
         },
         allowSemanticNonAnswerRetry: true,
         jevChoice: {
           origin: 'https://configured.synthetic.test',
           decide: async ({ candidates }) => {
             options.push(...candidates.map((c) => c.id));
+            if (fallback) return { outcome: 'error', choice: null, fallbackStrategy: 'priority' };
             return {
               outcome: 'selected',
-              choice: 'control-cerebras',
+              choice:
+                selection && candidates.some((c) => c.id === 'weak-allam')
+                  ? 'weak-allam'
+                  : 'control-cerebras',
               fallbackStrategy: 'priority',
             };
           },
@@ -1699,7 +1710,7 @@ for (const boundary of [
           const { model } = JSON.parse(body);
           calls.push(model);
           const reply = JSON.parse(completion(model));
-          if (judging) {
+          if (judging && model === 'gpt-4o') {
             delete reply.usage;
             reply.choices[0].message.content = 'Service unavailable.';
           }
@@ -1710,7 +1721,7 @@ for (const boundary of [
       const result = await runtime.playground(
         principal,
         {
-          model: mixed ? 'router/midflight' : 'router/allam-admission',
+          model: 'router/boundary',
           messages: [{ role: 'user', content: 'Hello' }],
         },
         new AbortController().signal,
@@ -1718,36 +1729,59 @@ for (const boundary of [
       );
       assert.equal(time, verifiedAtMs);
       const liabilities = await f.connection.query(
-        'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1',
+        'SELECT model_id FROM self_service_attempt_liabilities WHERE request_id=$1 ORDER BY attempt_id',
         [id],
       );
-      assert.deepEqual(liabilities.rows, mixed ? [{ model_id: 'control-cerebras' }] : []);
-      assert.deepEqual(calls, mixed ? ['gpt-4o'] : []);
-      if (boundary === 'policy read') {
+      assert.deepEqual(
+        liabilities.rows,
+        mixed
+          ? [{ model_id: 'control-cerebras' }, ...(retry ? [{ model_id: 'second-control' }] : [])]
+          : [],
+      );
+      assert.deepEqual(calls, mixed ? ['gpt-4o', ...(retry ? ['gpt-4o-mini'] : [])] : []);
+      if (selection) {
         const reserved = await f.connection.query(
           'SELECT candidate_id FROM routing_reservation_attempts WHERE request_id=$1 ORDER BY candidate_id',
           [id],
         );
-        assert.deepEqual(reserved.rows, [
-          { candidate_id: 'control-cerebras' },
-          { candidate_id: 'second-control' },
-        ]);
-        assert.deepEqual(options.sort(), ['control-cerebras', 'second-control']);
+        assert.deepEqual(
+          reserved.rows,
+          controls.map(({ id }) => ({ candidate_id: id })),
+        );
+        assert.deepEqual(
+          runtime.trace(id, true)?.plannedCandidates.map((c) => c.candidateId),
+          ['control-cerebras'],
+        );
+        assert.deepEqual(
+          options.sort(),
+          controls.map(({ id }) => id),
+        );
       }
       if (mixed) {
         assert.equal(result.status, 200, JSON.stringify(result.body));
         const usage = await f.connection.query(
-          "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1",
+          "SELECT record->>'outcome' AS outcome FROM usage_records WHERE request_id=$1 ORDER BY attempt_id",
           [id],
         );
-        assert.deepEqual(usage.rows, [{ outcome: 'succeeded' }]);
+        assert.deepEqual(usage.rows, [
+          ...(retry ? [{ outcome: 'failed' }] : []),
+          { outcome: 'succeeded' },
+        ]);
         if (judging)
-          assert.equal(runtime.trace(id, true)?.attempts[0]?.jevJudgment?.retryTriggered, false);
+          assert.equal(runtime.trace(id, true)?.attempts[0]?.jevJudgment?.retryTriggered, retry);
       } else {
         assert.equal(result.status, 403, JSON.stringify(result.body));
         assert.equal((result.body as { error: { code: string } }).error.code, 'no_eligible_model');
         assert.doesNotMatch(JSON.stringify(result.body), /weak-allam|allam-2-7b|"trace"/u);
-        assert.equal(runtime.trace(id, true)?.attempts[0]?.status, 'skipped');
+        const slots = await f.connection.query(
+          'SELECT attempt_id,started_at_ms FROM routing_reservation_attempts WHERE request_id=$1',
+          [id],
+        );
+        if (boundary === 'empty reservation lock') assert.deepEqual(slots.rows, []);
+        else {
+          assert.deepEqual(slots.rows, [{ attempt_id: null, started_at_ms: null }]);
+          assert.equal(runtime.trace(id, true)?.attempts[0]?.status, 'skipped');
+        }
         assert.equal(runtime.trace(id, false), undefined);
         const audit = await f.connection.query(
           "SELECT details->>'reason' AS reason FROM gateway_audit_events WHERE request_id=$1 AND kind='owned-denied'",
@@ -1766,7 +1800,52 @@ test('admission rechecks reviewed exclusions across verifiedAtMs and expiresAtMs
   try {
     const verifiedAtMs = 1_798_710_120_000;
     const expiresAtMs = 1_814_262_120_000;
-    const principal = await setupVetoAdmission(f);
+    await f.addAccount({
+      accountId: 'groq-one',
+      providerKind: 'groq',
+      origin: 'https://api.groq.com',
+    });
+    await f.addAccount({ accountId: 'cerebras-one' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [
+        {
+          id: 'weak-allam',
+          accountId: 'groq-one',
+          upstreamModelId: 'allam-2-7b',
+          basePath: '/openai/v1',
+        },
+        {
+          id: 'control-cerebras',
+          accountId: 'cerebras-one',
+          upstreamModelId: 'gpt-4o',
+          basePath: '/v1',
+        },
+      ],
+    });
+    await writeQualityRouters(f, [
+      {
+        id: 'router/allam-admission',
+        strategy: 'priority',
+        maxAttempts: 1,
+        candidates: [{ modelId: 'weak-allam', priority: 0 }],
+      },
+      {
+        id: 'router/midflight',
+        strategy: 'jev',
+        maxAttempts: 2,
+        candidates: [
+          { modelId: 'weak-allam', priority: 0 },
+          { modelId: 'control-cerebras', priority: 0 },
+        ],
+      },
+    ]);
+    const principal = await f.principal('user:veto-admission', ALLOW_ALL);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms,blocked) VALUES($1,'limit-v1','USD',60000,100,100,9000000000000,false)",
+      [principal.id],
+    );
     let currentTime = verifiedAtMs - 1;
     const contacted: string[] = [];
     const jevCandidateIds: string[] = [];

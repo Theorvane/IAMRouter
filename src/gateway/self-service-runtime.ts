@@ -3484,35 +3484,50 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           },
           durableHealth: () => probing || (durableHealth && !healthMapUnreadable),
           reserve: async ({ candidates }) => {
+            let admittedCandidateIds: readonly string[] | undefined;
             if (deadlineExpired()) return undefined;
             if (requiresReservation) {
               const expiresAt = now() + router.totalTimeoutMs;
-              const reserved = await reservations.reserve({
-                principalId: principal.id,
-                credentialId: principal.credentialId,
-                policyVersions: principal.policyVersions,
-                principalActive: principal.active,
-                statements: principal.statements,
-                requestId,
-                routeVersion: input.route.version,
-                modelAlias: router.id,
-                requestBinding: `self-service/${randomUUID()}`,
-                expiresAt,
-                candidates: candidates.map((c) => ({
-                  id: c.id,
-                  providerId: c.providerId,
-                  transportProviderId: c.registrationId,
-                  upstreamModelId: c.upstreamModelId,
-                  liability: resolvedById.get(c.id)?.liabilityCeilingUsd ?? '1',
-                  currency: 'USD',
-                  attestationId: `self-service/${c.id}`,
-                  validUntil: expiresAt,
-                })),
-              });
-              if (reserved.status !== 'admitted') return undefined;
-              handle = reserved.handle;
+              const reserved = await reservations.reserve(
+                {
+                  principalId: principal.id,
+                  credentialId: principal.credentialId,
+                  policyVersions: principal.policyVersions,
+                  principalActive: principal.active,
+                  statements: principal.statements,
+                  requestId,
+                  routeVersion: input.route.version,
+                  modelAlias: router.id,
+                  requestBinding: `self-service/${randomUUID()}`,
+                  expiresAt,
+                  candidates: candidates.map((c) => ({
+                    id: c.id,
+                    providerId: c.providerId,
+                    transportProviderId: c.registrationId,
+                    upstreamModelId: c.upstreamModelId,
+                    liability: resolvedById.get(c.id)?.liabilityCeilingUsd ?? '1',
+                    currency: 'USD',
+                    attestationId: `self-service/${c.id}`,
+                    validUntil: expiresAt,
+                  })),
+                },
+                (atMs) => {
+                  const exclusions = compileRoutingExclusions(atMs);
+                  return (id) => {
+                    const model = resolvedById.get(id);
+                    const account = model && accountsById.get(model.accountId);
+                    return !!model && !!account && !isBindingExcludedAt(exclusions, model, account);
+                  };
+                },
+              );
+              if (reserved.status === 'admitted') {
+                handle = reserved.handle;
+                admittedCandidateIds = reserved.admittedCandidateIds;
+              } else if (reserved.vetoed) admittedCandidateIds = [];
+              else return undefined;
             }
             return {
+              ...(admittedCandidateIds ? { admittedCandidateIds } : {}),
               complete: async () => {
                 if (handle) await reservations.complete(handle);
               },
@@ -3609,8 +3624,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                     connection: { transaction: (callback) => callback(tx) },
                     now,
                     resolveEvidence: async () => undefined,
-                  }).start(handle, model.id)
+                  }).start(
+                    handle,
+                    model.id,
+                    (atMs) => !isBindingExcludedAt(compileRoutingExclusions(atMs), model, current),
+                  )
                 : `${requestId}/managed/${attemptNumber + 1}`;
+              if (attemptId === undefined) return 'veto' as const;
               if (attemptId !== `${requestId}/managed/${attemptNumber + 1}`)
                 throw new SelfServiceError(503);
               await tx.query(
@@ -3630,11 +3650,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             });
             if (admitted === 'deadline' || admitted === 'veto')
               return { allowed: false, reason: admitted };
-            if (routingQualityEnforcementEnabled)
-              lockedQuotaEligibleByAccount.set(
-                model.accountId,
-                admitted ? admitted.canCoverAnotherAttempt : false,
-              );
+            lockedQuotaEligibleByAccount.set(
+              model.accountId,
+              admitted ? admitted.canCoverAnotherAttempt : false,
+            );
             if (!admitted) return { allowed: false, reason: 'quota' };
             attemptNumber++;
             attempts.set(model.id, { id: admitted.attemptId, retryable: false, uncertain: false });
