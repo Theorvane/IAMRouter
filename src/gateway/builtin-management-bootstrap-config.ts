@@ -353,6 +353,8 @@ export function createBuiltinManagementPortsFromEnv(env: NodeJS.ProcessEnv) {
   return {
     origin,
     embeddingsEnabled: env.IAMROUTER_EMBEDDINGS_ENABLED === 'true',
+    // Strict boolean env convention: only the exact lowercase "true" enables enforcement.
+    routingQualityEnforcementEnabled: env.IAMROUTER_ROUTING_QUALITY_ENFORCEMENT_ENABLED === 'true',
     openConnection: () => createPostgresConnection({}),
     ...(tokenWriter
       ? { tokenWrites: { openConnection: () => createPostgresConnection(tokenWriter) } }

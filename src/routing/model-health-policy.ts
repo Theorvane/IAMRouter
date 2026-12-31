@@ -776,7 +776,9 @@ const RERANK_ID = /(?:^|[^a-z])rerank(?:er|qa)?(?:[^a-z]|$)/iu;
 const EMBEDDING_ID =
   /(?:^|[^a-z])(?:embed(?:ding|qa)?s?|text-embedding|voyage(?=$|-)|nomic-text|jina-v[0-9]|bge-(?:large|base|small|m3|multilingual)|e5-(?:large|base|small|mistral)|gte-(?:large|base|small)|mxbai-embed|nv-embed|nvclip)(?:[^a-z]|$)/iu;
 const IMAGE_ID =
-  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|nano-banana|text-to-image|image-gen)(?:[^a-z]|$)/iu;
+  /(?:^|[^a-z])(?:dall-?e|gpt-image|chatgpt-image|imagen|flux|sdxl|sd3|stable-diffusion|ideogram|recraft|kolors|cogview|seedream|hidream|kandinsky|text-to-image|image-gen)(?:[^a-z]|$)/iu;
+const NANO_BANANA_IMAGE_LEAF = /(?:^|[^a-z])nano-banana(?:[^a-z]|$)/iu;
+
 const STT_ID =
   /(?:^|[^a-z])(?:whisper|transcrib(?:e|er|ing)|transcription|deepgram|parakeet|asr|stt|speech-to-text|speech2text)(?:[^a-z]|$)/iu;
 const TTS_ID =
@@ -811,7 +813,10 @@ export function classifyModelHealthModality(
   if (EMBEDDING_ID.test(value)) {
     return modalityResult('embeddings', 'heuristic', 'heuristic_embeddings');
   }
-  if (IMAGE_ID.test(value)) {
+  if (
+    IMAGE_ID.test(value) ||
+    NANO_BANANA_IMAGE_LEAF.test(value.slice(value.lastIndexOf('/') + 1))
+  ) {
     return modalityResult('image', 'heuristic', 'heuristic_image');
   }
   if (STT_ID.test(value)) {

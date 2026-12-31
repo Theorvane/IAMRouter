@@ -166,7 +166,6 @@ test('failover preserves the canonical request and never appends partial output'
     await f.addAccount({ accountId: 'b' });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         model('model-a', 'a', {
           capabilities: ['text', 'tools'],
@@ -262,7 +261,6 @@ test('incompatible destinations are skipped before dispatch for signed history',
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         model('compat-first', 'compat', {
           capabilities: ['text', 'tools'],
@@ -335,7 +333,6 @@ test('self-service provider-only cache directives never reach unverified compati
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         model('groq-model', 'groq', { upstreamModelId: 'llama-3.3-70b-versatile' }),
         model('openai-model', 'openai', { upstreamModelId: 'gpt-4o' }),
@@ -387,7 +384,6 @@ test('Google explicit cached content is opt-in, bounded, scoped, and never creat
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         model('gemini-a', 'google'),
         model('gemini-b', 'google'),
@@ -573,7 +569,6 @@ test('Google cache options reject non-Google routes and failover never creates o
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         model('groq-only', 'groq', { upstreamModelId: 'llama-3.3-70b-versatile' }),
         model('gem-one', 'g1', { upstreamModelId: 'gemini-2.5-pro' }),
@@ -669,7 +664,6 @@ test('precheck skips Google wire-incompatible candidates and returns 400 when on
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [
         model('gemini-tools', 'google', { capabilities: ['text', 'tools'] }),
         model('gpt-tools', 'openai', {
@@ -733,7 +727,6 @@ test('Google explicit cache creation rejects empty prefixes and keeps cached and
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('gemini-tools', 'google', { capabilities: ['text', 'tools'] })],
     });
     let creates = 0;
@@ -834,7 +827,6 @@ test('successful paid Google cache create exposes owner-scoped recovery header a
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('gemini-recover', 'google')],
     });
     const deleted: string[] = [];
@@ -910,7 +902,6 @@ test('Google cache delete handles 404/410 and redacts provider failures', async 
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('gemini-delete', 'google')],
     });
     let creates = 0;
@@ -995,7 +986,6 @@ test('Google cache scopes expire and do not survive runtime restart', async () =
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('gemini-scope', 'google')],
     });
     let clock = 1000;
@@ -1087,7 +1077,6 @@ test('Google cached function metadata blocks reasoning before create and on reus
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('gemini-functions', 'google', { capabilities: ['text', 'tools'] })],
     });
     let creates = 0;
@@ -1234,7 +1223,6 @@ test('cached function continuations require current tools capability while plain
     });
     await f.service.writeModel(actor, {
       action: 'activate',
-      allowUnclassified: true,
       models: [model('gemini-capabilities', 'google', { capabilities: ['text', 'tools'] })],
     });
     let creates = 0;
@@ -1276,7 +1264,6 @@ test('cached function continuations require current tools capability while plain
     assert.equal(creates, 2);
     await f.service.writeModel(actor, {
       action: 'update',
-      allowUnclassified: true,
       model: {
         id: 'gemini-capabilities',
         accountId: 'google',

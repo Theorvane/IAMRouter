@@ -218,6 +218,8 @@ export interface ModelRouterPanelEnv {
   /** False where the surrounding console already shows the page title. */
   readonly heading?: boolean;
   readonly locale: 'en' | 'ko';
+  /** Resolves management dictionary keys for copy owned by the shared i18n bundles. */
+  readonly translate?: (key: string, fallback: string) => string;
   readonly providerCatalog?: readonly { readonly kind: string; readonly name: string }[];
   readonly unauthorized: () => void;
   /** Opens Routing & Fallback; left out when the principal cannot open that page. */
@@ -238,6 +240,8 @@ export interface ModelRouterPanelEnv {
 export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
   const doc = env.document;
   const tr = (en: string, ko: string) => (env.locale === 'ko' ? ko : en);
+  const translate = (key: string, fallback: string) =>
+    typeof env.translate === 'function' ? env.translate(key, fallback) : fallback;
   const obj = (value: unknown): Record<string, unknown> | undefined =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -5080,9 +5084,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
       el(
         'p',
         'mr-sub',
-        tr(
+        translate(
+          'models.embedding.catalogEndpoints',
           'Catalog: GET /v1/embeddings/models · Execution: POST /v1/embeddings',
-          '카탈로그: GET /v1/embeddings/models · 실행: POST /v1/embeddings',
         ),
       ),
     );
@@ -5212,9 +5216,9 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
         el(
           'span',
           'mr-hint',
-          tr(
+          translate(
+            'models.embedding.loadedBindingHint',
             'Selecting a loaded binding appends it; manual entry remains available.',
-            '불러온 바인딩을 선택하면 추가됩니다. 직접 입력도 가능합니다.',
           ),
         ),
       );
@@ -5243,7 +5247,7 @@ export function mountModelRouterPanel(env: ModelRouterPanelEnv) {
           [
             {
               value: '',
-              label: tr('Select a loaded binding', '불러온 바인딩 선택'),
+              label: translate('models.embedding.selectLoadedBinding', 'Select a loaded binding'),
             },
             ...eligibleBindings.map((row) => {
               const id = str(row?.accountId);

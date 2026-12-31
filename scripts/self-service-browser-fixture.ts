@@ -466,7 +466,7 @@ if(params.get('surface')==='builtin') {
  const i18n=createI18n({initialLocale:locale});
  const dashboard=mountManagementDashboard({document,root:document.getElementById('root'),initialView:params.get('view')||'models',i18n,
  mountPlayground:(root,options)=>mountPlaygroundPanel({root,document,...options,session:createPlaygroundSession(),parseMarkdown:parsePlaygroundMarkdown,t:(key,vars)=>i18n.translateDynamic(key,key,vars),now:Date.now,copy:async()=>{},request:privateRequest,unauthorized:()=>{}}),
- request:privateRequest,mountSelfService:(root,mode,canWrite,options)=>mountModelRouterPanel({root,...options,heading:false,document,mode,canWrite,locale,providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
+ request:privateRequest,mountSelfService:(root,mode,canWrite,options)=>mountModelRouterPanel({root,...options,heading:false,document,mode,canWrite,locale,translate:(key,fallback)=>i18n.translateDynamic(key,fallback),providerCatalog:PROVIDER_CATALOG,request:privateRequest,unauthorized:()=>{}}),
  now:Date.now,unauthorized:()=>{},signOut:()=>{},download:()=>{},copy:async()=>{}}); dashboard.open(session);
  });
 } else createRoot(document.getElementById('root')).render(<ManagementShadcnApp request={request} initialView={params.get('view')||'models'} initialLocale={locale} initialTheme={params.get('theme')||'light'}/>);

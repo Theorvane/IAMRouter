@@ -8,6 +8,7 @@ import {
   isExcludedNonChatLiveModelId,
   isModelChatEligible,
 } from '../src/providers/model-modality.ts';
+import { classifyModelHealthModality } from '../src/routing/model-health-policy.ts';
 
 test('OpenRouter provider-declared modalities classify chat, dual-output image/video, embeddings, audio, rerank, and moderation', () => {
   const parsed = parseModelCatalog('openrouter', {
@@ -878,6 +879,32 @@ test('live non-chat leaks from router/custom-1 and FIM completion are excluded b
     'not-llama-prompt-guard-chat',
   ]) {
     assert.equal(isExcludedNonChatLiveModelId(id), false, id);
+  }
+});
+
+test('nano-banana image heuristics match only the final slash leaf, never namespace prefixes', () => {
+  for (const id of ['nano-banana/gpt-4o', 'gemini-nano-banana/gpt-4o', 'acme/nano-banana/gpt-4o']) {
+    assert.equal(isExcludedNonChatLiveModelId(id), false, id);
+    assert.equal(classifyModelHealthModality(id).modality, 'chat', `health:${id}`);
+    const classified = classifyModelId(id);
+    assert.equal(classified.modality, 'chat', `modality:${id}`);
+    assert.equal(classified.classificationSource, 'heuristic', id);
+    assert.equal(classifyCatalogEntry('openai', id, { id }).modality, 'chat', `catalog:${id}`);
+    assert.equal(isModelChatEligible(classified, id), true, id);
+  }
+  for (const id of [
+    'nano-banana-pro-preview',
+    'nano-banana-2',
+    'gemini-nano-banana-2.1',
+    'gemini-nano-banana-3',
+    'acme/nano-banana-pro-preview',
+  ]) {
+    assert.equal(isExcludedNonChatLiveModelId(id), true, id);
+    assert.equal(classifyModelHealthModality(id).modality, 'image', `health:${id}`);
+    const classified = classifyModelId(id);
+    assert.equal(classified.modality, 'image', `modality:${id}`);
+    assert.equal(classifyCatalogEntry('openai', id, { id }).modality, 'image', `catalog:${id}`);
+    assert.equal(isModelChatEligible(classified, id), false, id);
   }
 });
 
