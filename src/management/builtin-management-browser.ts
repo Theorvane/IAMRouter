@@ -698,7 +698,7 @@ const script = `(function () {
         copy: function (text) { return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()); },
         unauthorized: function () { void refresh().catch(showUnavailable); } });
     },
-    mountGuardrails:(r,p)=>{var g=window.IAMRouterGuardrails;return g?.mountRoutingGuardrailsPanel({root:r,document,request:dashboardRequest,permissions:{routingRead:p?.routingRead===true,routingWrite:p?.routingWrite===true},i18n})},
+    mountGuardrails:(r,p)=>window.IAMRouterGuardrails?.mountRoutingGuardrailsPanel({root:r,document,request:dashboardRequest,permissions:{routingRead:p?.routingRead===true,routingWrite:p?.guardrailsWrite===true},i18n}),
     document: document,
     root: dashboardRoot,
     request: dashboardRequest,
@@ -827,16 +827,12 @@ const script = `(function () {
       ...(perms
         ? {
             permissions: {
-              isAdmin: perms.isAdmin === true,
-              iamRead: perms.iamRead === true,
-              iamWrite: perms.iamWrite === true,
-              usageReadAll: perms.usageReadAll === true,
-              usageReadSelf: perms.usageReadSelf === true,
-              tokenManage: perms.tokenManage === true,
-              tokenManageSelf: perms.tokenManageSelf === true,
-              routingRead: perms.routingRead === true,
-              routingWrite: perms.routingWrite === true,
-              auditRead: perms.auditRead === true,
+              isAdmin:perms.isAdmin===true,iamRead:perms.iamRead===true,
+              iamWrite:perms.iamWrite===true,usageReadAll:perms.usageReadAll===true,
+              usageReadSelf:perms.usageReadSelf===true,tokenManage:perms.tokenManage===true,
+              tokenManageSelf:perms.tokenManageSelf===true,
+              routingRead:perms.routingRead===true,routingWrite:perms.routingWrite===true,
+              guardrailsWrite:perms.guardrailsWrite===true,auditRead:perms.auditRead===true,
             },
           }
         : {}),

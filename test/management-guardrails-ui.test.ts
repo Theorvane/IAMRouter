@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build as esbuild } from 'esbuild';
+import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
 import {
   type DashboardEnv,
   type DashboardResponse,
@@ -1858,7 +1859,8 @@ test('dashboard mounts optional guardrails on routing entry, keeps locale sync a
           routingRead:
             (permissions as { readonly routingRead?: boolean } | undefined)?.routingRead === true,
           routingWrite:
-            (permissions as { readonly routingWrite?: boolean } | undefined)?.routingWrite === true,
+            (permissions as { readonly guardrailsWrite?: boolean } | undefined)?.guardrailsWrite ===
+            true,
         },
         i18n,
       });
@@ -1893,6 +1895,7 @@ test('dashboard mounts optional guardrails on routing entry, keeps locale sync a
       tokenManageSelf: false,
       routingRead: true,
       routingWrite: false,
+      guardrailsWrite: false,
       auditRead: false,
     },
   };
@@ -1945,6 +1948,134 @@ test('dashboard mounts optional guardrails on routing entry, keeps locale sync a
   assert.equal(guardrailCalls.length, 2);
   dashboard.close();
   assert.deepEqual(disposed, [1, 2], 'logout/close must dispose the panel');
+});
+
+test('dashboard keeps guardrails read-only when shared routingWrite comes only from route:Write', async () => {
+  const root = new FakeNode('div');
+  const guardrailCalls: { method: string; body: unknown }[] = [];
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (namespace, tag) => new FakeNode(tag, namespace),
+    },
+    root,
+    request: async (path) => ({
+      status: 200,
+      ok: true,
+      json: async () =>
+        path === '/management/v1/models'
+          ? { object: 'list', data: [] }
+          : path === '/management/v1/usage'
+            ? { object: 'list', data: [], has_more: false, next_cursor: null }
+            : {},
+      text: async () => '',
+      headers: { get: () => null },
+    }),
+    now: () => Date.UTC(2026, 11, 31, 23, 30, 0),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    mountGuardrails(target, permissions) {
+      return mountRoutingGuardrailsPanel({
+        root: target,
+        document: { createElement: (tag) => new FakeNode(tag) },
+        request: async (_path, init) => {
+          guardrailCalls.push({ method: init?.method ?? 'GET', body: init?.body });
+          if ((init?.method ?? 'GET') === 'GET')
+            return response(200, {
+              scopes: [
+                baseScope({
+                  scopeKind: 'org',
+                  scopeId: 'acme',
+                  version: 3,
+                  generation: 7,
+                  allowedProviders: ['groq'],
+                }),
+              ],
+            });
+          return response(200, {
+            scope: baseScope({
+              scopeKind: 'org',
+              scopeId: 'acme',
+              version: 4,
+              generation: 8,
+            }),
+          });
+        },
+        permissions: {
+          routingRead: permissions?.routingRead === true,
+          routingWrite: permissions?.guardrailsWrite === true,
+        },
+      });
+    },
+  };
+  const dashboard = mountManagementDashboard(env);
+  const session: DashboardSession = {
+    principalId: 'human:ops',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: false,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      guardrailsWrite: false,
+      auditRead: false,
+    },
+  };
+  dashboard.open(session);
+  await flush();
+  const routingNav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(routingNav);
+  routingNav.fire('click');
+  await flush();
+  assert.equal(guardrailCalls.length, 1);
+  assert.equal(guardrailCalls[0]?.method, 'GET');
+  const visible = textOf(root);
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.en.title));
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.en.readOnly));
+  const save = all(root).find((node) => node.tag === 'button' && node.attributes.name === 'save') as
+    | FakeControl
+    | undefined;
+  assert.equal(save?.disabled, true);
+  save?.click();
+  await flush();
+  assert.equal(guardrailCalls.length, 1, 'read-only mixed-permission reader must not send PUT');
+  assert.equal(
+    guardrailCalls.some((call) => call.method === 'PUT'),
+    false,
+  );
+  const origin = 'https://management.synthetic.test';
+  const served = managementBrowserResponse(
+    new Request(`${origin}/management.js`, {
+      headers: {
+        host: new URL(origin).host,
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'script',
+      },
+    }),
+    origin,
+  );
+  const servedSource = (await served?.text()) ?? '';
+  assert.ok(servedSource.includes('routingWrite:p?.guardrailsWrite===true'));
+  assert.ok(!servedSource.includes('routingWrite:p?.routingWrite===true'));
+  dashboard.close();
 });
 
 test('dashboard hides guardrails on 404 and keeps rendering when the deferred script is missing', async () => {
@@ -2009,7 +2140,7 @@ test('dashboard hides guardrails on 404 and keeps rendering when the deferred sc
         request,
         permissions: {
           routingRead: permissions?.routingRead === true,
-          routingWrite: permissions?.routingWrite === true,
+          routingWrite: permissions?.guardrailsWrite === true,
         },
       });
     },
@@ -2155,7 +2286,7 @@ test('dashboard discards stale guardrail responses on unmount and logout', async
         request,
         permissions: {
           routingRead: permissions?.routingRead === true,
-          routingWrite: permissions?.routingWrite === true,
+          routingWrite: permissions?.guardrailsWrite === true,
         },
         i18n,
       });
@@ -2189,6 +2320,7 @@ test('dashboard discards stale guardrail responses on unmount and logout', async
       tokenManageSelf: false,
       routingRead: true,
       routingWrite: true,
+      guardrailsWrite: true,
       auditRead: false,
     },
   };

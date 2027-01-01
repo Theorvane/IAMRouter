@@ -2874,8 +2874,20 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               ? { kind: 'error', status: 400 }
               : await operations.testJevConfig(actor, requestId, body, request.signal);
         } else if (domain === 'routing-guardrails-read') {
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
           result = await operations.guardrailPolicy(actor, requestId);
         } else if (domain === 'routing-guardrails-write') {
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
           result =
             preReadGuardrailBody === undefined
               ? { kind: 'error', status: 400 }
@@ -2981,6 +2993,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           { action: 'routing:WriteConfiguration', resource: 'routing-configuration:organization' },
           { action: 'route:Write', resource: 'arn:iamrouter::route/*' },
         ]).effect === 'Allow';
+      const guardrailsWrite =
+        anyAllowed([
+          { action: 'routing:WriteConfiguration', resource: 'routing-configuration:organization' },
+        ]).effect === 'Allow';
       const auditRead =
         anyAllowed([
           { action: 'audit:Read', resource: 'principal:*' },
@@ -3011,6 +3027,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 tokenManageSelf,
                 routingRead,
                 routingWrite,
+                guardrailsWrite,
                 auditRead,
               },
             }

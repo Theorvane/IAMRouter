@@ -78,8 +78,16 @@ async function fixture(
     );
     INSERT INTO iam_principals VALUES ('synthetic-human','human',true);
   `);
+  let nowMs = 100000;
+  let monoMs = 100000;
+  let authAuditHook: ((operation: unknown, outcome: unknown) => void | Promise<void>) | undefined;
   const client = {
-    query: async (sql: string, params: readonly unknown[]) => db.query(sql, [...params]),
+    query: async (sql: string, params: readonly unknown[]) => {
+      const result = await db.query(sql, [...params]);
+      if (sql.startsWith('INSERT INTO management_auth_audit'))
+        await authAuditHook?.(params[1], params[2]);
+      return result;
+    },
   };
   await createBuiltinManagementStore(client).enroll(
     'synthetic.user',
@@ -193,8 +201,8 @@ async function fixture(
   const handle = createBuiltinManagementHandler({
     client,
     origin,
-    now: () => 100000,
-    monotonic: () => 100000,
+    now: () => nowMs,
+    monotonic: () => monoMs,
     ...(options.withGuardrail === false
       ? {}
       : {
@@ -333,6 +341,15 @@ async function fixture(
       compareCalls = 0;
       auditCalls = 0;
       auditEvents.length = 0;
+    },
+    advance(ms: number) {
+      nowMs += ms;
+      monoMs += ms;
+    },
+    setAuthAuditHook(
+      hook: ((operation: unknown, outcome: unknown) => void | Promise<void>) | undefined,
+    ) {
+      authAuditHook = hook;
     },
     cleanup: async () => {
       await db.close();
@@ -583,6 +600,101 @@ test('guardrail IAM requires organization read/write and session loss returns 40
       ).status,
       401,
     );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('session expiry during guardrail admission audit returns 401 before store read or CAS', async () => {
+  const f = await fixture();
+  try {
+    const first = await f.login();
+    let armed = false;
+    f.setAuthAuditHook((operation, outcome) => {
+      if (armed && operation === 'session' && outcome === 'allowed') {
+        armed = false;
+        f.advance(16 * 60 * 1000);
+      }
+    });
+    armed = true;
+    const get = await f.request(path, 'GET', first.cookie);
+    assert.equal(get.status, 401);
+    assert.deepEqual(await get.json(), { error: 'unauthorized' });
+    assert.equal(f.readCalls, 0, 'expired GET session must not reach the store');
+    assert.equal(f.compareCalls, 0);
+
+    const second = await f.login();
+    armed = true;
+    const put = await f.request(
+      path,
+      'PUT',
+      second.cookie,
+      { scope: scope(), expected: null },
+      { 'x-csrf-token': second.csrf },
+    );
+    assert.equal(put.status, 401);
+    assert.deepEqual(await put.json(), { error: 'unauthorized' });
+    assert.equal(f.readCalls, 0, 'expired PUT session must not reach the store');
+    assert.equal(f.compareCalls, 0, 'expired PUT session must not attempt CAS');
+    assert.equal(f.auditCalls, 0);
+    assert.deepEqual(await f.scopes(), []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('session permission guardrailsWrite requires exact organization write and mixed permissions stay read-only', async () => {
+  const f = await fixture();
+  try {
+    await f.setStatements([
+      {
+        effect: 'Allow',
+        actions: ['routing:ReadConfiguration'],
+        resources: ['routing-configuration:organization'],
+      },
+      { effect: 'Allow', actions: ['route:Write'], resources: ['arn:iamrouter::route/*'] },
+    ]);
+    const { cookie, csrf } = await f.login();
+    const session = await f.request('/management/auth/session', 'GET', cookie);
+    assert.equal(session.status, 200);
+    const sessionBody = (await session.json()) as {
+      readonly permissions?: Record<string, unknown>;
+    };
+    assert.equal(sessionBody.permissions?.routingRead, true);
+    assert.equal(
+      sessionBody.permissions?.routingWrite,
+      true,
+      'shared routingWrite must still include route:Write for existing routing drafts',
+    );
+    assert.equal(
+      sessionBody.permissions?.guardrailsWrite,
+      false,
+      'guardrailsWrite must require routing:WriteConfiguration on the organization resource',
+    );
+    assert.equal((await f.request(path, 'GET', cookie)).status, 200);
+    const put = await f.request(
+      path,
+      'PUT',
+      cookie,
+      { scope: scope(), expected: null },
+      { 'x-csrf-token': csrf },
+    );
+    assert.equal(put.status, 403);
+    assert.deepEqual(await put.json(), { error: 'forbidden' });
+    assert.deepEqual(await f.scopes(), []);
+
+    await f.setStatements([
+      {
+        effect: 'Allow',
+        actions: ['routing:ReadConfiguration', 'routing:WriteConfiguration'],
+        resources: ['routing-configuration:organization'],
+      },
+      { effect: 'Allow', actions: ['route:Write'], resources: ['arn:iamrouter::route/*'] },
+    ]);
+    const allowedSession = (await (
+      await f.request('/management/auth/session', 'GET', cookie)
+    ).json()) as { readonly permissions?: Record<string, unknown> };
+    assert.equal(allowedSession.permissions?.guardrailsWrite, true);
   } finally {
     await f.cleanup();
   }

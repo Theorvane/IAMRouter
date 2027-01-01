@@ -490,9 +490,12 @@ test('deferred management-guardrails asset is ordered before management.js, same
     new Request(`${origin}/management.js`, { headers: validHeaders }),
     origin,
   );
-  const mainBytes = Buffer.byteLength((await main?.text()) ?? '');
+  const mainSource = (await main?.text()) ?? '';
+  const mainBytes = Buffer.byteLength(mainSource);
   assert.ok(mainBytes <= 1_047_783, `/management.js glue budget exceeded: ${mainBytes}`);
   assert.ok(mainBytes < 1_048_576, `/management.js must stay strictly below 1 MiB: ${mainBytes}`);
+  assert.match(mainSource, /routingWrite:p\?\.guardrailsWrite===true/u);
+  assert.doesNotMatch(mainSource, /routingWrite:p\?\.routingWrite===true/u);
 
   for (const headers of [
     { ...validHeaders, 'sec-fetch-dest': 'style' },
