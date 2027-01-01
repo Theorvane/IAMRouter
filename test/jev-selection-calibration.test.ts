@@ -19,6 +19,7 @@ import {
   renderJevSelectionState,
   renderLegacyJevSelectionState,
   selectionRowFromEvidence,
+  selectJevTask,
 } from '../src/routing/jev-selection-evidence.ts';
 import { createJevStrategy } from '../src/routing/owned-strategy.ts';
 import { planRoute } from '../src/routing/plan-route.ts';
@@ -49,12 +50,37 @@ interface CalibrationScenario {
   readonly id: string;
   readonly family: string;
   readonly image?: boolean;
+  readonly inputImage?: boolean;
+  readonly inputTools?: boolean;
   readonly prompt: string;
   readonly secret?: string;
   readonly endpoint?: string;
   readonly balance?: string;
   readonly candidates: readonly SyntheticCandidate[];
   readonly expectedOptions: readonly string[];
+  readonly expectedTask?: JevSelectionTask;
+  readonly expectedLanguages?: readonly string[];
+  readonly expectedTools?: boolean;
+  readonly expectedImage?: boolean;
+  readonly expectedAdmittedIds?: readonly string[];
+  readonly expectedExcluded?: readonly {
+    readonly candidateId: string;
+    readonly reason: string;
+  }[];
+}
+
+interface HeldOutCalibrationScenario extends CalibrationScenario {
+  readonly inputImage: boolean;
+  readonly inputTools: boolean;
+  readonly expectedTask: JevSelectionTask;
+  readonly expectedLanguages: readonly string[];
+  readonly expectedTools: boolean;
+  readonly expectedImage: boolean;
+  readonly expectedAdmittedIds: readonly string[];
+  readonly expectedExcluded: readonly {
+    readonly candidateId: string;
+    readonly reason: string;
+  }[];
 }
 
 function row(
@@ -146,6 +172,23 @@ function candidate(
     expected: overrides,
     gates,
   };
+}
+
+function serializedJsonContains(value: unknown, needle: string): boolean {
+  if (typeof value === 'string') {
+    if (value.includes(needle)) return true;
+    try {
+      return serializedJsonContains(JSON.parse(value), needle);
+    } catch {
+      return false;
+    }
+  }
+  if (Array.isArray(value)) return value.some((entry) => serializedJsonContains(entry, needle));
+  if (typeof value === 'object' && value !== null)
+    return Object.entries(value).some(
+      ([key, entry]) => key.includes(needle) || serializedJsonContains(entry, needle),
+    );
+  return false;
 }
 
 const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
@@ -343,21 +386,30 @@ const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
   },
 ];
 
-const HELD_OUT_SCENARIOS: readonly CalibrationScenario[] = [
+const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-translation',
     family: 'translation',
+    inputImage: false,
+    inputTools: false,
     prompt: 'Translate this note into Korean.',
     candidates: [
       candidate('translator-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
       candidate('translator-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
     ],
     expectedOptions: ['translator-a', 'translator-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en', 'ko'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['translator-a', 'translator-b'],
+    expectedExcluded: [],
   },
   {
     id: 'heldout-chart',
     family: 'chart-reading',
-    image: true,
+    inputImage: true,
+    inputTools: false,
     prompt: 'Read the chart and explain it',
     candidates: [
       candidate('chart-unknown', 'heldout-c', { task: 'vision', vision: 'unk' }),
@@ -365,10 +417,18 @@ const HELD_OUT_SCENARIOS: readonly CalibrationScenario[] = [
       candidate('chart-b', 'heldout-b', { task: 'vision', vision: 'verified' }),
     ],
     expectedOptions: ['chart-a', 'chart-b'],
+    expectedTask: 'vision',
+    expectedLanguages: ['en'],
+    expectedTools: false,
+    expectedImage: true,
+    expectedAdmittedIds: ['chart-a', 'chart-b'],
+    expectedExcluded: [{ candidateId: 'chart-unknown', reason: 'capability' }],
   },
   {
     id: 'heldout-incident',
     family: 'incident-analysis',
+    inputImage: false,
+    inputTools: false,
     prompt: 'Diagnose why a service is timing out.',
     candidates: [
       candidate('incident-b', 'heldout-b', { taskTier: 'high' }),
@@ -376,6 +436,192 @@ const HELD_OUT_SCENARIOS: readonly CalibrationScenario[] = [
       candidate('disabled', 'heldout-c', { taskTier: 'high' }, { disabled: true }),
     ],
     expectedOptions: ['incident-a', 'incident-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['incident-a', 'incident-b'],
+    expectedExcluded: [{ candidateId: 'disabled', reason: 'disabled' }],
+  },
+  {
+    id: 'heldout-korean-output-mixed',
+    family: 'korean-output-mixed',
+    inputImage: false,
+    inputTools: false,
+    prompt: '한국어로 답해 주세요: Explain how a bicycle brake works.',
+    candidates: [
+      candidate('ko-output-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate('ko-output-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
+    ],
+    expectedOptions: ['ko-output-a', 'ko-output-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en', 'ko'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['ko-output-a', 'ko-output-b'],
+    expectedExcluded: [],
+  },
+  {
+    id: 'heldout-tools-required',
+    family: 'tools-required',
+    inputImage: false,
+    inputTools: true,
+    prompt: 'Summarize the latest build status using the provided tool.',
+    candidates: [
+      candidate('tools-b', 'heldout-b', { taskTier: 'mid', cost: 'high' }),
+      candidate('tools-a', 'heldout-a', { taskTier: 'mid', cost: 'low' }),
+    ],
+    expectedOptions: ['tools-a', 'tools-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en'],
+    expectedTools: true,
+    expectedImage: false,
+    expectedAdmittedIds: ['tools-a', 'tools-b'],
+    expectedExcluded: [],
+  },
+  {
+    id: 'heldout-image-reasoning',
+    family: 'image-reasoning',
+    inputImage: true,
+    inputTools: false,
+    prompt: 'Think step by step and explain what is wrong with this diagram.',
+    candidates: [
+      candidate('reason-b', 'heldout-b', {
+        task: 'vision',
+        taskTier: 'high',
+        vision: 'verified',
+        cost: 'high',
+      }),
+      candidate('reason-a', 'heldout-a', {
+        task: 'vision',
+        taskTier: 'high',
+        vision: 'verified',
+        cost: 'low',
+      }),
+    ],
+    expectedOptions: ['reason-a', 'reason-b'],
+    expectedTask: 'vision',
+    expectedLanguages: ['en'],
+    expectedTools: false,
+    expectedImage: true,
+    expectedAdmittedIds: ['reason-a', 'reason-b'],
+    expectedExcluded: [],
+  },
+  {
+    id: 'heldout-diagram-reasoning-control',
+    family: 'diagram-reasoning-control',
+    inputImage: false,
+    inputTools: false,
+    prompt: 'Think step by step and explain what is wrong with this diagram.',
+    candidates: [
+      candidate('reason-control-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate('reason-control-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
+    ],
+    expectedOptions: ['reason-control-a', 'reason-control-b'],
+    expectedTask: 'reasoning',
+    expectedLanguages: ['en'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['reason-control-a', 'reason-control-b'],
+    expectedExcluded: [],
+  },
+  {
+    id: 'heldout-translation-multiline',
+    family: 'translation-multiline',
+    inputImage: false,
+    inputTools: false,
+    prompt: 'Translate\r\nthis\r\nnote\r\ninto Korean.\r\n',
+    candidates: [
+      candidate('multiline-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate('multiline-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
+    ],
+    expectedOptions: ['multiline-a', 'multiline-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en', 'ko'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['multiline-a', 'multiline-b'],
+    expectedExcluded: [],
+  },
+  {
+    id: 'heldout-korean-language-rejection',
+    family: 'korean-language-rejection',
+    inputImage: false,
+    inputTools: false,
+    prompt: '한국어로 이 요청을 요약해 주세요: Summarize the deployment notes.',
+    candidates: [
+      candidate('ko-en-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate(
+        'english-only',
+        'heldout-c',
+        { taskTier: 'high', cost: 'mid' },
+        { supportedLanguages: ['en'] },
+      ),
+      candidate('ko-en-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
+    ],
+    expectedOptions: ['ko-en-a', 'ko-en-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en', 'ko'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['ko-en-a', 'ko-en-b'],
+    expectedExcluded: [{ candidateId: 'english-only', reason: 'capability' }],
+  },
+  {
+    id: 'heldout-tie-breaker-warmth-id',
+    family: 'comparison-tie-breakers',
+    inputImage: false,
+    inputTools: false,
+    prompt: 'Choose the best option for this request.',
+    candidates: [
+      candidate('tie-alpha-warm', 'heldout-a', {
+        taskTier: 'mid',
+        cost: 'mid',
+        speed: 'fast',
+        reliability: 'good',
+        localLeft: 'high',
+        provLeft: 'high',
+        room: 'wide',
+        cacheWarm: 'yes',
+      }),
+      candidate('tie-Zeta-warm', 'heldout-b', {
+        taskTier: 'mid',
+        cost: 'mid',
+        speed: 'fast',
+        reliability: 'good',
+        localLeft: 'high',
+        provLeft: 'high',
+        room: 'wide',
+        cacheWarm: 'yes',
+      }),
+      candidate('tie-beta-cold', 'heldout-c', {
+        taskTier: 'mid',
+        cost: 'mid',
+        speed: 'fast',
+        reliability: 'good',
+        localLeft: 'high',
+        provLeft: 'high',
+        room: 'wide',
+        cacheWarm: 'no',
+      }),
+      candidate('tie-Alpha-cold', 'heldout-d', {
+        taskTier: 'mid',
+        cost: 'mid',
+        speed: 'fast',
+        reliability: 'good',
+        localLeft: 'high',
+        provLeft: 'high',
+        room: 'wide',
+        cacheWarm: 'no',
+      }),
+    ],
+    expectedOptions: ['tie-Zeta-warm', 'tie-alpha-warm', 'tie-Alpha-cold', 'tie-beta-cold'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['tie-Alpha-cold', 'tie-Zeta-warm', 'tie-alpha-warm', 'tie-beta-cold'],
+    expectedExcluded: [],
   },
 ];
 
@@ -493,6 +739,28 @@ test('v3 compact JSON state supports only reviewed closed enums and explicit unk
   }
 });
 
+test('v3 task selector keeps image first, then trusted code, then reasoning signals', () => {
+  assert.equal(
+    selectJevTask({ hasImage: true, reasoningEffort: 'high', trustedTask: 'code' }),
+    'vision',
+  );
+  assert.equal(selectJevTask({ hasImage: true, trustedTask: 'reasoning' }), 'vision');
+  assert.equal(
+    selectJevTask({ hasImage: false, trustedTask: 'code', reasoningEffort: 'high' }),
+    'code',
+  );
+  assert.equal(selectJevTask({ hasImage: false, reasoningEffort: 'high' }), 'reasoning');
+  assert.equal(selectJevTask({ hasImage: false, reasoning: { enabled: true } }), 'reasoning');
+  assert.equal(
+    selectJevTask({ hasImage: false, reasoning: { enabled: false }, reasoningEffort: 'high' }),
+    'chat',
+  );
+  assert.equal(selectJevTask({ hasImage: false, trustedTask: 'vision' }), 'vision');
+  assert.equal(selectJevTask({ hasImage: false, trustedTask: 'reasoning' }), 'reasoning');
+  assert.equal(selectJevTask({ hasImage: false }), 'chat');
+  assert.equal(selectJevTask({ hasImage: false, reasoningEffort: 'none' }), 'chat');
+});
+
 const columns = [
   'id',
   'taskTier',
@@ -508,14 +776,26 @@ const columns = [
 
 for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
   test(`offline eligibility and mapped v3 rows: ${scenario.id}`, async () => {
-    const hasImage = scenario.image === true;
-    const hasTools = scenario.family === 'mixed-language';
+    const hasImage = scenario.inputImage ?? scenario.image === true;
+    const hasTools = scenario.inputTools ?? scenario.family === 'mixed-language';
     const prompt = classifyRoutingPrompt({ text: scenario.prompt, hasImages: hasImage, hasTools });
+    if (scenario.expectedTask !== undefined) {
+      assert.equal(prompt.task, scenario.expectedTask, `${scenario.id} raw classifier task oracle`);
+    }
+    assert.equal(prompt.easyVetoes.includes('tools'), hasTools, `${scenario.id} tools veto oracle`);
     const task = hasImage
       ? 'vision'
       : prompt.task === 'code' || prompt.task === 'reasoning'
         ? prompt.task
         : 'chat';
+    const expectedTask = scenario.expectedTask ?? task;
+    const classifierLanguages = [...prompt.requiredLanguages].sort();
+    const expectedLanguages = [...(scenario.expectedLanguages ?? classifierLanguages)].sort();
+    const expectedTools = scenario.expectedTools ?? hasTools;
+    const expectedImage = scenario.expectedImage ?? hasImage;
+    const expectedAdmittedIds = scenario.expectedAdmittedIds ?? scenario.expectedOptions;
+    assert.equal(task, expectedTask, `${scenario.id} task oracle`);
+    assert.deepEqual(classifierLanguages, expectedLanguages, `${scenario.id} language oracle`);
     const candidates = scenario.candidates.map(({ candidateId: id, providerId, row, gates }) => {
       const classification =
         row.vision === 'unk'
@@ -566,8 +846,24 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       now: NOW,
     });
     const admitted = plan.stages[0]?.candidates ?? [];
-    assert.deepEqual(admitted.map((c) => c.id).sort(), [...scenario.expectedOptions].sort());
+    assert.deepEqual(
+      admitted.map((c) => c.id).sort(),
+      [...expectedAdmittedIds].sort(),
+      `${scenario.id} admitted candidates`,
+    );
+    for (const id of scenario.expectedOptions)
+      assert.ok(expectedAdmittedIds.includes(id), `${scenario.id} shortlist ${id} admitted`);
+    if (scenario.expectedExcluded !== undefined) {
+      assert.deepEqual(
+        Object.fromEntries(plan.excluded.map((entry) => [entry.candidateId, entry.reason])),
+        Object.fromEntries(
+          scenario.expectedExcluded.map((entry) => [entry.candidateId, entry.reason]),
+        ),
+        `${scenario.id} exclusions`,
+      );
+    }
     let v3 = '';
+    let wireBody = '';
     const strategy = createJevStrategy({
       enabled: true,
       environment: 'research',
@@ -589,12 +885,13 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       },
       fetchDecision: async (request, _signal, _status, _failure, dispatch) => {
         dispatch?.();
-        v3 = JSON.parse(serializeJevDecisionWireBody(request)).state;
+        wireBody = serializeJevDecisionWireBody(request);
+        v3 = JSON.parse(wireBody).state;
         return {};
       },
       decode: (_, ids) => ids.at(-1),
     });
-    const result = await strategy.selectDetailed?.(admitted);
+    const result = await strategy.selectDetailed?.([...admitted].reverse());
     const selection = result?.jevDecision?.selection;
     assert.ok(selection?.version === 3);
     assert.deepEqual(selection.candidateIds, scenario.expectedOptions);
@@ -624,17 +921,23 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       options: snapshots,
       selectedIndex: expected.length - 1,
     });
-    assert.deepEqual(JSON.parse(v3), {
+    const wire = JSON.parse(v3);
+    assert.deepEqual(wire, {
       v: 3,
-      task,
-      languages: [...prompt.requiredLanguages].sort(),
-      needsImage: hasImage,
-      tools: hasTools,
+      task: expectedTask,
+      languages: expectedLanguages,
+      needsImage: expectedImage,
+      tools: expectedTools,
       contextDemand: 'low',
       outputDemand: 'low',
       cols: columns,
       rows: snapshots.map((snapshot, i) => [optionIds[i], ...Object.values(snapshot)].join(' ')),
     });
+    assert.ok(['chat', 'code', 'vision', 'reasoning'].includes(wire.task), scenario.id);
+    for (const language of wire.languages)
+      assert.match(language, /^[a-z]{2,3}$/u, `${scenario.id} language enum`);
+    assert.ok(['low', 'mid', 'high', 'unk'].includes(wire.contextDemand), scenario.id);
+    assert.ok(['low', 'mid', 'high', 'unk'].includes(wire.outputDemand), scenario.id);
     const v2 = renderLegacyJevSelectionState({
       task,
       tools: hasTools ? 'yes' : 'no',
@@ -642,6 +945,22 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       outputTokens: 512,
       rows: expected.map((c) => c.row),
     });
+    assert.equal(
+      v2.split('\n')[0],
+      `task=${expectedTask} tools=${expectedTools ? 'yes' : 'no'} ctx=12 out=512 stream=no`,
+      `${scenario.id} v2 header oracle`,
+    );
+    const decisionJson = JSON.stringify(result);
+    const wireRecord = JSON.parse(wireBody);
+    assert.deepEqual(Object.keys(wireRecord).sort(), ['instruction', 'options', 'state']);
+    assert.equal(
+      wireRecord.instruction,
+      JEV_SELECTION_INSTRUCTION,
+      `${scenario.id} wire instruction`,
+    );
+    assert.equal(wireRecord.state, v3, `${scenario.id} wire state`);
+    assert.deepEqual(wireRecord.options, optionIds, `${scenario.id} wire options`);
+    const decisionRecord = JSON.parse(decisionJson);
     for (const forbidden of [
       scenario.prompt,
       scenario.secret ?? '',
@@ -654,6 +973,22 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       if (forbidden.length === 0) continue;
       assert.equal(v3.includes(forbidden), false, `${scenario.id} leaked ${forbidden}`);
       assert.equal(v2.includes(forbidden), false, `${scenario.id} v2 leaked ${forbidden}`);
+      assert.equal(wireBody.includes(forbidden), false, `${scenario.id} wire leaked ${forbidden}`);
+      assert.equal(
+        decisionJson.includes(forbidden),
+        false,
+        `${scenario.id} decision leaked ${forbidden}`,
+      );
+      assert.equal(
+        serializedJsonContains(wireRecord, forbidden),
+        false,
+        `${scenario.id} decoded wire leaked ${forbidden}`,
+      );
+      assert.equal(
+        serializedJsonContains(decisionRecord, forbidden),
+        false,
+        `${scenario.id} decoded decision leaked ${forbidden}`,
+      );
     }
 
     const budget = measureJevPromptBudget({
@@ -666,7 +1001,9 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
     });
     assert.equal(budget.ok, true, scenario.id);
     assert.ok(v3.length <= 1200, scenario.id);
+    assert.ok(Buffer.byteLength(v3, 'utf8') <= 1200, scenario.id);
     assert.ok(v2.length <= 1200, scenario.id);
+    assert.ok(Buffer.byteLength(v2, 'utf8') <= 1200, scenario.id);
   });
 }
 
@@ -678,6 +1015,70 @@ test('offline calibration separates calibration and held-out prompt families', (
   for (const heldOut of HELD_OUT_SCENARIOS) {
     assert.equal(calibrationPrompts.has(heldOut.prompt), false, heldOut.id);
   }
+});
+
+test('Korean output requirement denies an English-only candidate for language coverage', () => {
+  const prompt = classifyRoutingPrompt({
+    text: '한국어로 이 요청을 요약해 주세요: Summarize the deployment notes.',
+  });
+  assert.equal(prompt.task, 'chat');
+  assert.deepEqual([...prompt.requiredLanguages].sort(), ['en', 'ko']);
+  const evidence = {
+    upstreamModelId: 'english-only',
+    tier: 'high' as const,
+    verifiedAtMs: NOW - 1,
+    expiresAtMs: NOW + 1,
+  };
+  assert.deepEqual(
+    evaluateCandidateTierAndLanguage({
+      prompt,
+      nowMs: NOW,
+      evidence: { ...evidence, supportedLanguages: ['en'] },
+    }),
+    { allowed: false, effectiveTier: 'high', requiredTier: 'high', reason: 'language_unsupported' },
+  );
+  const allowed = evaluateCandidateTierAndLanguage({
+    prompt,
+    nowMs: NOW,
+    evidence: { ...evidence, supportedLanguages: ['ko', 'en'] },
+  });
+  assert.equal(allowed.allowed, true);
+  assert.equal(allowed.reason, 'allowed');
+});
+
+test('prompt inspection normalizes line breaks and translation targets before classification', () => {
+  const lineBroken = classifyRoutingPrompt({
+    text: 'Translate\r\nthis\r\nnote\r\ninto Korean.\r\n',
+  });
+  assert.equal(lineBroken.language, 'en');
+  assert.equal(lineBroken.task, 'chat');
+  assert.deepEqual([...lineBroken.requiredLanguages].sort(), ['en', 'ko']);
+  const wrapped = classifyRoutingPrompt({ text: 'Please explain Latin\nAmerica in Korean.' });
+  assert.equal(wrapped.task, 'chat');
+  assert.deepEqual([...wrapped.requiredLanguages].sort(), ['en', 'ko']);
+  const wrappedSubject = classifyRoutingPrompt({
+    text: 'Explain why so many different languages are spoken in Latin\nAmerica',
+  });
+  assert.equal(wrappedSubject.language, 'en');
+  assert.equal(wrappedSubject.task, 'chat');
+  assert.deepEqual([...wrappedSubject.requiredLanguages].sort(), ['en']);
+  assert.equal(wrappedSubject.easyVetoes.includes('unknown_language'), false);
+  const fromTo = classifyRoutingPrompt({
+    text: 'Translate from Korean to English and Japanese.',
+  });
+  assert.equal(fromTo.task, 'chat');
+  assert.deepEqual([...fromTo.requiredLanguages].sort(), ['en', 'ja', 'ko']);
+  const list = classifyRoutingPrompt({
+    text: 'Translate this note into Korean and Japanese.',
+  });
+  assert.equal(list.task, 'chat');
+  assert.deepEqual([...list.requiredLanguages].sort(), ['en', 'ja', 'ko']);
+  const mixedTarget = classifyRoutingPrompt({
+    text: 'Translate this note into Korean and include a Japanese translation.',
+  });
+  assert.equal(mixedTarget.language, 'en');
+  assert.equal(mixedTarget.task, 'chat');
+  assert.deepEqual([...mixedTarget.requiredLanguages].sort(), ['en', 'ja', 'ko']);
 });
 
 test('compact v3 timeout preserves actually sent selectionOptions with null selected index', async () => {

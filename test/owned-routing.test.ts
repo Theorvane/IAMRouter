@@ -691,3 +691,167 @@ test('invalid or timed-out Jev decisions cannot restore quality-excluded candida
     assert.deepEqual(contacted, ['eligible'], mode);
   }
 });
+
+test('preferredCandidateId ties final priority planning after admitted filtering and preserves preplan order', async () => {
+  const traces = createRoutingTraceStore();
+  const reserved: string[][] = [];
+  const f = fixture({
+    routeStrategy: 'priority',
+    preferredCandidateId: 'z',
+    sessionDigest: 'SYNTHETIC-SESSION-DIGEST-SENTINEL',
+    maxAttempts: 1,
+    traceStore: traces,
+  });
+  const result = await invokeOwnedRoute({
+    ...f.input,
+    ports: {
+      ...f.input.ports,
+      reserve: async (request) => {
+        f.calls.push('reserve');
+        reserved.push(request.candidates.map((candidate) => candidate.id));
+        return {
+          complete: async () => {
+            f.calls.push('complete');
+          },
+        };
+      },
+    },
+  });
+  assert.equal(result.status, 'invoked');
+  assert.deepEqual(reserved, [['a', 'z']], 'preplan reservation order stays preference-free');
+  assert.deepEqual(f.calls, ['reserve', 'z', 'complete']);
+  const trace = traces.get('request');
+  assert.ok(trace);
+  assert.deepEqual(
+    trace.plannedCandidates.map((candidate) => candidate.candidateId),
+    ['z'],
+  );
+  const serialized = JSON.stringify({ audit: f.audit, trace, result });
+  assert.equal(serialized.includes('SYNTHETIC-SESSION-DIGEST-SENTINEL'), false);
+  assert.equal(serialized.includes('preferredCandidateId'), false);
+
+  const admitted = fixture({
+    routeStrategy: 'priority',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+  });
+  const limited = await invokeOwnedRoute({
+    ...admitted.input,
+    ports: {
+      ...admitted.input.ports,
+      reserve: async () => {
+        admitted.calls.push('reserve');
+        return {
+          admittedCandidateIds: ['a'],
+          complete: async () => {
+            admitted.calls.push('complete');
+          },
+        };
+      },
+    },
+  });
+  assert.equal(limited.status, 'invoked');
+  assert.deepEqual(admitted.calls, ['reserve', 'a', 'complete']);
+
+  const excluded = fixture({
+    routeStrategy: 'priority',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    candidates: [{ ...candidateZ, capabilityEligible: false }, candidateA],
+  });
+  const excludedResult = await invokeOwnedRoute(excluded.input);
+  assert.equal(excludedResult.status, 'invoked');
+  assert.deepEqual(excluded.calls, ['reserve', 'a', 'complete']);
+});
+
+test('preferredCandidateId non-plan branch applies only without an explicit winner before slicing', async () => {
+  const preferred = fixture({ preferredCandidateId: 'z', maxAttempts: 1 });
+  assert.equal((await invokeOwnedRoute(preferred.input)).status, 'invoked');
+  assert.deepEqual(preferred.calls, ['reserve', 'z', 'complete']);
+
+  const explicit = fixture({
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    strategy: {
+      id: 'fixture',
+      select: async () => ({ candidateId: 'a' }),
+    },
+  });
+  assert.equal((await invokeOwnedRoute(explicit.input)).status, 'invoked');
+  assert.deepEqual(explicit.calls, ['reserve', 'a', 'complete']);
+
+  const explicitPlan = fixture({
+    routeStrategy: 'priority',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    strategy: {
+      id: 'fixture',
+      select: async () => ({ candidateId: 'a' }),
+    },
+  });
+  assert.equal((await invokeOwnedRoute(explicitPlan.input)).status, 'invoked');
+  assert.deepEqual(explicitPlan.calls, ['reserve', 'a', 'complete']);
+});
+
+test('preferredCandidateId skips weighted latency and valid Jev winners while supporting priority fallback', async () => {
+  const weighted = fixture({
+    routeStrategy: 'weighted',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    random: () => 0,
+    candidates: [
+      { ...candidateZ, weight: 1 },
+      { ...candidateA, weight: 100 },
+    ],
+  });
+  assert.equal((await invokeOwnedRoute(weighted.input)).status, 'invoked');
+  assert.deepEqual(weighted.calls, ['reserve', 'a', 'complete']);
+
+  const targetStates = createRoutingTargetStateStore();
+  for (let index = 0; index < 5; index++) {
+    targetStates.recordSuccess('a', 10, 1000);
+    targetStates.recordSuccess('z', 500, 1000);
+  }
+  const latency = fixture({
+    routeStrategy: 'latency',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    targetStateStore: targetStates,
+    random: () => 0.5,
+  });
+  assert.equal((await invokeOwnedRoute(latency.input)).status, 'invoked');
+  assert.deepEqual(latency.calls, ['reserve', 'a', 'complete']);
+
+  const jevWinner = fixture({
+    routeStrategy: 'jev',
+    jevFallbackStrategy: 'priority',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    strategy: {
+      id: 'jev-research',
+      select: async () => ({ candidateId: 'a' }),
+      selectDetailed: async () => ({
+        candidateId: 'a',
+        jevDecision: { outcome: 'selected', choice: 'a', fallbackStrategy: 'priority' },
+      }),
+    },
+  });
+  assert.equal((await invokeOwnedRoute(jevWinner.input)).status, 'invoked');
+  assert.deepEqual(jevWinner.calls, ['reserve', 'a', 'complete']);
+
+  const jevFallback = fixture({
+    routeStrategy: 'jev',
+    jevFallbackStrategy: 'priority',
+    preferredCandidateId: 'z',
+    maxAttempts: 1,
+    strategy: {
+      id: 'jev-research',
+      select: async () => undefined,
+      selectDetailed: async () => ({
+        jevDecision: { outcome: 'error', choice: null, fallbackStrategy: 'priority' },
+      }),
+    },
+  });
+  assert.equal((await invokeOwnedRoute(jevFallback.input)).status, 'invoked');
+  assert.deepEqual(jevFallback.calls, ['reserve', 'z', 'complete']);
+});
