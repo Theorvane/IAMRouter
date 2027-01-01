@@ -55,6 +55,8 @@ export interface PlanRouteInput<T extends PlannedCandidate = PlannedCandidate> {
   readonly jevFallbackStrategy?: StageFallbackStrategy | undefined;
   readonly targetStates?: ReadonlyMap<string, TargetRuntimeSnapshot> | undefined;
   readonly maxAttempts?: number | undefined;
+  /** Final-order tie-break hint for an eligible equal-best priority candidate; never stored on rows. */
+  readonly preferredCandidateId?: string | undefined;
   readonly now: number;
   readonly random?: (() => number) | undefined;
   readonly latencyMinSamples?: number | undefined;
@@ -199,7 +201,7 @@ function orderLatency<T extends PlannedCandidate>(
   return ordered;
 }
 
-function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
+function compareCandidateRank(a: PlannedCandidate, b: PlannedCandidate): number {
   return (
     (a.fallbackTier ?? 2) - (b.fallbackTier ?? 2) ||
     (typeof a.selectionRank === 'number' &&
@@ -207,9 +209,45 @@ function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
     a.selectionRank !== b.selectionRank
       ? a.selectionRank - b.selectionRank
       : 0) ||
-    Number(cacheWarmPreferred(b)) - Number(cacheWarmPreferred(a)) ||
-    compareId(a.id, b.id)
+    Number(cacheWarmPreferred(b)) - Number(cacheWarmPreferred(a))
   );
+}
+
+function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
+  return compareCandidateRank(a, b) || compareId(a.id, b.id);
+}
+
+function sameCandidateEvidence(a: PlannedCandidate, b: PlannedCandidate): boolean {
+  return (
+    a.stage === b.stage &&
+    (a.fallbackTier ?? 2) === (b.fallbackTier ?? 2) &&
+    a.selectionRank === b.selectionRank &&
+    cacheWarmPreferred(a) === cacheWarmPreferred(b)
+  );
+}
+
+function promotePreferredPeer<T extends PlannedCandidate>(
+  ordered: readonly T[],
+  preferredId: string | undefined,
+): T[] {
+  if (preferredId === undefined || ordered.length < 2) return [...ordered];
+  const preferredIndex = ordered.findIndex((candidate) => candidate.id === preferredId);
+  if (preferredIndex < 0) return [...ordered];
+  const preferred = ordered[preferredIndex];
+  if (!preferred) return [...ordered];
+  let groupStart = preferredIndex;
+  while (groupStart > 0) {
+    const previous = ordered[groupStart - 1];
+    if (!previous || !sameCandidateEvidence(previous, preferred)) break;
+    groupStart--;
+  }
+  if (groupStart === preferredIndex) return [...ordered];
+  return [
+    ...ordered.slice(0, groupStart),
+    preferred,
+    ...ordered.slice(groupStart, preferredIndex),
+    ...ordered.slice(preferredIndex + 1),
+  ];
 }
 
 function orderStageFallback<T extends PlannedCandidate>(
@@ -229,6 +267,7 @@ function orderStageFallback<T extends PlannedCandidate>(
 function diversifyExecutionOrder<T extends PlannedCandidate>(
   candidates: readonly T[],
   winner?: T,
+  seed?: T,
 ): T[] {
   const groups = new Map<number, T[]>();
   for (const candidate of candidates) {
@@ -240,10 +279,14 @@ function diversifyExecutionOrder<T extends PlannedCandidate>(
   }
   const ordered: T[] = winner ? [winner] : [];
   const winnerTier = winner ? (winner.fallbackTier ?? 2) : undefined;
+  const seedTier = seed ? (seed.fallbackTier ?? 2) : undefined;
   for (const tier of [...groups.keys()].sort((a, b) => a - b)) {
     const group = groups.get(tier) ?? [];
     if (winner && winnerTier === tier) {
       ordered.push(...roundRobinByAccount(group, new Map([[winner.providerId, 1]])));
+    } else if (seed && seedTier === tier) {
+      const remaining = group.filter((candidate) => candidate !== seed);
+      ordered.push(seed, ...roundRobinByAccount(remaining, new Map([[seed.providerId, 1]])));
     } else {
       ordered.push(...roundRobinByAccount(group));
     }
@@ -351,6 +394,18 @@ export function planRoute<T extends PlannedCandidate>(
     accepted.push(cand);
   }
 
+  const jevWinner =
+    normalizedStrategy === 'jev' &&
+    input.jevDecision?.outcome === 'selected' &&
+    input.jevDecision.choice
+      ? accepted.find((candidate) => candidate.id === input.jevDecision?.choice)
+      : undefined;
+  const preferredTieBreakAllowed =
+    input.preferredCandidateId !== undefined &&
+    jevWinner === undefined &&
+    (normalizedStrategy === 'priority' ||
+      (normalizedStrategy === 'jev' && fallbackStrategy === 'priority'));
+
   const stageNumbers = [...stageBuckets.keys()].sort((a, b) => a - b);
   const stages: {
     readonly stage: number;
@@ -410,6 +465,9 @@ export function planRoute<T extends PlannedCandidate>(
       );
     }
 
+    if (preferredTieBreakAllowed)
+      ordered = promotePreferredPeer(ordered, input.preferredCandidateId);
+
     stages.push({ stage: stageNumber, strategy: stageStrategy, candidates: ordered });
     allOrdered.push(...ordered);
   }
@@ -420,13 +478,30 @@ export function planRoute<T extends PlannedCandidate>(
       (normalizedStrategy === 'jev' && fallbackStrategy === 'priority'));
   let finalOrdered = allOrdered;
   if (diverse) {
-    const winner =
-      normalizedStrategy === 'jev' &&
-      input.jevDecision?.outcome === 'selected' &&
-      input.jevDecision.choice
-        ? accepted.find((candidate) => candidate.id === input.jevDecision?.choice)
-        : undefined;
-    finalOrdered = diversifyExecutionOrder(accepted, winner);
+    if (jevWinner) {
+      finalOrdered = diversifyExecutionOrder(accepted, jevWinner);
+    } else {
+      const preferred =
+        preferredTieBreakAllowed && input.preferredCandidateId !== undefined
+          ? accepted.find((candidate) => candidate.id === input.preferredCandidateId)
+          : undefined;
+      let seed: T | undefined;
+      if (preferred !== undefined) {
+        const tier = preferred.fallbackTier ?? 2;
+        const tierGroup = accepted.filter((candidate) => (candidate.fallbackTier ?? 2) === tier);
+        const tierLeader = tierGroup[0];
+        const preferredTierIndex = tierGroup.indexOf(preferred);
+        if (
+          tierLeader !== undefined &&
+          preferredTierIndex >= 0 &&
+          tierGroup
+            .slice(0, preferredTierIndex + 1)
+            .every((candidate) => sameCandidateEvidence(candidate, tierLeader))
+        )
+          seed = preferred;
+      }
+      finalOrdered = diversifyExecutionOrder(accepted, undefined, seed);
+    }
   } else if (
     normalizedStrategy === 'jev' &&
     input.jevDecision?.outcome === 'selected' &&

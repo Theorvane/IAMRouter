@@ -560,7 +560,17 @@ test('management HTTP exposes capabilities.jevChoice, runs live Jev dry-run with
     },
   });
 
+  let strictPreview = true;
   const handle = createBuiltinManagementHandler({
+    guardrailEgress: {
+      orgId: 'org',
+      policyStore: {
+        loadScopes: async () =>
+          strictPreview
+            ? [{ scopeKind: 'org', scopeId: 'org', generation: 1, version: 1, requireZdr: true }]
+            : [],
+      },
+    },
     client,
     connection: client,
     origin,
@@ -743,6 +753,13 @@ test('management HTTP exposes capabilities.jevChoice, runs live Jev dry-run with
     assert.equal(simDry.status, 200);
     assert.equal(fetchCalls, 0);
 
+    const strict = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {
+      alias: 'auto',
+      liveJev: true,
+    });
+    assert.equal(strict.status, 403);
+    assert.equal(fetchCalls, 0);
+    strictPreview = false;
     // 6. Live Jev dry-run success
     mode = 'ok';
     const liveOk = await mgmt(admin, '/management/v1/routing/dry-run', 'POST', {

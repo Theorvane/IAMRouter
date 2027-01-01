@@ -42,6 +42,65 @@ test('account disable during DNS closes custody/contact and account quota denial
     );
     let calls = 0,
       dnsResolved = false;
+    let strict = true;
+    const guarded = createEmbeddingRuntime({
+      configuration,
+      connection: f.connection,
+      now: () => 1000,
+      wrappingKeyFile: f.keyFile,
+      assertPrincipal: async () => {},
+      guardrailEgress: {
+        orgId: 'org',
+        policyStore: {
+          loadScopes: async () => [
+            {
+              scopeKind: 'key',
+              scopeId: principal.credentialId,
+              version: 1,
+              generation: 1,
+              requireZdr: strict,
+              dailyTokens: 1,
+            },
+          ],
+        },
+        evidenceStore: { loadAttestations: async () => [] },
+      },
+      resolveHost: async () => {
+        dnsResolved = true;
+        return [];
+      },
+    });
+    assert.equal(
+      (
+        await guarded.invoke({
+          principal,
+          requestId: 'embedding-zdr',
+          body: { model: 'embedding/default', input: 'private' },
+          signal: new AbortController().signal,
+        })
+      ).status,
+      403,
+    );
+    assert.equal(dnsResolved, false);
+    strict = false;
+    await f.exec(
+      await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+    );
+    for (const [id, zdr, status] of [
+      ['flag', true, 403],
+      ['malformed', 'true', 400],
+      ['over-budget', false, 429],
+    ] as const) {
+      const result = await guarded.invoke({
+        principal,
+        requestId: id,
+        body: { model: 'embedding/default', input: 'private', provider: { zdr } },
+        signal: new AbortController().signal,
+      });
+      assert.equal(result.status, status);
+      assert.equal(dnsResolved, false);
+      assert.doesNotMatch(await result.text(), /private/);
+    }
     const runtime = createEmbeddingRuntime({
       configuration,
       connection: f.connection,

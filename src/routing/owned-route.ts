@@ -119,6 +119,9 @@ export type OwnedAuditEvent =
     });
 
 export interface OwnedRouteInput<T> extends AuditAttribution {
+  /** Lane E input only. Never expose it to strategies, audit or traces. */
+  readonly sessionDigest?: string;
+  readonly skipUnverifiedJev?: boolean;
   readonly requestId: string;
   readonly routeVersion: string;
   readonly modelAlias: string;
@@ -213,7 +216,10 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     strategy.id === 'administrator-priority' || strategy.id === 'jev-research'
       ? strategy.id
       : 'custom';
-  const jevFallbackStrategy: StageFallbackStrategy = input.jevFallbackStrategy ?? 'priority';
+  const skipJev = normalizedStrategy === 'jev' && input.skipUnverifiedJev === true;
+  const jevFallbackStrategy: StageFallbackStrategy = skipJev
+    ? 'priority'
+    : (input.jevFallbackStrategy ?? 'priority');
   const totalTimeoutMs =
     input.totalTimeoutMs !== undefined &&
     Number.isSafeInteger(input.totalTimeoutMs) &&
@@ -492,7 +498,14 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     if (normalizedStrategy === 'jev') jevCandidateCount = candidateCount;
 
     let chosen: string | undefined;
-    if (normalizedStrategy === 'jev' || input.strategy !== undefined) {
+    if (skipJev) {
+      jevDecision = {
+        outcome: 'disabled',
+        choice: null,
+        fallbackStrategy: 'priority',
+        fallbackReason: 'disabled',
+      };
+    } else if (normalizedStrategy === 'jev' || input.strategy !== undefined) {
       try {
         if (typeof strategy.selectDetailed === 'function') {
           const detailed = await strategy.selectDetailed(metadata);
