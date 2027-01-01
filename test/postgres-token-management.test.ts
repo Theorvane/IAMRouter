@@ -24,13 +24,18 @@ const event: TokenManagementAuditEvent = {
   actorId: actor.id,
   requestId: 'issue-1',
   targetPrincipalId: 'service-1',
+  lifetimeMode: 'finite',
   policyVersions: actor.policyVersions,
 };
 const unavailable = { name: 'TokenManagementUnavailable', message: 'Token management unavailable' };
 
 async function fixture() {
   const db = new PGlite();
-  for (const name of ['002_proxy_credentials.sql', '008_token_management_decisions.sql']) {
+  for (const name of [
+    '002_proxy_credentials.sql',
+    '008_token_management_decisions.sql',
+    '023_proxy_token_lifetimes.sql',
+  ]) {
     await db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
   const client = { query: (sql: string, params: readonly unknown[]) => db.query(sql, [...params]) };

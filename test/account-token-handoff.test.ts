@@ -43,6 +43,7 @@ test('Account prepares exact principal with blank expiry; separate review and co
   assert.equal(f.calls.length, before);
   assert.equal(input(f.root, 'Principal ID').value, 'human/exact+id');
   assert.equal(input(f.root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)').value, '');
+  input(f.root, 'Lifetime').value = 'custom';
   input(f.root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)').value = '2000';
   click(f.root, 'Review issuance');
   assert.equal(f.calls.length, before);
@@ -112,6 +113,7 @@ test('prefill is single use and manual token navigation never resurrects prior A
   click(f.root, 'Account');
   await tick();
   click(f.root, 'Prepare token for this account');
+  input(f.root, 'Lifetime').value = 'custom';
   input(f.root, 'Expiry (UTC ISO timestamp or integer Unix milliseconds)').value = '2000';
   click(f.root, 'Review issuance');
   click(f.root, 'Cancel');

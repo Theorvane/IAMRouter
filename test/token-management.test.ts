@@ -64,6 +64,7 @@ test('permitted actor issues for the target after a nonsecret decision audit', a
       requestId: 'req-1',
       actorId: 'admin-1',
       targetPrincipalId: 'service-1',
+      lifetimeMode: 'finite',
       policyVersions: [{ id: 'manage-service-1', version: 'v1' }],
     },
   ]);

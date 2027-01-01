@@ -944,7 +944,15 @@ export function createPostgresOwnedChatHandler(
       credential.credentialId !== principal.credentialId ||
       credential.principalId !== principal.id ||
       credential.revokedAt !== null ||
-      clock(now) >= credential.expiresAt ||
+      credential.neverExpires !== (credential.expiresAt === null)
+    )
+      throw new OwnedRuntimeUnavailable();
+    const currentTime = clock(now);
+    const expired = credential.neverExpires
+      ? false
+      : credential.expiresAt === null || credential.expiresAt <= currentTime;
+    if (
+      expired ||
       current?.principal.id !== principal.id ||
       !resolved ||
       canonical({

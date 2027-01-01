@@ -112,6 +112,7 @@ for (const outcome of ['success', 'deny', 'audit-outage', 'inactive'] as const) 
       });
     });
     try {
+      enter(root, 'Lifetime', 'custom');
       enter(root, 'Principal ID', 'human-owner');
       enter(
         root,

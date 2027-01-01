@@ -963,12 +963,9 @@ export const ko: LocaleDictionary = {
   // Proxy Tokens
   'tokens.title': '프록시 토큰',
   'tokens.policyBadge': '정책',
-  'tokens.policyText':
-    '서버가 대상 주체에 대한 iam:Manage 권한, 필수 결정 감사 및 최대 수명(사용자 30일 / 서비스 90일)을 강제합니다.',
-  'tokens.shadcnSubtitle':
-    '일회성으로 표시되는 프록시 토큰을 발급하거나 비비밀 자격 증명 ID로 폐기합니다. 활성 토큰 목록 조회는 백엔드 API 지원 대기 중입니다.',
-  'tokens.shadcnPolicyNote':
-    '서버가 IAM 권한, 필수 감사 및 최대 수명 제한(사용자 30일 / 서비스 90일)을 강제합니다. 화면에서 시크릿을 지워도 토큰은 폐기되지 않습니다.',
+  'tokens.policyText': 'IAM/감사, 30/90일 한도; 만료일 없음은 직접 폐기까지 유효.',
+  'tokens.shadcnSubtitle': '기간 선택 발급 또는 ID 폐기. 만료일 없음은 직접 폐기까지 유효.',
+  'tokens.shadcnPolicyNote': 'IAM, 감사, 30/90일 한도; 만료일 없음 직접 폐기. 시크릿 제거≠폐기.',
   'tokens.myApiKeys': '내 API 키',
   'tokens.activeInventory': '활성 토큰 목록',
   'tokens.noApiKeysTitle': 'API 키 없음',
@@ -982,17 +979,22 @@ export const ko: LocaleDictionary = {
   'tokens.notConfiguredDetail':
     '토큰 발급 및 폐기에는 IAMROUTER_MANAGEMENT_TOKEN_WRITES=1 설정과 별도의 쓰기 역할이 필요합니다. 쓰기 컨트롤은 표시되지 않습니다.',
   'tokens.principalPlaceholder': '주체 ID, 예: service:ci',
-  'tokens.daysPlaceholder': '일수',
   'tokens.targetPrincipalLabel': '대상 주체 ID',
   'tokens.principalIdLabel': '주체 ID',
-  'tokens.lifetimeDaysLabel': '유효 기간 (일)',
-  'tokens.lifetimeHint':
-    '만료 시각은 현재 UTC 기준으로 계산되며 상한을 초과하면 서버가 거부합니다.',
-  'tokens.expiryMsLabel': '만료 시각 (Unix 밀리초 정수)',
+  'tokens.lifetimeLabel': '유효 기간',
+  'tokens.ttl1d': '1일',
+  'tokens.ttl7d': '7일 (기본)',
+  'tokens.ttl30d': '30일 사용자',
+  'tokens.ttl90d': '90일 서비스',
+  'tokens.ttlCustom': '직접',
+  'tokens.ttlNever': '만료일 없음',
+  'tokens.neverShort': '만료일 없음',
+  'tokens.neverWarning': '직접 폐기할 때까지 유효합니다.',
+  'tokens.expiryMsLabel': '직접 만료 (UTC ISO 또는 Unix ms)',
   'tokens.reviewIssuance': '발급 검토',
-  'tokens.errPrincipalAndDays': '주체 ID와 1~90일 사이의 유효 기간을 입력하세요.',
-  'tokens.errPrincipalAndExpiry': '주체 ID와 양의 정수 Unix 밀리초 만료 시각을 입력하세요.',
-  'tokens.issueConfirmText': '{{principalId}}용 프록시 토큰을 발급합니다(만료: {{expiresAt}}).',
+  'tokens.errPrincipalAndDays': '주체와 유효한 기간을 선택하세요.',
+  'tokens.errPrincipalAndExpiry': '주체와 유효한 UTC/Unix ms 만료를 입력하세요.',
+  'tokens.issueConfirmText': '{{principalId}}용 토큰 발급 (만료: {{expiresAt}}).',
   'tokens.shadcnIssueConfirm':
     '{{principalId}}용 토큰 발급을 확인하시겠습니까(만료: {{expiresAt}})?',
   'tokens.confirmIssuance': '발급 확인',
@@ -1000,7 +1002,7 @@ export const ko: LocaleDictionary = {
   'tokens.issuingStatus': '프록시 토큰 발급 중…',
   'tokens.discardedNotice':
     '일회성 토큰이 지워진 뒤 자격 증명 {{credentialId}}이(가) 발급되어 토큰이 폐기 표시되었습니다. 이 자격 증명을 폐기하고 새로 발급하세요.',
-  'tokens.unexpectedTokenResponse': '예상치 못한 발급 응답입니다.',
+  'tokens.unexpectedTokenResponse': '발급 결과 불명; 토큰이 발급되었을 수 있음.',
   'tokens.issuedCopyNow': '프록시 토큰이 발급되었습니다. 지금 복사하세요 — 다시 표시되지 않습니다.',
   'tokens.issueDenied403': '접근 거부됨 (HTTP 403): 토큰을 발급할 권한이 부족합니다.',
   'tokens.issueInvalidInput': '잘못된 입력: 주체 ID와 만료 시각(Unix 밀리초)을 확인하세요.',

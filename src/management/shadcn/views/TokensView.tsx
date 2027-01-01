@@ -1,8 +1,10 @@
 import { KeyRound, ShieldAlert, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CatalogRequest } from '../../catalog-client.ts';
-import { issueManagementToken } from '../../token-issue-client.ts';
+import type { TokenIssueExpiry } from '../../token-issue-client.ts';
+import { issueManagementToken, validIssuance } from '../../token-issue-client.ts';
 import { revokeManagementToken } from '../../token-revoke-client.ts';
+import { parseUtcMilliseconds } from '../../utc-milliseconds-input.ts';
 import { Badge } from '../ds/badge.tsx';
 import { Button } from '../ds/button.tsx';
 import { Alert, AlertDescription } from '../ds/callout.tsx';
@@ -12,6 +14,14 @@ import { Input } from '../ds/input.tsx';
 import { PageHeader } from '../ds/page-header.tsx';
 import { useI18n } from '../lib/preferences.tsx';
 import { createSingleFlightGuard } from '../lib/single-flight.ts';
+
+type LifetimePreset = '1d' | '7d' | '30d' | '90d' | 'custom' | 'never';
+const presetDays: Record<'1d' | '7d' | '30d' | '90d', number> = {
+  '1d': 1,
+  '7d': 7,
+  '30d': 30,
+  '90d': 90,
+};
 
 export interface TokensViewProps {
   readonly request: CatalogRequest;
@@ -26,14 +36,18 @@ export function TokensView({
 }: TokensViewProps) {
   const { t } = useI18n();
   const [principalId, setPrincipalId] = useState(initialPrincipalId);
-  const [expiresAt, setExpiresAt] = useState('');
-  const [reviewIssue, setReviewIssue] = useState(false);
+  const [lifetime, setLifetime] = useState<LifetimePreset>('7d');
+  const [customExpiry, setCustomExpiry] = useState('');
+  const [reviewed, setReviewed] = useState<{
+    readonly principalId: string;
+    readonly expiresAt: TokenIssueExpiry;
+  } | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [issueStatus, setIssueStatus] = useState<string | null>(null);
   const [issuedSecret, setIssuedSecret] = useState<{
     readonly credentialId: string;
     readonly token: string;
-    readonly expiresAt: number;
+    readonly expiresAt: TokenIssueExpiry;
   } | null>(null);
 
   const [credentialId, setCredentialId] = useState('');
@@ -47,6 +61,7 @@ export function TokensView({
 
   useEffect(() => {
     setPrincipalId(initialPrincipalId);
+    setReviewed(null);
   }, [initialPrincipalId]);
 
   // Clear one-time revealed bearer tokens on unmount / view switch.
@@ -58,16 +73,44 @@ export function TokensView({
     };
   }, []);
 
+  function reviewIssuance() {
+    const id = principalId.trim();
+    let expiresAt: TokenIssueExpiry;
+    if (lifetime === 'never') {
+      expiresAt = 'never';
+    } else if (lifetime === 'custom') {
+      const parsed = parseUtcMilliseconds(customExpiry.trim());
+      if (parsed === undefined) {
+        setIssueStatus(t('tokens.errPrincipalAndExpiry'));
+        return;
+      }
+      expiresAt = parsed;
+    } else {
+      expiresAt = Date.now() + presetDays[lifetime] * 86_400_000;
+    }
+    if (!validIssuance(id, expiresAt)) {
+      setIssueStatus(t('tokens.errPrincipalAndExpiry'));
+      return;
+    }
+    setIssueStatus(null);
+    setReviewed({ principalId: id, expiresAt });
+  }
+
   function confirmIssue() {
+    const snapshot = reviewed;
+    if (!snapshot) return;
     void issueGuardRef.current.run(async () => {
       setIssuing(true);
       setIssueStatus(t('tokens.issuingStatus'));
       setIssuedSecret(null);
       try {
-        const parsedExpiry = Number(expiresAt.trim());
-        const result = await issueManagementToken(request, principalId.trim(), parsedExpiry);
+        const result = await issueManagementToken(
+          request,
+          snapshot.principalId,
+          snapshot.expiresAt,
+        );
         if (!mountedRef.current) return;
-        setReviewIssue(false);
+        setReviewed(null);
         if (result.state === 'unauthenticated') {
           onUnauthenticated();
           return;
@@ -76,7 +119,7 @@ export function TokensView({
           setIssuedSecret({
             credentialId: result.credentialId,
             token: result.token,
-            expiresAt: parsedExpiry,
+            expiresAt: snapshot.expiresAt,
           });
           setIssueStatus(t('tokens.issuedCopyNow'));
         } else if (result.state === 'denied') {
@@ -129,6 +172,19 @@ export function TokensView({
     });
   }
 
+  const reviewExpiryLabel =
+    reviewed?.expiresAt === 'never'
+      ? t('tokens.neverShort')
+      : reviewed
+        ? String(reviewed.expiresAt)
+        : '';
+  const issuedExpiryLabel =
+    issuedSecret?.expiresAt === 'never'
+      ? t('tokens.neverShort')
+      : issuedSecret
+        ? String(issuedSecret.expiresAt)
+        : '';
+
   return (
     <section aria-label={t('tokens.title')} className="flex flex-col gap-4 sm:gap-6">
       <PageHeader
@@ -166,35 +222,56 @@ export function TokensView({
                   className="min-h-11 md:min-h-9"
                   disabled={issuing}
                   value={principalId}
-                  onChange={(e) => setPrincipalId(e.target.value)}
+                  onChange={(e) => {
+                    setPrincipalId(e.target.value);
+                    setReviewed(null);
+                  }}
                   placeholder="human-admin-01"
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="token-expiry">{t('tokens.expiryMsLabel')}</Label>
-                <Input
-                  id="token-expiry"
-                  className="min-h-11 md:min-h-9"
+                <Label htmlFor="token-lifetime">{t('tokens.lifetimeLabel')}</Label>
+                <select
+                  id="token-lifetime"
+                  className="min-h-11 md:min-h-9 rounded-md border border-input bg-background px-3 text-sm"
                   disabled={issuing}
-                  value={expiresAt}
-                  onChange={(e) => setExpiresAt(e.target.value)}
-                  placeholder="1798761600000"
-                />
+                  value={lifetime}
+                  onChange={(e) => {
+                    setLifetime(e.target.value as LifetimePreset);
+                    setReviewed(null);
+                  }}
+                >
+                  <option value="1d">{t('tokens.ttl1d')}</option>
+                  <option value="7d">{t('tokens.ttl7d')}</option>
+                  <option value="30d">{t('tokens.ttl30d')}</option>
+                  <option value="90d">{t('tokens.ttl90d')}</option>
+                  <option value="custom">{t('tokens.ttlCustom')}</option>
+                  <option value="never">{t('tokens.ttlNever')}</option>
+                </select>
               </div>
+              {lifetime === 'custom' ? (
+                <div className="flex flex-col gap-1.5 sm:col-span-2">
+                  <Label htmlFor="token-expiry">{t('tokens.expiryMsLabel')}</Label>
+                  <Input
+                    id="token-expiry"
+                    className="min-h-11 md:min-h-9"
+                    disabled={issuing}
+                    value={customExpiry}
+                    onChange={(e) => {
+                      setCustomExpiry(e.target.value);
+                      setReviewed(null);
+                    }}
+                    placeholder="2027-01-01T00:00:00Z"
+                  />
+                </div>
+              ) : null}
             </div>
-            {!reviewIssue ? (
+            {!reviewed ? (
               <div>
                 <Button
                   className="w-full min-h-11 sm:w-auto md:min-h-9"
                   disabled={issuing}
-                  onClick={() => {
-                    if (!principalId.trim() || !/^[1-9]\d*$/u.test(expiresAt.trim())) {
-                      setIssueStatus(t('tokens.errPrincipalAndExpiry'));
-                      return;
-                    }
-                    setIssueStatus(null);
-                    setReviewIssue(true);
-                  }}
+                  onClick={reviewIssuance}
                 >
                   {t('tokens.reviewIssuance')}
                 </Button>
@@ -203,17 +280,22 @@ export function TokensView({
               <div className="flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                 <p className="font-semibold">
                   {t('tokens.shadcnIssueConfirm', {
-                    principalId: principalId.trim(),
-                    expiresAt: expiresAt.trim(),
+                    principalId: reviewed.principalId,
+                    expiresAt: reviewExpiryLabel,
                   })}
                 </p>
+                {reviewed.expiresAt === 'never' ? (
+                  <p role="alert" className="font-semibold text-destructive">
+                    {t('tokens.neverWarning')}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
                     variant="outline"
                     size="sm"
                     className="min-h-11 md:min-h-9"
                     disabled={issuing}
-                    onClick={() => setReviewIssue(false)}
+                    onClick={() => setReviewed(null)}
                   >
                     {t('common.cancel')}
                   </Button>
@@ -248,6 +330,12 @@ export function TokensView({
                     {t('tokens.clearSecret')}
                   </Button>
                 </div>
+                <span>
+                  {t('tokens.lifetimeLabel')}: {issuedExpiryLabel}
+                </span>
+                {issuedSecret.expiresAt === 'never' ? (
+                  <span>{t('tokens.neverWarning')}</span>
+                ) : null}
                 <code>{issuedSecret.token}</code>
               </div>
             ) : null}

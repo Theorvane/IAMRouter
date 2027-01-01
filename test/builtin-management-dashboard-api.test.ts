@@ -417,6 +417,7 @@ async function fixture(
       method?: string;
       cookie?: string;
       body?: unknown;
+      rawBody?: string;
       csrf?: string;
       headers?: Record<string, string>;
     } = {},
@@ -437,7 +438,11 @@ async function fixture(
           ...(init.csrf === undefined ? {} : { 'x-csrf-token': init.csrf }),
           ...init.headers,
         },
-        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+        ...(init.rawBody !== undefined
+          ? { body: init.rawBody }
+          : init.body === undefined
+            ? {}
+            : { body: JSON.stringify(init.body) }),
       }),
     );
   };
@@ -1031,6 +1036,58 @@ test('opt-in proxy token issue and revoke require CSRF and iam:Manage and audit 
     assert.equal(state.capabilities.routingWrites, false);
     const audit = await f.db.query('SELECT * FROM management_auth_audit');
     assert.doesNotMatch(JSON.stringify(audit.rows), new RegExp(body.token, 'u'));
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('duplicate login fields retain the last value and normal authentication denial', async () => {
+  const f = await fixture();
+  try {
+    const boot = await f.request('/management/auth/bootstrap');
+    const { csrf } = (await boot.json()) as { csrf: string };
+    const response = await f.request('/management/auth/login', {
+      method: 'POST',
+      cookie: boot.headers.get('set-cookie')?.split(';')[0] ?? '',
+      rawBody: `{"csrf":${JSON.stringify(csrf)},"account":"synthetic.user","password":${JSON.stringify(password)},"password":null}`,
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('built-in issue route rejects duplicate decoded JSON keys before decision or mutation', async () => {
+  const f = await fixture({ tokenWrites: true });
+  try {
+    const session = await f.login();
+    await f.grant([
+      { effect: 'Allow', actions: ['iam:Manage'], resources: ['principal:service-a'] },
+    ]);
+    const cases = [
+      '{"principalId":"service-a","expiresAt":100000,"expiresAt":"never"}',
+      '{"principalId":"service-a","expiresAt":"never","expiresAt":100000}',
+      '{"principalId":"service-a","principalId":"other-human","expiresAt":100000}',
+      '{"principalId":"service-a","expiresAt":100000,"\\u0070rincipalId":"other-human"}',
+      '{"principalId":"service-a","expiresAt":100000,"\\u0065xpiresAt":"never"}',
+    ];
+    for (const rawBody of cases) {
+      const response = await f.request('/management/v1/proxy-tokens', {
+        method: 'POST',
+        cookie: session.cookie,
+        csrf: session.csrf,
+        rawBody,
+      });
+      assert.equal(response.status, 400);
+    }
+    assert.deepEqual(
+      (await f.db.query('SELECT COUNT(*)::int AS count FROM proxy_credentials')).rows[0],
+      { count: 0 },
+    );
+    assert.deepEqual(
+      (await f.db.query('SELECT COUNT(*)::int AS count FROM token_management_decisions')).rows[0],
+      { count: 0 },
+    );
   } finally {
     await f.db.close();
   }

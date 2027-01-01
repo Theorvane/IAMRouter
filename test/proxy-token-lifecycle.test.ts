@@ -6,14 +6,17 @@ import { createAttachmentAuthenticator } from '../src/gateway/attachment-authent
 import { createPostgresProxyCredentialStore } from '../src/gateway/postgres-proxy-credentials.ts';
 import { createProxyTokenService } from '../src/gateway/proxy-tokens.ts';
 
-const migration = await readFile(
-  new URL('../migrations/002_proxy_credentials.sql', import.meta.url),
-  'utf8',
+const migrations = await Promise.all(
+  [
+    '002_proxy_credentials.sql',
+    '008_token_management_decisions.sql',
+    '023_proxy_token_lifetimes.sql',
+  ].map((name) => readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8')),
 );
 
 async function fixture() {
   const db = new PGlite();
-  await db.exec(migration);
+  for (const sql of migrations) await db.exec(sql);
   let now = 1_000;
   const store = createPostgresProxyCredentialStore({
     query: (sql, params) => db.query(sql, [...params]),

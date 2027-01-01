@@ -90,12 +90,12 @@ function connection(db: PGlite) {
   };
 }
 
-test('full migration manifest applies additive 022 evidence tables after 021 and remains idempotent', async () => {
+test('full migration manifest applies additive 022 evidence tables and 023 lifetimes after 021 and remains idempotent', async () => {
   const db = new PGlite();
   try {
     const sources = await loadPostgresMigrationSources();
     const applied = await applyPostgresMigrations(connection(db), sources, () => 1000);
-    assert.equal(applied.at(-1), '022');
+    assert.equal(applied.at(-1), '023');
     for (const table of [
       'self_service_jev_prices',
       'self_service_jev_benchmarks',

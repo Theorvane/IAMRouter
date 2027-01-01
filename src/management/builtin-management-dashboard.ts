@@ -153,6 +153,69 @@ export interface DashboardController {
   clearSecrets(): void;
 }
 
+// Node replaces erased types with spaces inside serialized functions.
+type Child = DashboardNode | string | null | undefined | false;
+type Json = Record<string, unknown>;
+type ViewId =
+  | 'overview'
+  | 'models'
+  | 'routing'
+  | 'playground'
+  | 'providers'
+  | 'tokens'
+  | 'history'
+  | 'iam'
+  | 'account'
+  | 'settings';
+type DraftRouteStrategy =
+  | 'administrator-priority'
+  | 'priority'
+  | 'weighted'
+  | 'latency'
+  | 'jev-research'
+  | 'jev';
+type DraftCandidate = {
+  id: string;
+  transportProviderId: string;
+  providerId: string;
+  upstreamModelId: string;
+  providerSlug: string | null;
+  priority: number;
+  weight?: number;
+  description?: string;
+};
+type DraftRoute = {
+  name?: string;
+  sourceAlias?: string;
+  id: string;
+  alias: string;
+  strategy: DraftRouteStrategy;
+  maxAttempts?: number;
+  totalTimeoutMs?: number;
+  firstTokenTimeoutMs?: number;
+  sharePrompt: boolean;
+  jevEnabled?: boolean;
+  minProbability?: number;
+  minMargin?: number;
+  timeoutMs?: number;
+  question?: string;
+  onUndecided?: 'priority' | 'weighted' | 'latency';
+  candidates: DraftCandidate[];
+};
+type Load<T> =
+  | { readonly state: 'idle' | 'loading' }
+  | { readonly state: 'ready'; readonly data: T }
+  | { readonly state: 'error'; readonly status: number };
+type Settled =
+  | { readonly state: 'idle' }
+  | { readonly state: 'ready'; readonly data: unknown; readonly status?: number }
+  | {
+      readonly state: 'error';
+      readonly status: number;
+      readonly errorCode?: string;
+      readonly message?: string;
+    };
+
 export function mountManagementDashboard(env: DashboardEnv): DashboardController {
   let selfServicePanel: { node: DashboardNode; key: string; dispose(): void } | undefined;
   let playgroundPanel: { locale: string; refresh(): void; dispose(): void } | undefined;
@@ -174,68 +237,6 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     const mapped = env.i18n?.translateErrorCode?.(errorCode);
     return mapped ?? fallback;
   }
-  type Child = DashboardNode | string | null | undefined | false;
-  type Json = Record<string, unknown>;
-  type ViewId =
-    | 'overview'
-    | 'models'
-    | 'routing'
-    | 'playground'
-    | 'providers'
-    | 'tokens'
-    | 'history'
-    | 'iam'
-    | 'account'
-    | 'settings';
-  type DraftRouteStrategy =
-    | 'administrator-priority'
-    | 'priority'
-    | 'weighted'
-    | 'latency'
-    | 'jev-research'
-    | 'jev';
-  type DraftCandidate = {
-    id: string;
-    transportProviderId: string;
-    providerId: string;
-    upstreamModelId: string;
-    providerSlug: string | null;
-    priority: number;
-    weight?: number;
-    description?: string;
-  };
-  type DraftRoute = {
-    name?: string;
-    sourceAlias?: string;
-    id: string;
-    alias: string;
-    strategy: DraftRouteStrategy;
-    maxAttempts?: number;
-    totalTimeoutMs?: number;
-    firstTokenTimeoutMs?: number;
-    sharePrompt: boolean;
-    jevEnabled?: boolean;
-    minProbability?: number;
-    minMargin?: number;
-    timeoutMs?: number;
-    question?: string;
-    onUndecided?: 'priority' | 'weighted' | 'latency';
-    candidates: DraftCandidate[];
-  };
-  type Load<T> =
-    | { readonly state: 'idle' | 'loading' }
-    | { readonly state: 'ready'; readonly data: T }
-    | { readonly state: 'error'; readonly status: number };
-  type Settled =
-    | { readonly state: 'idle' }
-    | { readonly state: 'ready'; readonly data: unknown }
-    | {
-        readonly state: 'error';
-        readonly status: number;
-        readonly errorCode?: string;
-        readonly message?: string;
-      };
-
   const views: readonly {
     id: ViewId;
     labelKey: string;
@@ -469,13 +470,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   let deletingAccountId: string | undefined;
   /** Advanced whenever secrets are cleared; a late issuance response must match to be shown. */
   let secretEpoch = 0;
-  let issuedSecret: { credentialId: string; token: string } | undefined;
+  let issuedSecret:
+    | { credentialId: string; token: string; expiresAt: number | 'never' }
+    | undefined;
   let tokenNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let routingNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let accountSessions: Load<Json[]> = { state: 'idle' };
   let accountSessionsNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
   let accountPasswordNotice: { tone: 'pass' | 'error' | 'info'; text: string } | undefined;
-  let pendingIssue: { principalId: string; expiresAt: number } | undefined;
+  let pendingIssue: { principalId: string; expiresAt: number | 'never' } | undefined;
   let pendingRevoke: string | undefined;
   let busy = false;
 
@@ -551,6 +554,15 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function str(value: unknown): string | undefined {
     return typeof value === 'string' ? value : undefined;
   }
+  function opaque(value: unknown, limit: number): value is string {
+    return (
+      typeof value === 'string' &&
+      value.length > 0 &&
+      value.length <= limit &&
+      !value.includes('\0') &&
+      !/[\ud800-\udfff]/u.test(value)
+    );
+  }
   function num(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
   }
@@ -576,7 +588,19 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
   function utc(ms: unknown): string {
     const value = num(ms);
     if (value === undefined) return tr('common.unknown', 'Unknown');
-    return `${new Date(value).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+    return `${new Date(value).toISOString().replace('T', ' ').slice(0, -5)} UTC`;
+  }
+  function parseExpiry(v: string): number | undefined {
+    if (v.trim() !== v) return;
+    if (/^(?:0|[1-9][0-9]*)$/u.test(v)) {
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n <= 8_640_000_000_000_000 ? n : undefined;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(v)) return;
+    const n = Date.parse(v);
+    if (!Number.isSafeInteger(n) || n < 0) return;
+    const c = v.length === 20 ? `${v.slice(0, -1)}.000Z` : v;
+    return new Date(n).toISOString() === c ? n : undefined;
   }
   /** Sum validated decimal strings per currency without floating-point money. */
   function moneyTotals(rows: readonly Json[], key: 'estimatedCost' | 'upstreamBilledCost'): string {
@@ -771,8 +795,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
             }
           : { state: 'idle' };
       }
-      const data = await response.json();
-      return started === epoch ? { state: 'ready', data } : { state: 'idle' };
+      let data: unknown;
+      try {
+        data = await response.json();
+      } catch (error) {
+        // A malformed issuance response may still mean success.
+        if (path !== '/management/v1/proxy-tokens') throw error;
+      }
+      return started === epoch
+        ? { state: 'ready', data, status: response.status }
+        : { state: 'idle' };
     } catch {
       return started === epoch ? { state: 'error', status: 503 } : { state: 'idle' };
     }
@@ -6808,10 +6840,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       text(
         'span',
         'dash-state-text',
-        tr(
-          'tokens.policyText',
-          'Server enforces iam:Manage on the target principal, mandatory decision audit, and lifetime caps of 30 days (human) or 90 days (service).',
-        ),
+        tr('tokens.policyText', 'IAM, audit, 30/90-day caps; Never expires until revoked.'),
       ),
     );
     const selfOnlyTokens =
@@ -6840,7 +6869,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                   tokenList.data.map((row) => [
                     mono(str(row.credentialId) ?? ''),
                     mono(str(row.principalId) ?? ''),
-                    mono(utc(row.expiresAt)),
+                    mono(
+                      row.expiresAt === null
+                        ? tr('tokens.neverShort', 'Never')
+                        : utc(row.expiresAt),
+                    ),
                     badge(
                       str(row.status) ?? 'active',
                       row.status === 'active'
@@ -6884,41 +6917,55 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
       tr('tokens.principalPlaceholder', 'principal ID, e.g. service:ci'),
     );
     if (selfOnlyTokens) principal.disabled = true;
-    const days = input('7', tr('tokens.daysPlaceholder', 'days'), 'number');
-    days.setAttribute('min', '1');
-    days.setAttribute('max', selfOnlyTokens ? '30' : '90');
+    const lifetime = el('select', 'input');
+    for (const [value, key] of [
+      ['1d', 'tokens.ttl1d'],
+      ['7d', 'tokens.ttl7d'],
+      ['30d', 'tokens.ttl30d'],
+      ['90d', 'tokens.ttl90d'],
+      ['custom', 'tokens.ttlCustom'],
+      ['never', 'tokens.ttlNever'],
+    ] as const) {
+      const option = text('option', undefined, tr(key, value === 'never' ? 'Never' : value));
+      option.setAttribute('value', value);
+      lifetime.append(option);
+    }
+    lifetime.value = '7d';
+    const customExpiry = input('', tr('tokens.expiryMsLabel', 'Custom expiry'));
+    customExpiry.disabled = true;
+    lifetime.addEventListener('change', () => {
+      customExpiry.disabled = lifetime.value !== 'custom';
+      if (customExpiry.disabled) customExpiry.value = '';
+    });
     const issueForm = el(
       'form',
       'dash-form',
       field(tr('tokens.targetPrincipalLabel', 'Target principal ID'), principal),
-      field(
-        tr('tokens.lifetimeDaysLabel', 'Lifetime (days)'),
-        days,
-        tr(
-          'tokens.lifetimeHint',
-          'Expiry is computed from now in UTC; the server rejects lifetimes above the cap.',
-        ),
-      ),
+      field(tr('tokens.lifetimeLabel', 'Lifetime'), lifetime),
+      field(tr('tokens.expiryMsLabel', 'Custom expiry'), customExpiry),
       text('button', 'inline-switch-btn', tr('tokens.reviewIssuance', 'Review issuance')),
     );
     issueForm.addEventListener('submit', (event) => {
       event.preventDefault();
-      const count = Number(days.value);
-      if (!principal.value.trim() || !Number.isInteger(count) || count < 1 || count > 90) {
+      const principalId = principal.value.trim();
+      const selected = lifetime.value ?? '7d';
+      let expiresAt: number | 'never' | undefined;
+      if (selected === 'never') expiresAt = 'never';
+      else if (selected === 'custom') expiresAt = parseExpiry(customExpiry.value ?? '');
+      else {
+        const count = Number(selected.replace(/d$/u, ''));
+        if (Number.isInteger(count) && count >= 1 && count <= 90)
+          expiresAt = env.now() + count * 86_400_000;
+      }
+      if (!principalId || expiresAt === undefined) {
         tokenNotice = {
           tone: 'error',
-          text: tr(
-            'tokens.errPrincipalAndDays',
-            'Enter a principal ID and a lifetime of 1 to 90 days.',
-          ),
+          text: tr('tokens.errPrincipalAndDays', 'Select a principal and valid lifetime.'),
         };
         render();
         return;
       }
-      pendingIssue = {
-        principalId: principal.value.trim(),
-        expiresAt: env.now() + count * 86_400_000,
-      };
+      pendingIssue = { principalId, expiresAt };
       tokenNotice = undefined;
       render();
     });
@@ -6928,14 +6975,13 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           text(
             'p',
             'dash-confirm-text',
-            tr(
-              'tokens.issueConfirmText',
-              'Issue a proxy token for {{principalId}}, expiring {{expiresAt}}.',
-              {
-                principalId: pendingIssue.principalId,
-                expiresAt: utc(pendingIssue.expiresAt),
-              },
-            ),
+            `${tr('tokens.issueConfirmText', '{{principalId}} expires {{expiresAt}}.', {
+              principalId: pendingIssue.principalId,
+              expiresAt:
+                pendingIssue.expiresAt === 'never'
+                  ? tr('tokens.neverShort', 'Never')
+                  : `${utc(pendingIssue.expiresAt)} (${pendingIssue.expiresAt} ms)`,
+            })}${pendingIssue.expiresAt === 'never' ? ` ${tr('tokens.neverWarning', 'Valid until manually revoked.')}` : ''}`,
           ),
           el(
             'div',
@@ -6946,15 +6992,27 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
               async () => {
                 const body = pendingIssue;
                 if (!body || busy) return;
+                issuedSecret = undefined;
                 const started = secretEpoch;
                 const result = await mutate('/management/v1/proxy-tokens', body);
                 if (result.state === 'idle') return;
                 if (pendingIssue === body) pendingIssue = undefined;
                 if (result.state === 'ready') {
                   const data = obj(result.data);
-                  const credentialId = str(data?.credentialId);
-                  const token = str(data?.token);
-                  if (credentialId && started !== secretEpoch) {
+                  const ok =
+                    result.status === 201 &&
+                    data !== undefined &&
+                    Object.keys(data).length === 2 &&
+                    Object.hasOwn(data, 'credentialId') &&
+                    Object.hasOwn(data, 'token');
+                  const credentialId = data?.credentialId;
+                  const token = data?.token;
+                  if (!ok || !opaque(credentialId, 256) || !opaque(token, 16384))
+                    tokenNotice = {
+                      tone: 'error',
+                      text: tr('tokens.unexpectedTokenResponse', 'Issuance outcome unknown.'),
+                    };
+                  else if (started !== secretEpoch) {
                     tokenNotice = {
                       tone: 'info',
                       text: tr(
@@ -6963,14 +7021,10 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                         { credentialId },
                       ),
                     };
-                  } else if (credentialId && token) {
-                    issuedSecret = { credentialId, token };
+                  } else {
+                    issuedSecret = { credentialId, token, expiresAt: body.expiresAt };
                     tokenNotice = undefined;
-                  } else
-                    tokenNotice = {
-                      tone: 'error',
-                      text: tr('tokens.unexpectedTokenResponse', 'Unexpected issuance response.'),
-                    };
+                  }
                 } else
                   tokenNotice = {
                     tone: 'error',
@@ -6979,6 +7033,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                       tr('subject.tokenIssuance', 'token issuance'),
                     ).detail,
                   };
+                if (result.state === 'ready') void loadTokenList();
                 render();
               },
             ),
@@ -7003,6 +7058,16 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ),
           definitions([
             [tr('tokens.colCredentialId', 'Credential ID'), mono(issuedSecret.credentialId)],
+            [
+              tr('tokens.lifetimeLabel', 'Lifetime'),
+              text(
+                'span',
+                undefined,
+                issuedSecret.expiresAt === 'never'
+                  ? tr('tokens.neverShort', 'Never')
+                  : utc(issuedSecret.expiresAt),
+              ),
+            ],
             [
               tr('tokens.fieldToken', 'Token'),
               text('code', 'dash-secret-value', issuedSecret.token),
@@ -7097,6 +7162,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
                             tr('subject.tokenRevocation', 'token revocation'),
                           ).detail,
                         };
+                  if (result.state === 'ready') void loadTokenList();
                   render();
                 },
               ),
@@ -7121,7 +7187,7 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
         card(
           tr('tokens.issueCardTitle', 'Issue proxy token'),
           csrfTwoStep,
-          issueForm,
+          pendingIssue ? null : issueForm,
           issueConfirm,
           reveal,
         ),

@@ -1,7 +1,30 @@
 import type { CatalogRequest } from './catalog-client.ts';
 import type { CatalogElement } from './catalog-view.ts';
-import { issueManagementToken, validIssuance } from './token-issue-client.ts';
+import {
+  issueManagementToken,
+  type TokenIssueExpiry,
+  validIssuance,
+} from './token-issue-client.ts';
 import { parseUtcMilliseconds } from './utc-milliseconds-input.ts';
+
+type LifetimePreset = '1d' | '7d' | '30d' | '90d' | 'custom' | 'never';
+const presetDays: Record<'1d' | '7d' | '30d' | '90d', number> = {
+  '1d': 1,
+  '7d': 7,
+  '30d': 30,
+  '90d': 90,
+};
+const presets: readonly { readonly value: LifetimePreset; readonly label: string }[] = [
+  { value: '1d', label: '1 day' },
+  { value: '7d', label: '7 days (default)' },
+  { value: '30d', label: '30 days' },
+  { value: '90d', label: '90 days' },
+  { value: 'custom', label: 'Custom expiry' },
+  { value: 'never', label: 'Never expires' },
+];
+function isPreset(value: string | undefined): value is LifetimePreset {
+  return presets.some((preset) => preset.value === value);
+}
 
 /** Caller MUST dispose on logout, expiry, or identity change. Clearing is not revocation. */
 export function mountTokenIssuancePanel(
@@ -58,11 +81,16 @@ export function mountTokenIssuancePanel(
       principal.setAttribute('maxlength', '256');
       principal.value = prefill;
       prefill = '';
-      clearSecrets = () => {
-        principal.value = '';
-        expiry.value = '';
-      };
-      principalLabel.append(principal);
+      const lifetimeLabel = element('label', 'Lifetime', 'og-field');
+      const lifetime = element('select');
+      lifetime.setAttribute('name', 'lifetime');
+      for (const preset of presets) {
+        const option = element('option', preset.label);
+        option.setAttribute('value', preset.value);
+        lifetime.append(option);
+      }
+      lifetime.value = '7d';
+      lifetimeLabel.append(lifetime);
       const expiryLabel = element(
         'label',
         'Expiry (UTC ISO timestamp or integer Unix milliseconds)',
@@ -72,7 +100,13 @@ export function mountTokenIssuancePanel(
       expiry.setAttribute('type', 'text');
       expiry.setAttribute('autocomplete', 'off');
       expiryLabel.append(expiry);
-      fields.append(principalLabel, expiryLabel);
+      clearSecrets = () => {
+        principal.value = '';
+        expiry.value = '';
+        lifetime.value = '7d';
+      };
+      principalLabel.append(principal);
+      fields.append(principalLabel, lifetimeLabel, expiryLabel);
       const actions = element('div', undefined, 'og-action-row');
       actions.append(
         button(
@@ -80,8 +114,24 @@ export function mountTokenIssuancePanel(
           () => {
             if (!current()) return;
             const principalId = principal.value ?? '';
-            const expiresAt = parseUtcMilliseconds(expiry.value ?? '');
-            if (expiresAt === undefined || !validIssuance(principalId, expiresAt)) {
+            const selected = lifetime.value;
+            const preset: LifetimePreset = isPreset(selected) ? selected : '7d';
+            let expiresAt: TokenIssueExpiry;
+            if (preset === 'never') {
+              expiresAt = 'never';
+            } else if (preset === 'custom') {
+              const parsed = parseUtcMilliseconds(expiry.value ?? '');
+              if (parsed === undefined) {
+                render(
+                  'Enter a valid principal ID and expiry as an explicit UTC timestamp or integer Unix milliseconds.',
+                );
+                return;
+              }
+              expiresAt = parsed;
+            } else {
+              expiresAt = Date.now() + presetDays[preset] * 86_400_000;
+            }
+            if (!validIssuance(principalId, expiresAt)) {
               render(
                 'Enter a valid principal ID and expiry as an explicit UTC timestamp or integer Unix milliseconds.',
               );
@@ -144,6 +194,10 @@ export function mountTokenIssuancePanel(
                       const revealCard = element('section', undefined, 'og-card');
                       const actionRow = element('div', undefined, 'og-action-row');
                       actionRow.append(clear, ...(handoff ? [handoff] : []));
+                      const lifetimeText =
+                        expiresAt === 'never'
+                          ? 'Lifetime: Never expires (valid until manually revoked).'
+                          : `Lifetime expiry (Unix milliseconds): ${String(expiresAt)}.`;
                       revealCard.append(
                         element(
                           'p',
@@ -157,6 +211,7 @@ export function mountTokenIssuancePanel(
                           'Token issued. Save securely now; this panel cannot reveal it again after clearing.',
                           'og-banner og-banner-warn',
                         ),
+                        element('p', lifetimeText, 'og-muted'),
                         element('h3', 'Credential ID', 'og-meta-term'),
                         credential,
                         element('h3', 'Bearer token (secret)', 'og-meta-term'),
@@ -185,15 +240,20 @@ export function mountTokenIssuancePanel(
               'og-btn-primary',
             );
             const reviewCard = element('section', undefined, 'og-card');
-            const expiryDate = new Date(expiresAt);
-            const utcExpiry = Number.isFinite(expiryDate.getTime())
-              ? `UTC: ${expiryDate.toISOString()}; `
-              : '';
-            const warning = element(
-              'p',
-              `Confirm issuance for principal ID: ${principalId}; ${utcExpiry}expiry (Unix milliseconds): ${expiresAt}. The bearer secret will be displayed once.`,
-              'og-banner og-banner-warn',
-            );
+            const warningParts: string[] = [`Confirm issuance for principal ID: ${principalId};`];
+            if (expiresAt === 'never') {
+              warningParts.push(
+                'Never expires — Valid until manually revoked. This token will not expire automatically.',
+              );
+            } else {
+              const expiryDate = new Date(expiresAt);
+              const utcExpiry = Number.isFinite(expiryDate.getTime())
+                ? `UTC: ${expiryDate.toISOString()}; `
+                : '';
+              warningParts.push(`${utcExpiry}expiry (Unix milliseconds): ${expiresAt}.`);
+            }
+            warningParts.push('The bearer secret will be displayed once.');
+            const warning = element('p', warningParts.join(' '), 'og-banner og-banner-warn');
             warning.setAttribute('role', 'alert');
             const confirmRow = element('div', undefined, 'og-action-row');
             confirmRow.append(

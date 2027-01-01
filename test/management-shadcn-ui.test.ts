@@ -448,6 +448,33 @@ test('createSingleFlightGuard prevents duplicate token issuance mutations on rep
   assert.equal(mutationCount, 1, 'total mutations must remain 1');
 });
 
+test('TokensView localization parity, reviewed edits and both one-time mutations stay wired', async () => {
+  const source = await readFile('src/management/shadcn/views/TokensView.tsx', 'utf8');
+  for (const key of [
+    'tokens.ttl1d',
+    'tokens.ttl7d',
+    'tokens.ttl30d',
+    'tokens.ttl90d',
+    'tokens.ttlCustom',
+    'tokens.ttlNever',
+    'tokens.neverWarning',
+    'tokens.neverShort',
+    'tokens.expiryMsLabel',
+  ])
+    assert.ok(source.includes(`'${key}'`), `TokensView missing localized key ${key}`);
+  assert.ok(source.includes('parseUtcMilliseconds'));
+  assert.equal(
+    (source.match(/setReviewed\(null\)/gu) ?? []).length >= 4,
+    true,
+    'editing principal/lifetime/custom or completing issuance clears the reviewed snapshot',
+  );
+  assert.match(source, /issueGuardRef\.current\.run/u);
+  assert.match(source, /issueManagementToken\(/u);
+  assert.match(source, /revokeGuardRef\.current\.run/u);
+  assert.match(source, /revokeManagementToken\(/u);
+  assert.doesNotMatch(source, /proxy-tokens\/list/u, 'TokensView has no inventory read yet');
+});
+
 test('usage page outcomes count attempts and distinct requests separately', async () => {
   const { summarizeUsageOutcomes } = await import('../src/management/usage-page-summary.ts');
   assert.deepEqual(

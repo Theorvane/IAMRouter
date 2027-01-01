@@ -58,6 +58,7 @@ async function migrationSourcesThrough(version: string) {
     '020_iam_management.sql',
     '021_self_service_models.sql',
     '022_jev_selection_evidence.sql',
+    '023_proxy_token_lifetimes.sql',
   ].filter((name) => name.slice(0, 3) <= version);
   return Promise.all(
     names.map(async (name) => ({
@@ -79,7 +80,7 @@ test('fresh and 021-upgrade migrations add durable Jev evidence tables with exac
       VALUES ('keep-model','keep-account','{"id":"keep-model","accountId":"keep-account","upstreamModelId":"gpt-4o-mini","basePath":"","capabilities":["text"],"maxInputTokens":1,"maxOutputTokens":1,"liabilityCeilingUsd":"1","timeoutMs":30000,"enabled":true}'::jsonb, 1000)`);
     const full = await loadPostgresMigrationSources();
     const upgraded = await applyPostgresMigrations(connectionFor(db), full, () => 2000);
-    assert.equal(upgraded.at(-1), '022');
+    assert.equal(upgraded.at(-1), '023');
     assert.equal(
       (
         (await db.query('SELECT model_id FROM self_service_registered_models')).rows[0] as {

@@ -2,6 +2,9 @@ import { validateConditionBlock } from '../policy/conditions.ts';
 import { evaluate, type Statement } from '../policy/evaluate.ts';
 import type { PolicyVersion } from '../policy/evaluate-attachments.ts';
 
+export type TokenManagementExpiry = number | 'never';
+export type TokenManagementLifetimeMode = 'finite' | 'never';
+
 export interface TokenManagementActor {
   readonly id: string;
   readonly active: boolean;
@@ -16,6 +19,7 @@ export interface TokenManagementAuditEvent {
   readonly actorId: string;
   readonly targetPrincipalId: string | null;
   readonly credentialId?: string;
+  readonly lifetimeMode?: TokenManagementLifetimeMode;
   readonly policyVersions: readonly PolicyVersion[];
 }
 
@@ -57,6 +61,16 @@ function completeArray(value: unknown, valid: (entry: unknown) => boolean): bool
     if (!Object.hasOwn(value, index) || !valid(value[index])) return false;
   }
   return true;
+}
+
+function validExpiry(value: unknown): value is TokenManagementExpiry {
+  return (
+    value === 'never' || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+  );
+}
+
+function expiryMode(expiresAt: TokenManagementExpiry): TokenManagementLifetimeMode {
+  return expiresAt === 'never' ? 'never' : 'finite';
 }
 
 function validActor(value: unknown): value is TokenManagementActor {
@@ -130,7 +144,7 @@ export function createTokenManagementCoordinator(ports: {
     readonly principalId: string;
     readonly actorId: string;
     readonly requestId: string;
-    readonly expiresAt: number;
+    readonly expiresAt: TokenManagementExpiry;
   }) => Promise<{ readonly credentialId: string; readonly token: string }>;
   readonly revokeToken: (input: {
     readonly credentialId: string;
@@ -152,6 +166,7 @@ export function createTokenManagementCoordinator(ports: {
     requestId: string,
     operation: 'issue' | 'revoke',
     targetPrincipalId: string | null,
+    lifetimeMode: TokenManagementLifetimeMode | undefined,
     credentialId?: string,
   ): Promise<void> {
     let allowed = false;
@@ -193,6 +208,7 @@ export function createTokenManagementCoordinator(ports: {
       actorId: actor.id,
       targetPrincipalId,
       ...(credentialId === undefined ? {} : { credentialId }),
+      ...(lifetimeMode === undefined ? {} : { lifetimeMode }),
       policyVersions: actor.policyVersions,
     });
     if (!allowed) throw new TokenManagementDenied();
@@ -203,20 +219,20 @@ export function createTokenManagementCoordinator(ports: {
       readonly actor: TokenManagementActor;
       readonly requestId: string;
       readonly principalId: string;
-      readonly expiresAt: number;
+      readonly expiresAt: TokenManagementExpiry;
     }) {
       if (
         !validActor(input.actor) ||
         !validId(input.requestId) ||
         !validId(input.principalId) ||
-        !Number.isSafeInteger(input.expiresAt) ||
-        input.expiresAt < 0
+        !validExpiry(input.expiresAt)
       ) {
         throw new InvalidTokenManagementInput();
       }
       const actor = snapshotActor(input.actor);
       const { requestId, principalId, expiresAt } = input;
-      await decide(actor, requestId, 'issue', principalId);
+      const lifetimeMode = expiryMode(expiresAt);
+      await decide(actor, requestId, 'issue', principalId, lifetimeMode);
       try {
         return await ports.issueToken({
           principalId,
@@ -253,7 +269,7 @@ export function createTokenManagementCoordinator(ports: {
         }
         if (owner !== undefined && !validId(owner)) throw new TokenManagementUnavailable();
       }
-      await decide(actor, requestId, 'revoke', owner ?? null, credentialId);
+      await decide(actor, requestId, 'revoke', owner ?? null, undefined, credentialId);
       try {
         return await ports.revokeToken({
           credentialId,

@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { SsoManagementUnauthenticated } from '../identity/postgres-sso-human-authentication.ts';
 import { type ClientErrorCode, createClientErrorResponse } from './client-errors.ts';
+import { hasDuplicateJsonObjectKeys } from './json-duplicate-keys.ts';
 import { createNodeRequestServer } from './node-request-server.ts';
 import {
   InvalidTokenManagementInput,
@@ -20,7 +21,7 @@ export interface SsoManagementHttpPorts {
     readonly authenticatedActorId: string;
     readonly requestId: string;
     readonly principalId: string;
-    readonly expiresAt: number;
+    readonly expiresAt: number | 'never';
   }) => Promise<{ readonly credentialId: string; readonly token: string }>;
   readonly revoke: (input: {
     readonly authenticatedActorId: string;
@@ -56,7 +57,7 @@ function record(value: unknown, fields: readonly string[]): Record<string, unkno
     return undefined;
   return value as Record<string, unknown>;
 }
-async function readBody(request: Request): Promise<unknown> {
+async function readBody(request: Request, operation: 'issue' | 'revoke'): Promise<unknown> {
   const coding = request.headers.get('content-encoding');
   if (coding !== null && coding.trim().toLowerCase() !== 'identity') return undefined;
   if (
@@ -126,6 +127,14 @@ async function readBody(request: Request): Promise<unknown> {
     if (!complete || expired()) return undefined;
     text += decoder.decode();
     parsed = JSON.parse(text) as unknown;
+    if (
+      operation === 'issue' &&
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      hasDuplicateJsonObjectKeys(text)
+    )
+      parsed = undefined;
   } catch {
     parsed = undefined;
   } finally {
@@ -195,24 +204,27 @@ export function createSsoManagementHandler(
       }
       if (request.signal.aborted) return failure(400, 'invalid_request', requestId);
       if (url.search) return failure(400, 'invalid_request', requestId);
-      const value = await readBody(request);
+      const value = await readBody(request, operation);
       if (request.signal.aborted) return failure(400, 'invalid_request', requestId);
       if (operation === 'issue') {
         const body = record(value, ['principalId', 'expiresAt']);
-        if (
-          !body ||
-          !opaque(body.principalId) ||
-          typeof body.expiresAt !== 'number' ||
-          !Number.isSafeInteger(body.expiresAt) ||
-          body.expiresAt < 0
-        )
+        const principalId = body?.principalId;
+        const expiresAt =
+          body?.expiresAt === 'never'
+            ? 'never'
+            : typeof body?.expiresAt === 'number' &&
+                Number.isSafeInteger(body.expiresAt) &&
+                body.expiresAt >= 0
+              ? body.expiresAt
+              : undefined;
+        if (!body || !opaque(principalId) || expiresAt === undefined)
           return failure(400, 'invalid_request', requestId);
         try {
           const result = await issue({
             authenticatedActorId,
             requestId,
-            principalId: body.principalId,
-            expiresAt: body.expiresAt,
+            principalId,
+            expiresAt,
           });
           const { credentialId, token } = result;
           if (!opaque(credentialId) || !opaque(token, 16384))

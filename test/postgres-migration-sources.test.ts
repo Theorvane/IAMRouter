@@ -44,14 +44,14 @@ test('default bundle preserves every shipped SQL body with one explicit historic
   }
 });
 
-test('manifest appends 022 evidence migration without changing earlier entries', async () => {
+test('manifest appends 023 proxy-token lifetime migration without changing earlier entries', async () => {
   const loaded = await loadPostgresMigrationSources();
   assert.equal(loaded.length, names.length - 1);
   const last = loaded.at(-1);
-  assert.equal(last?.version, '022');
+  assert.equal(last?.version, '023');
   assert.equal(
     last?.sql,
-    await readFile(new URL('022_jev_selection_evidence.sql', directory), 'utf8'),
+    await readFile(new URL('023_proxy_token_lifetimes.sql', directory), 'utf8'),
   );
 });
 

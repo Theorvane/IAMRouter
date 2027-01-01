@@ -45,6 +45,7 @@ import {
   validateBuiltinManagementSsoConfiguration,
 } from './builtin-management-sso-config.ts';
 import { parseEvidenceQueryId } from './jev-evidence-management.ts';
+import { hasDuplicateJsonObjectKeys } from './json-duplicate-keys.ts';
 import { createManagementReadback, type ManagementHealthPort } from './management-readback.ts';
 import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
 import { createPostgresModelCatalogReader } from './postgres-model-catalog.ts';
@@ -365,12 +366,18 @@ async function readBoundedBytes(
   }
 }
 
-async function json(request: Request, maxBytes = 4096): Promise<Record<string, unknown>> {
+async function json(
+  request: Request,
+  maxBytes = 4096,
+  rejectDuplicateKeys = false,
+): Promise<Record<string, unknown>> {
   if (request.headers.get('content-type') !== 'application/json' || !request.body)
     throw new Error();
   const bytes = await readBoundedBytes(request.body, maxBytes, request.signal);
-  const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const value: unknown = JSON.parse(text);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+  if (rejectDuplicateKeys && hasDuplicateJsonObjectKeys(text)) throw new Error();
   return value as Record<string, unknown>;
 }
 
@@ -2794,7 +2801,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
         } else if (domain === 'token-issue' || domain === 'token-revoke') {
           let body: Record<string, unknown> | undefined;
           try {
-            body = await json(request);
+            body = await json(request, 4096, domain === 'token-issue');
           } catch {
             body = undefined;
           }
