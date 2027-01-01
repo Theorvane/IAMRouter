@@ -47,6 +47,8 @@ export async function setupOwnedJevFixture(
     readonly sourceNamedRoute?: boolean;
     readonly streaming?: boolean;
     readonly functions?: boolean;
+    readonly executionLeaseMs?: number;
+    readonly providerTimeoutMs?: number;
   } = {},
 ) {
   const db = await openMigrationTestDatabase();
@@ -183,8 +185,8 @@ export async function setupOwnedJevFixture(
     },
     healthPolicy: policy,
     limitPolicyVersion: 'limit-v1',
-    executionLeaseMs: 5000,
-    providerTimeoutMs: 5000,
+    executionLeaseMs: options.executionLeaseMs ?? 5000,
+    providerTimeoutMs: options.providerTimeoutMs ?? 5000,
     entries: candidates.map((c) => ({
       candidateId: c.id,
       alias: 'auto',
@@ -259,6 +261,30 @@ export async function setupOwnedJevFixture(
       const url = String(input);
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       upstreamCalls.push({ url, body });
+      if (body.stream === true) {
+        const chunk = (delta: object, finishReason: string | null) =>
+          `data: ${JSON.stringify({
+            id: 'gen-1',
+            created: 1,
+            object: 'chat.completion.chunk',
+            model: String(body.model),
+            choices: [{ index: 0, delta, finish_reason: finishReason }],
+          })}\n\n`;
+        return new Response(
+          chunk({ role: 'assistant', content: `served by ${String(body.model)}` }, null) +
+            chunk({}, 'stop') +
+            `data: ${JSON.stringify({
+              id: 'gen-1',
+              created: 1,
+              object: 'chat.completion.chunk',
+              model: String(body.model),
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 4, completion_tokens: 5, total_tokens: 9 },
+            })}\n\n` +
+            'data: [DONE]\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        );
+      }
       return new Response(
         JSON.stringify({
           id: 'gen-1',

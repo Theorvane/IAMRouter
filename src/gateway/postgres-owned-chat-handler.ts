@@ -445,31 +445,35 @@ export function createPostgresOwnedChatHandler(
       assertExecutableProviderDestination(provider.kind, provider.origin);
       await fresh(destination);
       assertExecutableProviderDestination(provider.kind, provider.origin);
+      const timeout = AbortSignal.timeout(
+        Math.max(1, Math.min(approval.providerTimeoutMs, expiresAt - clock(now))),
+      );
+      const cancellation = AbortSignal.any([signal, timeout]);
       const id = guard
-        ? await guard.transaction(connection, async (tx, reserve) => {
-            if (destination.entry.currency !== 'USD') throw new GuardrailRejected(503);
-            const attemptId = await createDurableReservations({
-              connection: { transaction: (work) => work(tx) },
-              now,
-              resolveEvidence,
-            }).start(handle, destination.candidate.id);
-            const tokens =
-              Buffer.byteLength(canonical(request)) +
-              512 +
-              (request.max_tokens ?? destination.entry.maxOutputTokens);
-            await reserve(attemptId, binding(destination), destination.entry.liability, tokens);
-            return attemptId;
-          })
+        ? await guard.transaction(
+            connection,
+            async (tx, reserve) => {
+              if (destination.entry.currency !== 'USD') throw new GuardrailRejected(503);
+              const attemptId = await createDurableReservations({
+                connection: { transaction: (work) => work(tx) },
+                now,
+                resolveEvidence,
+              }).start(handle, destination.candidate.id);
+              const tokens =
+                Buffer.byteLength(canonical(request)) +
+                512 +
+                (request.max_tokens ?? destination.entry.maxOutputTokens);
+              await reserve(attemptId, binding(destination), destination.entry.liability, tokens);
+              return attemptId;
+            },
+            cancellation,
+          )
         : await reservations.start(handle, destination.candidate.id);
       if (id !== `${requestId}/managed/${++attemptNumber}`) throw new OwnedRuntimeUnavailable();
       const state = { id, uncertain: false, retryable: false, allowUncertainFailover: false };
       attempts.set(destination.candidate.id, state);
       let contacted = false;
-      const timeout = AbortSignal.timeout(
-        Math.max(1, Math.min(approval.providerTimeoutMs, expiresAt - clock(now))),
-      );
       assertExecutableProviderDestination(destination.provider.kind, destination.provider.origin);
-      const cancellation = AbortSignal.any([signal, timeout]);
       const upstream = {
         timeoutMs: approval.providerTimeoutMs,
         resolveSecret: async (reference: string) => {
@@ -589,6 +593,7 @@ export function createPostgresOwnedChatHandler(
         successfulDestination = destination;
         return response;
       } catch (error) {
+        if (guard?.failure) throw new DirectProviderFailure('other', contacted, contacted);
         const typed =
           error instanceof DirectProviderFailure || error instanceof OpenRouterChatFailure
             ? error

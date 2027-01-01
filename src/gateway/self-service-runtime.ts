@@ -2191,6 +2191,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         },
       ) => Promise<ChatCompletion>,
     ): Promise<ChatCompletion> {
+      if (guard?.failure) throw new DirectProviderFailure('other', false, false);
       await fresh();
       const model = scope?.resolved.models.find((m) => m.id === modelId);
       if (!model) throw new SelfServiceError(503);
@@ -2451,6 +2452,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             : completion;
         return responseCompletion;
       } catch (error) {
+        if (error instanceof GuardrailRejected) {
+          if (probeCapture) probeCapture.localDenial ??= new SelfServiceError(503);
+          throw new DirectProviderFailure('other', false, false);
+        }
         if (
           typeof observedStatus === 'number' &&
           Number.isSafeInteger(observedStatus) &&
@@ -3754,7 +3759,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               return { attemptId, canCoverAnotherAttempt };
             };
             const admitted = guard
-              ? await guard.transaction(connection, attempt)
+              ? await guard.transaction(connection, attempt, signal)
               : await connection.transaction((tx) => attempt(tx));
             if (admitted === 'deadline' || admitted === 'veto')
               return { allowed: false, reason: admitted };

@@ -13,6 +13,7 @@ import {
   type GuardrailEgressProviderCandidate,
   type GuardrailEgressRetentionEvidenceStore,
 } from '../src/gateway/guardrail-egress.ts';
+import { createSelfServiceRuntime } from '../src/gateway/self-service-runtime.ts';
 import {
   type GuardrailContext,
   type GuardrailScope,
@@ -2756,6 +2757,573 @@ test('slow rejected alert delivery is bounded by the execution signal and leaves
       ).rows.map((row) => (row as { dedup_key: string }).dedup_key),
       [...observedKeys].sort(),
     );
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await f.close();
+  }
+});
+
+const SINK_ALLOW_ALL = [{ effect: 'Allow' as const, actions: ['*'], resources: ['*'] }];
+
+function guardrailVerifiedEvidence(target: RetentionTarget) {
+  return [
+    attestationFor(target, {
+      verifiedAt: '1970-01-01T00:00:00.000Z',
+      expiresAt: '2027-06-01T00:00:00.000Z',
+    }),
+  ];
+}
+
+async function setupSelfServiceSinkFixture(options: {
+  readonly routeTimeoutMs: number;
+  readonly sinkDelayMs: number;
+}) {
+  const f = await selfServiceFixture();
+  await f.exec(
+    await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+  );
+  await f.addAccount({ accountId: 'one' });
+  await f.service.writeModel(actor, {
+    action: 'activate',
+    allowUnclassified: true,
+    models: [{ id: 'a', accountId: 'one', upstreamModelId: 'claude/a' }],
+  });
+  await f.service.saveRouters(actor, {
+    expectedGeneration: 0,
+    routers: [
+      {
+        id: 'router/sink',
+        strategy: 'priority',
+        maxAttempts: 1,
+        totalTimeoutMs: options.routeTimeoutMs,
+        candidates: [{ modelId: 'a', priority: 0, weight: 1 }],
+      },
+    ],
+  });
+  const principal = await f.principal('user:sink', SINK_ALLOW_ALL);
+  await f.connection.query(
+    "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+    [principal.id],
+  );
+  const sink = { calls: 0, rejected: false, keys: [] as string[] };
+  let secretReads = 0;
+  let sends = 0;
+  const connection: typeof f.connection = {
+    query: (sql, params) => {
+      if (sql.startsWith('SELECT credential_ref, envelope FROM provider_credential_envelopes'))
+        secretReads++;
+      return f.connection.query(sql, params);
+    },
+    transaction: (work) =>
+      f.connection.transaction((tx) =>
+        work({
+          exec: tx.exec,
+          query: (sql, params) => {
+            if (
+              sql.startsWith('SELECT credential_ref, envelope FROM provider_credential_envelopes')
+            )
+              secretReads++;
+            return tx.query(sql, params);
+          },
+        }),
+      ),
+  };
+  const runtime = createSelfServiceRuntime({
+    connection,
+    models: f.service,
+    wrappingKeyFile: f.keyFile,
+    now: () => 1000,
+    guardrailEgress: {
+      orgId: 'org',
+      bindingDetails: () => ({ region: 'us', tierOrPlan: 'standard', modelVersion: null }),
+      policyStore: {
+        loadScopes: async () => [
+          {
+            scopeKind: 'org',
+            scopeId: 'org',
+            generation: 1,
+            version: 1,
+            requireZdr: true,
+            requestsPerDay: 1,
+            alertThresholdPercent: 80,
+          },
+        ],
+      },
+      evidenceStore: { loadAttestations: async (target) => guardrailVerifiedEvidence(target) },
+      onAlertHandoff: (handoff) => {
+        sink.calls++;
+        sink.keys.push(...handoff.dedupKeys);
+        return new Promise<void>((_resolve, reject) => {
+          setTimeout(() => {
+            sink.rejected = true;
+            reject(new Error('synthetic delayed alert sink failure'));
+          }, options.sinkDelayMs);
+        });
+      },
+    },
+    resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+    httpsRequest: syntheticUpstream(({ body }) => {
+      sends++;
+      const model = (JSON.parse(body) as { model?: unknown }).model;
+      return {
+        body: JSON.stringify({
+          id: 'response',
+          object: 'chat.completion',
+          created: 1,
+          model: typeof model === 'string' ? model : 'claude/a',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+          ],
+          usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
+        }),
+      };
+    }),
+  });
+  return {
+    f,
+    runtime,
+    principal,
+    sink,
+    counts: { secretReads: () => secretReads, sends: () => sends },
+  };
+}
+
+async function assertKnownPreContactHandoff(
+  f: Pick<Awaited<ReturnType<typeof selfServiceFixture>>, 'connection'>,
+  requestId: string,
+  sink: { calls: number; keys: string[] },
+) {
+  const attempts = await f.connection.query(
+    'SELECT attempt_id, handed_off FROM routing_reservation_attempts WHERE request_id = $1 AND attempt_id IS NOT NULL',
+    [requestId],
+  );
+  assert.equal(attempts.rows.length, 1);
+  assert.equal((attempts.rows[0] as { handed_off: boolean }).handed_off, true);
+  const usage = await f.connection.query(
+    'SELECT attempt_id, record FROM usage_records WHERE request_id = $1',
+    [requestId],
+  );
+  assert.equal(usage.rows.length, 1);
+  assert.equal((usage.rows[0] as { attempt_id: string }).attempt_id, `${requestId}/managed/1`);
+  const usageRecord = (usage.rows[0] as { record: unknown }).record;
+  const parsedUsage = (typeof usageRecord === 'string' ? JSON.parse(usageRecord) : usageRecord) as {
+    outcome?: string;
+    possiblyBilled?: boolean;
+  };
+  assert.equal(parsedUsage.outcome, 'failed');
+  assert.equal(parsedUsage.possiblyBilled, false);
+  const handoffErrors = await f.connection.query(
+    "SELECT count(*)::int AS count FROM gateway_audit_events WHERE kind = 'usage-handoff-failed'",
+    [],
+  );
+  assert.equal((handoffErrors.rows[0] as { count: number }).count, 0);
+  const reservation = await f.connection.query(
+    'SELECT status FROM guardrail_budget_reservation WHERE reservation_id = $1',
+    [`${requestId}/managed/1`],
+  );
+  assert.equal((reservation.rows[0] as { status: string } | undefined)?.status, 'released');
+  const windows = await f.connection.query('SELECT held FROM guardrail_budget_window', []);
+  assert.ok(windows.rows.length > 0);
+  assert.ok(windows.rows.every((row) => Number((row as { held: unknown }).held) === 0));
+  const alerts = await f.connection.query(
+    'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
+    [],
+  );
+  assert.deepEqual(
+    alerts.rows.map((row) => (row as { dedup_key: string }).dedup_key),
+    [...sink.keys].sort(),
+  );
+}
+
+async function waitForSinkRejection(sink: { rejected: boolean }) {
+  const deadline = Date.now() + 3000;
+  while (!sink.rejected && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(sink.rejected, true);
+}
+
+test('self-service chat bounds the post-commit alert wait by the route deadline', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  const { GuardrailRejected } = await import('../src/gateway/guardrail-runtime.ts');
+  const fixture = await setupSelfServiceSinkFixture({ routeTimeoutMs: 500, sinkDelayMs: 1800 });
+  try {
+    const route = await fixture.runtime.resolveRoute('router/sink', fixture.principal);
+    assert.ok(route);
+    const started = Date.now();
+    let error: unknown;
+    try {
+      await fixture.runtime.invokeOwned({
+        route,
+        principal: fixture.principal,
+        requestId: 'ss-chat-sink-1',
+        request: { model: 'router/sink', messages: [{ role: 'user', content: 'hello' }] },
+        signal: new AbortController().signal,
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    assert.ok(error instanceof GuardrailRejected);
+    assert.equal(error.status, 503);
+    assert.ok(Date.now() - started < 1400, 'route deadline bounds the alert sink wait');
+    assert.equal(fixture.sink.rejected, false);
+    assert.equal(fixture.sink.calls, 1);
+    assert.equal(fixture.sink.keys.length, 2);
+    assert.equal(fixture.counts.secretReads(), 0);
+    assert.equal(fixture.counts.sends(), 0);
+    await assertKnownPreContactHandoff(fixture.f, 'ss-chat-sink-1', fixture.sink);
+    await waitForSinkRejection(fixture.sink);
+    const retryRoute = await fixture.runtime.resolveRoute('router/sink', fixture.principal);
+    assert.ok(retryRoute);
+    const retry = await fixture.runtime.invokeOwned({
+      route: retryRoute,
+      principal: fixture.principal,
+      requestId: 'ss-chat-sink-2',
+      request: { model: 'router/sink', messages: [{ role: 'user', content: 'hello' }] },
+      signal: new AbortController().signal,
+    });
+    assert.equal(retry.status, 'invoked');
+    assert.equal(fixture.counts.sends(), 1);
+    assert.ok(fixture.counts.secretReads() > 0);
+    assert.equal(fixture.sink.calls, 1);
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await fixture.f.close();
+  }
+});
+
+test('Playground bounds the post-commit alert wait by the ingress deadline', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  const fixture = await setupSelfServiceSinkFixture({ routeTimeoutMs: 5000, sinkDelayMs: 1800 });
+  try {
+    const started = Date.now();
+    const first = await fixture.runtime.playground(
+      fixture.principal,
+      { model: 'router/sink', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'playground-sink-1',
+      1500,
+    );
+    assert.ok(Date.now() - started < 1400, 'ingress deadline bounds the alert sink wait');
+    assert.equal(fixture.sink.rejected, false);
+    assert.equal(fixture.sink.calls, 1);
+    assert.equal(fixture.sink.keys.length, 2);
+    assert.ok(first.status === 504 || first.status === 503, JSON.stringify(first.body));
+    assert.equal(fixture.counts.secretReads(), 0);
+    assert.equal(fixture.counts.sends(), 0);
+    await assertKnownPreContactHandoff(fixture.f, 'playground-sink-1', fixture.sink);
+    await waitForSinkRejection(fixture.sink);
+    const retry = await fixture.runtime.playground(
+      fixture.principal,
+      { model: 'router/sink', messages: [{ role: 'user', content: 'hello' }] },
+      new AbortController().signal,
+      'playground-sink-2',
+      6000,
+    );
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal(fixture.counts.sends(), 1);
+    assert.equal(fixture.sink.calls, 1);
+    assert.equal(unhandled.length, 0);
+    await assertKnownPreContactHandoff(fixture.f, 'playground-sink-1', fixture.sink);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await fixture.f.close();
+  }
+});
+
+test('Postgres-owned chat bounds the post-commit alert wait by the lease for non-streaming and streaming', async () => {
+  for (const streaming of [false, true] as const) {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    let sinkCalls = 0;
+    let sinkRejected = false;
+    const observedKeys: string[] = [];
+    const f = await setupOwnedJevFixture({
+      streaming,
+      executionLeaseMs: 400,
+      providerTimeoutMs: 400,
+      guardrailEgress: {
+        orgId: 'org',
+        bindingDetails: () => ({
+          credentialRevision: 7,
+          region: 'us',
+          tierOrPlan: 'standard',
+          modelVersion: null,
+        }),
+        policyStore: {
+          loadScopes: async () => [
+            {
+              scopeKind: 'router',
+              scopeId: 'owned-auto',
+              version: 1,
+              generation: 1,
+              requireZdr: true,
+              requestsPerDay: 1,
+              alertThresholdPercent: 80,
+            },
+          ],
+        },
+        evidenceStore: {
+          loadAttestations: async (target) => guardrailVerifiedEvidence(target),
+        },
+        onAlertHandoff: (handoff) => {
+          sinkCalls++;
+          observedKeys.push(...handoff.dedupKeys);
+          return new Promise<void>((_resolve, reject) => {
+            setTimeout(() => {
+              sinkRejected = true;
+              reject(new Error('synthetic delayed alert sink failure'));
+            }, 1200);
+          });
+        },
+      },
+    });
+    try {
+      await f.db.exec(
+        await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+      );
+      const body = {
+        model: 'auto',
+        provider: { zdr: false },
+        messages: [{ role: 'user', content: 'hello' }],
+        ...(streaming ? { stream: true } : {}),
+      };
+      const requestId = 'req-1';
+      const started = Date.now();
+      const first = await f.postChat(body);
+      assert.equal(first.status, 503);
+      assert.ok(Date.now() - started < 1000, 'lease timeout bounds the alert sink wait');
+      assert.equal(sinkRejected, false);
+      assert.equal(sinkCalls, 1);
+      assert.equal(observedKeys.length, 2);
+      assert.deepEqual(f.resolvedSecrets, []);
+      assert.deepEqual(f.upstreamCalls, []);
+      const attempts = await f.db.query(
+        `SELECT attempt_id, handed_off FROM routing_reservation_attempts WHERE request_id = '${requestId}' AND attempt_id IS NOT NULL`,
+      );
+      assert.equal(attempts.rows.length, 1);
+      assert.equal((attempts.rows[0] as { handed_off: boolean }).handed_off, true);
+      const usage = await f.db.query(
+        `SELECT attempt_id, record FROM usage_records WHERE request_id = '${requestId}'`,
+      );
+      assert.equal(usage.rows.length, 1);
+      const usageRecord = (usage.rows[0] as { record: unknown }).record;
+      const parsedUsage = (
+        typeof usageRecord === 'string' ? JSON.parse(usageRecord) : usageRecord
+      ) as { outcome?: string; possiblyBilled?: boolean };
+      assert.equal(parsedUsage.outcome, 'failed');
+      assert.equal(parsedUsage.possiblyBilled, false);
+      const handoffErrors = await f.db.query(
+        "SELECT count(*)::int AS count FROM gateway_audit_events WHERE kind = 'usage-handoff-failed'",
+      );
+      assert.equal((handoffErrors.rows[0] as { count: number }).count, 0);
+      const reservation = await f.db.query(
+        `SELECT status FROM guardrail_budget_reservation WHERE reservation_id = '${requestId}/managed/1'`,
+      );
+      assert.equal((reservation.rows[0] as { status: string } | undefined)?.status, 'released');
+      const windows = await f.db.query('SELECT held FROM guardrail_budget_window');
+      assert.ok(windows.rows.length > 0);
+      assert.ok(windows.rows.every((row) => Number((row as { held: unknown }).held) === 0));
+      const alerts = await f.db.query(
+        'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
+      );
+      assert.deepEqual(
+        alerts.rows.map((row) => (row as { dedup_key: string }).dedup_key),
+        [...observedKeys].sort(),
+      );
+      const sinkDeadline = Date.now() + 2500;
+      while (!sinkRejected && Date.now() < sinkDeadline)
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(sinkRejected, true);
+      const retry = await f.postChat({
+        model: 'auto',
+        provider: { zdr: false },
+        messages: [{ role: 'user', content: 'hello' }],
+        ...(streaming ? { stream: true } : {}),
+      });
+      assert.equal(retry.status, 200);
+      await retry.body?.cancel();
+      assert.equal(sinkCalls, 1);
+      assert.equal(f.upstreamCalls.length, 1);
+      assert.equal(unhandled.length, 0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await f.db.close();
+    }
+  }
+});
+
+test('cancellation between SQL admission commit and alert delivery still emits the committed alerts once', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  const f = await selfServiceFixture();
+  try {
+    await f.connection.transaction(async (tx) =>
+      tx.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+          'utf8',
+        ),
+      ),
+    );
+    await f.exec(
+      await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+    );
+    await f.addAccount({
+      accountId: 'openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+    });
+    const configuration = createEmbeddingConfiguration({
+      connection: f.connection,
+      models: f.service,
+      now: () => 1000,
+      enabled: true,
+    });
+    await configuration.writeModel(actor, { accountId: 'openai', enabled: true });
+    await configuration.saveRouting(actor, {
+      expectedGeneration: 0,
+      candidates: ['openai'],
+      maxAttempts: 1,
+      totalTimeoutMs: 2000,
+      liabilityCeilingUsd: '0.10',
+    });
+    const principal = await f.principal('user:embedding-cancel-after-commit', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+      [principal.id],
+    );
+    const controller = new AbortController();
+    let abortOnAdmissionReturn = true;
+    let secretReads = 0;
+    let sends = 0;
+    const sink = { calls: 0, keys: [] as string[] };
+    const connection: typeof f.connection = {
+      query: (sql, params) => {
+        if (sql.startsWith('SELECT credential_ref, envelope FROM provider_credential_envelopes'))
+          secretReads++;
+        return f.connection.query(sql, params);
+      },
+      transaction: async (work) => {
+        let admission = false;
+        const result = await f.connection.transaction((tx) =>
+          work({
+            exec: tx.exec,
+            query: (sql, params) => {
+              if (sql.includes('SAVEPOINT guardrail_egress_reserve')) admission = true;
+              if (
+                sql.startsWith('SELECT credential_ref, envelope FROM provider_credential_envelopes')
+              )
+                secretReads++;
+              return tx.query(sql, params);
+            },
+          }),
+        );
+        if (admission && abortOnAdmissionReturn) {
+          abortOnAdmissionReturn = false;
+          controller.abort();
+        }
+        return result;
+      },
+    };
+    const runtime = createEmbeddingRuntime({
+      configuration,
+      connection,
+      now: () => 1000,
+      wrappingKeyFile: f.keyFile,
+      assertPrincipal: async () => {},
+      guardrailEgress: {
+        orgId: 'org',
+        policyStore: {
+          loadScopes: async () => [
+            {
+              scopeKind: 'org',
+              scopeId: 'org',
+              version: 1,
+              generation: 1,
+              requireZdr: true,
+              requestsPerDay: 1,
+              alertThresholdPercent: 80,
+            },
+          ],
+        },
+        bindingDetails: () => ({
+          credentialRevision: 7,
+          region: 'us',
+          tierOrPlan: 'standard',
+          modelVersion: null,
+        }),
+        evidenceStore: {
+          loadAttestations: async (target) => guardrailVerifiedEvidence(target),
+        },
+        onAlertHandoff: (handoff) => {
+          sink.calls++;
+          sink.keys.push(...handoff.dedupKeys);
+        },
+      },
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(() => {
+        sends++;
+        return {
+          body: JSON.stringify({
+            model: 'text-embedding-3-small',
+            data: [{ index: 0, embedding: Array(1536).fill(0.5) }],
+            usage: { prompt_tokens: 2, total_tokens: 2 },
+          }),
+        };
+      }),
+    });
+    const first = await runtime.invoke({
+      principal,
+      requestId: 'embedding-cancel-after-commit-1',
+      body: { model: 'embedding/default', input: 'private input' },
+      signal: controller.signal,
+    });
+    assert.equal(first.status, 503);
+    const handoffDeadline = Date.now() + 1500;
+    let handedOff = false;
+    while (!handedOff && Date.now() < handoffDeadline) {
+      const rows = await f.connection.query(
+        "SELECT handed_off FROM routing_reservation_attempts WHERE request_id = 'embedding-cancel-after-commit-1' AND attempt_id IS NOT NULL",
+        [],
+      );
+      handedOff = (rows.rows[0] as { handed_off?: boolean } | undefined)?.handed_off === true;
+      if (!handedOff) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(handedOff, true);
+    assert.equal(secretReads, 0);
+    assert.equal(sends, 0);
+    assert.equal(sink.calls, 1);
+    assert.equal(sink.keys.length, 2);
+    await assertKnownPreContactHandoff(f, 'embedding-cancel-after-commit-1', sink);
+    const retry = await runtime.invoke({
+      principal,
+      requestId: 'embedding-cancel-after-commit-2',
+      body: { model: 'embedding/default', input: 'private input' },
+      signal: new AbortController().signal,
+    });
+    assert.equal(retry.status, 200, await retry.clone().text());
+    assert.equal(sends, 1);
+    assert.equal(sink.calls, 1);
+    assert.equal(unhandled.length, 0);
+    await assertKnownPreContactHandoff(f, 'embedding-cancel-after-commit-1', sink);
   } finally {
     process.off('unhandledRejection', onUnhandled);
     await f.close();
