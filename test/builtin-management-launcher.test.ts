@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
+import { build as esbuild } from 'esbuild';
 import { startBuiltinManagementRuntime } from '../src/gateway/builtin-management-runtime.ts';
 import { createBuiltinManagementServer } from '../src/gateway/builtin-management-server.ts';
 import { runPrivateManagementService as runManagementService } from '../src/gateway/private-management-service.ts';
@@ -415,6 +417,128 @@ test('management.css enforces strict same-origin style provenance and denies mis
       origin,
     )?.status,
     403,
+  );
+});
+
+test('deferred management-guardrails asset is ordered before management.js, same-origin only and bounded', async () => {
+  const origin = 'https://management.synthetic.test';
+  const expectedCsp =
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; img-src 'self'";
+  const html = managementBrowserResponse(
+    new Request(`${origin}/management`, {
+      headers: {
+        host: new URL(origin).host,
+        'sec-fetch-site': 'none',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      },
+    }),
+    origin,
+  );
+  const htmlSource = (await html?.text()) ?? '';
+  const guardrailsOrder = htmlSource.indexOf(
+    '<script src="/management-guardrails.js" defer></script>',
+  );
+  const mainOrder = htmlSource.indexOf('<script src="/management.js" defer></script>');
+  assert.ok(guardrailsOrder >= 0, 'deferred guardrails classic script tag is required');
+  assert.ok(mainOrder > guardrailsOrder, 'guardrails asset must load before /management.js');
+
+  const validHeaders = {
+    host: new URL(origin).host,
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'no-cors',
+    'sec-fetch-dest': 'script',
+  };
+  const asset = managementBrowserResponse(
+    new Request(`${origin}/management-guardrails.js`, { headers: validHeaders }),
+    origin,
+  );
+  assert.equal(asset?.status, 200);
+  assert.equal(asset?.headers.get('content-type'), 'application/javascript; charset=utf-8');
+  assert.equal(asset?.headers.get('cache-control'), 'no-store');
+  assert.equal(asset?.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(asset?.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(asset?.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(asset?.headers.get('content-security-policy'), expectedCsp);
+  const source = (await asset?.text()) ?? '';
+  assert.match(source, /^var IAMRouterGuardrails=/u);
+  assert.match(source, /mountRoutingGuardrailsPanel/u);
+  assert.match(source, /Routing guardrails/u);
+  assert.match(source, /라우팅 보호 규칙/u);
+  assert.doesNotMatch(source, /import\s*\(|from\s*["']|fetch\s*\(|innerHTML|eval\(/u);
+  const bytes = Buffer.byteLength(source);
+  assert.ok(bytes <= 32_768, `standalone asset must stay <= 32768 bytes, got ${bytes}`);
+  const built = await esbuild({
+    stdin: {
+      contents: await readFile(
+        new URL('../src/management/routing-guardrails.ts', import.meta.url),
+        'utf8',
+      ),
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    globalName: 'IAMRouterGuardrails',
+    target: 'es2022',
+    minify: true,
+    charset: 'utf8',
+  });
+  assert.equal(source, built.outputFiles[0]?.text ?? '', 'served asset must match source build');
+
+  const main = managementBrowserResponse(
+    new Request(`${origin}/management.js`, { headers: validHeaders }),
+    origin,
+  );
+  const mainBytes = Buffer.byteLength((await main?.text()) ?? '');
+  assert.ok(mainBytes <= 1_047_783, `/management.js glue budget exceeded: ${mainBytes}`);
+  assert.ok(mainBytes < 1_048_576, `/management.js must stay strictly below 1 MiB: ${mainBytes}`);
+
+  for (const headers of [
+    { ...validHeaders, 'sec-fetch-dest': 'style' },
+    { ...validHeaders, 'sec-fetch-dest': 'document' },
+    { ...validHeaders, 'sec-fetch-dest': 'empty' },
+    { ...validHeaders, 'sec-fetch-site': 'cross-site' },
+    { ...validHeaders, 'sec-fetch-site': 'same-site' },
+    { ...validHeaders, 'sec-fetch-site': 'none' },
+    { ...validHeaders, 'sec-fetch-mode': 'cors' },
+    { ...validHeaders, 'sec-fetch-mode': 'navigate' },
+    { ...validHeaders, host: 'evil.synthetic.test' },
+    { ...validHeaders, authorization: 'Bearer synthetic-token' },
+    { ...validHeaders, origin: 'https://evil.synthetic.test' },
+    { ...validHeaders, origin: 'null' },
+  ]) {
+    const denied = managementBrowserResponse(
+      new Request(`${origin}/management-guardrails.js`, { headers }),
+      origin,
+    );
+    assert.equal(denied?.status, 403);
+    assert.equal(await denied?.text(), '');
+  }
+  for (const request of [
+    new Request(`${origin}/management-guardrails.js?v=1`, { headers: validHeaders }),
+    new Request(`${origin}/management-guardrails.js`, { method: 'POST', headers: validHeaders }),
+    new Request(`${origin}/management-guardrails.js`, { method: 'HEAD', headers: validHeaders }),
+  ]) {
+    const denied = managementBrowserResponse(request, origin);
+    assert.equal(denied?.status, 403);
+    assert.equal(await denied?.text(), '');
+  }
+  assert.equal(
+    managementBrowserResponse(
+      new Request(`${origin}/management-guardrails.js`, { headers: validHeaders }),
+      origin,
+      { ssoIssuerOrigin: 'https://issuer.synthetic.test' },
+    )?.status,
+    200,
+  );
+  assert.equal(
+    managementBrowserResponse(
+      new Request(`${origin}/management-guardrails.js`, { headers: validHeaders }),
+      origin,
+      { ssoIssuerOrigin: 'https://issuer.synthetic.test' },
+    )?.headers.get('content-security-policy'),
+    expectedCsp,
   );
 });
 

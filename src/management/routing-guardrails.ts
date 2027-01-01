@@ -819,20 +819,6 @@ export function normalizeGuardrailScope(raw: unknown): RoutingGuardrailsScope | 
   return normalized;
 }
 
-function insertGuardNotice(
-  scopes: readonly RoutingGuardrailsScope[],
-  scopeKind: RoutingGuardrailsScopeKind,
-  scopeId: string,
-): 'insertDuplicateScope' | 'insertSecondOrg' | null {
-  if (scopes.some((scope) => scope.scopeKind === scopeKind && scope.scopeId === scopeId)) {
-    return 'insertDuplicateScope';
-  }
-  if (scopeKind === 'org' && scopes.some((scope) => scope.scopeKind === 'org')) {
-    return 'insertSecondOrg';
-  }
-  return null;
-}
-
 export function evaluateGuardrailLists(
   policy: ListPolicy,
   destination: RoutingGuardrailsDestination,
@@ -1434,11 +1420,17 @@ export function mountRoutingGuardrailsPanel(
     }
     const write = prepared.write;
     if (write.expected === null) {
-      const insertConflict = insertGuardNotice(scopes, write.scopeKind, write.scopeId);
-      if (insertConflict) {
+      const duplicate = scopes.some(
+        (scope) => scope.scopeKind === write.scopeKind && scope.scopeId === write.scopeId,
+      );
+      const secondOrg =
+        !duplicate &&
+        write.scopeKind === 'org' &&
+        scopes.some((scope) => scope.scopeKind === 'org');
+      if (duplicate || secondOrg) {
         errorCodes = [];
         state = 'invalid';
-        noticeKey = insertConflict;
+        noticeKey = duplicate ? 'insertDuplicateScope' : 'insertSecondOrg';
         saving = false;
         render();
         return;
@@ -1497,27 +1489,36 @@ export function mountRoutingGuardrailsPanel(
       }
       if (stopped || turn !== epoch) return;
       const saved = isPlainObject(payload) ? normalizeGuardrailScope(payload.scope) : null;
+      const identityMismatch =
+        saved !== null && (saved.scopeKind !== write.scopeKind || saved.scopeId !== write.scopeId);
       const staleCounters =
         saved !== null &&
         write.expected !== null &&
         (saved.version <= write.expected.version || saved.generation <= write.expected.generation);
-      const insertConflict =
-        saved !== null && write.expected === null
-          ? insertGuardNotice(scopes, saved.scopeKind, saved.scopeId)
-          : null;
-      if (
-        !saved ||
-        saved.scopeKind !== write.scopeKind ||
-        saved.scopeId !== write.scopeId ||
-        staleCounters ||
-        insertConflict !== null
-      ) {
+      if (!saved || identityMismatch || staleCounters) {
         pending = undefined;
         saving = false;
         state = 'unavailable';
-        noticeKey = insertConflict ?? 'unconfirmed';
+        noticeKey = 'unconfirmed';
         render();
         return;
+      }
+      if (write.expected === null) {
+        const duplicate = scopes.some(
+          (scope) => scope.scopeKind === saved.scopeKind && scope.scopeId === saved.scopeId,
+        );
+        const secondOrg =
+          !duplicate &&
+          saved.scopeKind === 'org' &&
+          scopes.some((scope) => scope.scopeKind === 'org');
+        if (duplicate || secondOrg) {
+          pending = undefined;
+          saving = false;
+          state = 'unavailable';
+          noticeKey = duplicate ? 'insertDuplicateScope' : 'insertSecondOrg';
+          render();
+          return;
+        }
       }
       pending = undefined;
       saving = false;
