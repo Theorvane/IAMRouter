@@ -3329,3 +3329,166 @@ test('cancellation between SQL admission commit and alert delivery still emits t
     await f.close();
   }
 });
+
+async function withAttemptStartAdmissionDelay<T>(delayMs: number, work: () => Promise<T>) {
+  const prototype = PGlite.prototype as unknown as {
+    transaction: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>;
+  };
+  const original = prototype.transaction;
+  prototype.transaction = function (
+    this: unknown,
+    callback: (tx: unknown) => Promise<unknown>,
+  ): Promise<unknown> {
+    return original.call(this, (tx: unknown) =>
+      callback(
+        new Proxy(tx as object, {
+          get(target, property) {
+            if (property === 'query') {
+              return async (sql: unknown, params?: unknown) => {
+                const result = await (
+                  target as { query: (sql: unknown, params?: unknown) => Promise<unknown> }
+                ).query(sql, params);
+                if (
+                  delayMs > 0 &&
+                  typeof sql === 'string' &&
+                  sql.includes('UPDATE routing_reservation_attempts SET attempt_id')
+                )
+                  await new Promise((resolve) => setTimeout(resolve, delayMs));
+                return result;
+              };
+            }
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }),
+      ),
+    );
+  };
+  try {
+    return await work();
+  } finally {
+    prototype.transaction = original;
+  }
+}
+
+test('slow admission does not consume provider timeout when guardrails are omitted or disabled', async () => {
+  for (const streaming of [false, true] as const)
+    for (const mode of ['omitted', 'disabled'] as const) {
+      let scopeReads = 0;
+      const f = await setupOwnedJevFixture({
+        streaming,
+        executionLeaseMs: 5000,
+        providerTimeoutMs: 200,
+        ...(mode === 'disabled'
+          ? {
+              guardrailEgress: {
+                enabled: false,
+                orgId: 'org',
+                policyStore: {
+                  loadScopes: async () => {
+                    scopeReads++;
+                    throw new Error('disabled guardrail must not read scopes');
+                  },
+                },
+              },
+            }
+          : {}),
+      });
+      try {
+        const body = {
+          model: 'auto',
+          messages: [{ role: 'user', content: 'hello' }],
+          ...(streaming ? { stream: true } : {}),
+        };
+        const response = await withAttemptStartAdmissionDelay(350, () => f.postChat(body));
+        const responseText = await response.clone().text();
+        assert.equal(response.status, 200, `${mode}/${streaming}: ${responseText}`);
+        await response.text();
+        assert.equal(scopeReads, 0);
+        assert.equal(f.upstreamCalls.length, 1);
+        assert.equal(f.resolvedSecrets.length, 1);
+        const attempts = await f.db.query(
+          "SELECT attempt_id FROM routing_reservation_attempts WHERE request_id = 'req-1' AND attempt_id IS NOT NULL",
+        );
+        assert.equal(attempts.rows.length, 1);
+        const usage = await f.db.query(
+          "SELECT record FROM usage_records WHERE request_id = 'req-1'",
+        );
+        assert.equal(usage.rows.length, 1);
+        const record = (usage.rows[0] as { record: unknown }).record;
+        const parsed = (typeof record === 'string' ? JSON.parse(record) : record) as {
+          outcome?: string;
+        };
+        if (!streaming) assert.equal(parsed.outcome, 'succeeded', `${mode}/${streaming}`);
+      } finally {
+        await f.db.close();
+      }
+    }
+});
+
+test('slow guarded admission stays bounded by the provider timeout with one failed attempt and no fallback', async () => {
+  for (const streaming of [false, true] as const) {
+    const f = await setupOwnedJevFixture({
+      streaming,
+      executionLeaseMs: 5000,
+      providerTimeoutMs: 200,
+      guardrailEgress: {
+        orgId: 'org',
+        bindingDetails: () => ({
+          credentialRevision: 7,
+          region: 'us',
+          tierOrPlan: 'standard',
+          modelVersion: null,
+        }),
+        policyStore: {
+          loadScopes: async () => [
+            {
+              scopeKind: 'router',
+              scopeId: 'owned-auto',
+              version: 1,
+              generation: 1,
+              requireZdr: true,
+              requestsPerDay: 1,
+              alertThresholdPercent: 80,
+            },
+          ],
+        },
+        evidenceStore: {
+          loadAttestations: async (target) => guardrailVerifiedEvidence(target),
+        },
+      },
+    });
+    try {
+      await f.db.exec(
+        await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+      );
+      const body = {
+        model: 'auto',
+        provider: { zdr: false },
+        messages: [{ role: 'user', content: 'hello' }],
+        ...(streaming ? { stream: true } : {}),
+      };
+      const started = Date.now();
+      const response = await withAttemptStartAdmissionDelay(350, () => f.postChat(body));
+      assert.equal(response.status, 503);
+      assert.ok(Date.now() - started < 2000, 'guarded admission remains bounded');
+      assert.deepEqual(f.upstreamCalls, []);
+      assert.deepEqual(f.resolvedSecrets, []);
+      const attempts = await f.db.query(
+        "SELECT attempt_id FROM routing_reservation_attempts WHERE request_id = 'req-1' AND attempt_id IS NOT NULL",
+      );
+      assert.equal(attempts.rows.length, 1);
+      const usage = await f.db.query("SELECT record FROM usage_records WHERE request_id = 'req-1'");
+      assert.equal(usage.rows.length, 1);
+      const record = (usage.rows[0] as { record: unknown }).record;
+      const parsed = (typeof record === 'string' ? JSON.parse(record) : record) as {
+        outcome?: string;
+        possiblyBilled?: boolean;
+      };
+      assert.equal(parsed.outcome, 'failed');
+      assert.equal(parsed.possiblyBilled, false);
+    } finally {
+      await f.db.close();
+    }
+  }
+});

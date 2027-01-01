@@ -445,10 +445,14 @@ export function createPostgresOwnedChatHandler(
       assertExecutableProviderDestination(provider.kind, provider.origin);
       await fresh(destination);
       assertExecutableProviderDestination(provider.kind, provider.origin);
-      const timeout = AbortSignal.timeout(
-        Math.max(1, Math.min(approval.providerTimeoutMs, expiresAt - clock(now))),
-      );
-      const cancellation = AbortSignal.any([signal, timeout]);
+      const guardedTimeout = guard
+        ? AbortSignal.timeout(
+            Math.max(1, Math.min(approval.providerTimeoutMs, expiresAt - clock(now))),
+          )
+        : undefined;
+      const admissionCancellation = guardedTimeout
+        ? AbortSignal.any([signal, guardedTimeout])
+        : undefined;
       const id = guard
         ? await guard.transaction(
             connection,
@@ -466,7 +470,7 @@ export function createPostgresOwnedChatHandler(
               await reserve(attemptId, binding(destination), destination.entry.liability, tokens);
               return attemptId;
             },
-            cancellation,
+            admissionCancellation,
           )
         : await reservations.start(handle, destination.candidate.id);
       if (id !== `${requestId}/managed/${++attemptNumber}`) throw new OwnedRuntimeUnavailable();
@@ -474,6 +478,12 @@ export function createPostgresOwnedChatHandler(
       attempts.set(destination.candidate.id, state);
       let contacted = false;
       assertExecutableProviderDestination(destination.provider.kind, destination.provider.origin);
+      const timeout =
+        guardedTimeout ??
+        AbortSignal.timeout(
+          Math.max(1, Math.min(approval.providerTimeoutMs, expiresAt - clock(now))),
+        );
+      const cancellation = admissionCancellation ?? AbortSignal.any([signal, timeout]);
       const upstream = {
         timeoutMs: approval.providerTimeoutMs,
         resolveSecret: async (reference: string) => {
