@@ -28,6 +28,13 @@ export interface GuardrailBinding {
   readonly credentialRevision: string | number | null;
 }
 
+export type ReserveAttempt = (
+  attemptId: string,
+  binding: GuardrailBinding,
+  usd: string,
+  tokens: number,
+) => Promise<void>;
+
 /** Trusted composition only. No implicit SQL installation or activation. */
 export interface GuardrailEgressPort
   extends Pick<
@@ -75,10 +82,6 @@ export async function guardrailPolicy(
   const policy = evaluateGuardrailPolicy({ scopes, context, nowMs, requestRequireZdr });
   if (policy.decision !== 'allow') throw new GuardrailRejected(403);
   return policy;
-}
-
-function ledgerFor(tx: MigrationTransaction) {
-  return createGuardrailBudgetLedger({ query: (sql, params = []) => tx.query(sql, params) });
 }
 
 /** Round sub-micro ceilings upward. Never round estimates into billed usage. */
@@ -239,7 +242,12 @@ export function createGuardrailRequest(
     let value: T;
     try {
       value = await connection.transaction(async (tx) => {
-        const transaction = { ledger: ledgerFor(tx), query: (sql: string) => tx.query(sql, []) };
+        const transaction = {
+          ledger: createGuardrailBudgetLedger({
+            query: (sql, params = []) => tx.query(sql, params),
+          }),
+          query: (sql: string) => tx.query(sql, []),
+        };
         return work(tx, async (attemptId, binding, usd, tokens) => {
           if (pending || !port) return reject(503);
           const candidate = target(binding);
@@ -276,10 +284,32 @@ export function createGuardrailRequest(
       throw failure ?? error;
     }
     if (pending) {
-      holds.set(pending.reservationId, pending);
+      const hold = pending;
+      holds.set(hold.reservationId, hold);
       try {
-        await pending.commit();
+        await hold.commit();
       } catch {
+        // Alert delivery failed after the attempt transaction committed. Reconcile the
+        // committed intent in a new transaction so a fresh pre-contact hold is released.
+        try {
+          await connection.transaction(async (tx) => {
+            const ledger = createGuardrailBudgetLedger({
+              query: (sql, params = []) => tx.query(sql, params),
+            });
+            const result = contacted.has(hold.reservationId)
+              ? await hold.settle(
+                  { actualUsdMicros: null, actualTokens: null, settledAtMs: now() },
+                  ledger,
+                )
+              : await hold.rollback({ releasedAtMs: now() }, ledger);
+            if (!result.ok) throw new GuardrailRejected(503);
+          });
+        } catch {
+          /* Preserve fail-closed liability when reconciliation itself is unavailable. */
+        }
+        holds.delete(hold.reservationId);
+        pinned.delete(hold.reservationId);
+        contacted.delete(hold.reservationId);
         return reject(503);
       }
     }
@@ -298,7 +328,9 @@ export function createGuardrailRequest(
       }
     }
     await connection.transaction(async (tx) => {
-      const ledger = ledgerFor(tx);
+      const ledger = createGuardrailBudgetLedger({
+        query: (sql, params = []) => tx.query(sql, params),
+      });
       const result = contacted.has(record.attemptId)
         ? await hold.settle(
             { actualUsdMicros, actualTokens: record.usage.totalTokens, settledAtMs: now() },
@@ -350,17 +382,4 @@ export function createGuardrailRequest(
       if (policy.effectiveZdrRequired) return reject(403);
     },
   };
-}
-type ReserveAttempt = (
-  attemptId: string,
-  binding: GuardrailBinding,
-  usd: string,
-  tokens: number,
-) => Promise<void>;
-export function attemptTransaction<T>(
-  guard: ReturnType<typeof createGuardrailRequest>,
-  connection: MigrationConnection,
-  work: (tx: MigrationTransaction, reserve?: ReserveAttempt) => Promise<T>,
-) {
-  return guard ? guard.transaction(connection, work) : connection.transaction((tx) => work(tx));
 }

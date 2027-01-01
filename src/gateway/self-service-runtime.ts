@@ -158,12 +158,12 @@ import { createEmbeddingConfiguration } from './embedding-configuration.ts';
 import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
 import {
-  attemptTransaction,
   createGuardrailRequest,
   enabledGuardrail,
   type GuardrailBinding,
   type GuardrailEgressPort,
   GuardrailRejected,
+  type ReserveAttempt,
 } from './guardrail-runtime.ts';
 import { hasInlineImages } from './inline-image-parts.ts';
 import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
@@ -3679,7 +3679,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             }
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             // Persist the admin ceiling as unverified liability before decrypting or contacting upstream.
-            const admitted = await attemptTransaction(guard, connection, async (tx, reserve) => {
+            const attempt = async (tx: MigrationTransaction, reserve?: ReserveAttempt) => {
               if (deadlineExpired()) return 'deadline' as const;
               // Serialize quota admission across all instances without allowing inference to edit accounts.
               await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
@@ -3752,7 +3752,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   inputTokens + outputTokens,
                 );
               return { attemptId, canCoverAnotherAttempt };
-            });
+            };
+            const admitted = guard
+              ? await guard.transaction(connection, attempt)
+              : await connection.transaction((tx) => attempt(tx));
             if (admitted === 'deadline' || admitted === 'veto')
               return { allowed: false, reason: admitted };
             lockedQuotaEligibleByAccount.set(

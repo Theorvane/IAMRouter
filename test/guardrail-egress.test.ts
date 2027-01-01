@@ -33,6 +33,7 @@ import {
   type ReserveBudgetsInput,
   type ReserveBudgetsResult,
 } from '../src/usage/guardrail-budgets.ts';
+import { setupOwnedJevFixture } from './helpers/owned-jev-fixture.ts';
 
 const NOW_MS = Date.parse('2026-12-30T12:00:00.000Z');
 const NEXT_DAY_MS = Date.parse('2026-12-31T12:00:00.000Z');
@@ -2239,4 +2240,96 @@ test('empty authorized candidate sets deny without binding or reserving', async 
     guard.screen([], () => assert.fail('no binding')),
     (error: unknown) => error instanceof GuardrailRejected && error.status === 403,
   );
+});
+
+test('failed post-commit alert delivery releases the fresh hold and preserves alert deduplication', async () => {
+  let sinkCalls = 0;
+  let sinkThrows = true;
+  const observedKeys: string[] = [];
+  const f = await setupOwnedJevFixture({
+    guardrailEgress: {
+      orgId: 'org',
+      policyStore: {
+        loadScopes: async () => [
+          {
+            scopeKind: 'router',
+            scopeId: 'owned-auto',
+            version: 1,
+            generation: 1,
+            requireZdr: true,
+            requestsPerDay: 1,
+            alertThresholdPercent: 80,
+          },
+        ],
+      },
+      bindingDetails: () => ({
+        credentialRevision: 7,
+        region: 'us',
+        tierOrPlan: 'standard',
+        modelVersion: null,
+      }),
+      evidenceStore: {
+        loadAttestations: async (target) => [
+          {
+            ...target,
+            attestationId: 'verified',
+            posture: 'verified_zdr',
+            trainingPolicy: 'no_training',
+            collectionPolicy: 'no_collection',
+            cachePolicy: 'no_persistent_cache',
+            evidenceUrl: 'https://vendor.example.com/legal',
+            contractRevision: 'v1',
+            reviewer: 'admin',
+            verifiedAt: '1970-01-01T00:00:00.000Z',
+            expiresAt: '2027-06-01T00:00:00.000Z',
+            revokedAt: null,
+            generation: 1,
+          },
+        ],
+      },
+      onAlertHandoff: (handoff) => {
+        sinkCalls++;
+        observedKeys.push(...handoff.dedupKeys);
+        if (sinkThrows) throw new Error('synthetic alert sink failure');
+      },
+    },
+  });
+  try {
+    await f.db.exec(
+      await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+    );
+    const body = {
+      model: 'auto',
+      provider: { zdr: false },
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const first = await f.postChat(body);
+    assert.equal(first.status, 503);
+    assert.equal(sinkCalls, 1);
+    assert.ok(observedKeys.length > 0);
+    assert.deepEqual(f.resolvedSecrets, []);
+    assert.deepEqual(f.upstreamCalls, []);
+    const reservation = await f.db.query(
+      "SELECT status FROM guardrail_budget_reservation WHERE reservation_id = 'req-1/managed/1'",
+    );
+    assert.equal((reservation.rows[0] as { status: string } | undefined)?.status, 'released');
+    const windows = await f.db.query('SELECT held FROM guardrail_budget_window');
+    assert.ok(windows.rows.length > 0);
+    assert.ok(windows.rows.every((row) => Number((row as { held: unknown }).held) === 0));
+    const alerts = await f.db.query(
+      'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
+    );
+    assert.deepEqual(
+      alerts.rows.map((row) => (row as { dedup_key: string }).dedup_key),
+      [...observedKeys].sort(),
+    );
+    sinkThrows = false;
+    const second = await f.postChat(body);
+    assert.equal(second.status, 200, await second.clone().text());
+    assert.equal(sinkCalls, 1);
+    assert.deepEqual(f.resolvedSecrets, ['secret:direct']);
+    assert.equal(f.upstreamCalls.length, 1);
+  } finally {
+    await f.db.close();
+  }
 });

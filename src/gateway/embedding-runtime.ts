@@ -32,13 +32,13 @@ import {
 } from './embedding-deadline.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
 import {
-  attemptTransaction,
   createGuardrailRequest,
   enabledGuardrail,
   extractZdr,
   type GuardrailBinding,
   type GuardrailEgressPort,
   GuardrailRejected,
+  type ReserveAttempt,
 } from './guardrail-runtime.ts';
 import { canonical, digest } from './owned-runtime-approval.ts';
 import { isUnmeasurableQuota, SelfServiceError } from './self-service-models.ts';
@@ -333,7 +333,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
               await fresh();
               if (!handle) throw new SelfServiceError(503);
               const reservedHandle = handle;
-              const attemptId = await attemptTransaction(guard, connection, async (tx, reserve) => {
+              const attempt = async (tx: MigrationTransaction, reserve?: ReserveAttempt) => {
                 await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
                   candidate.id,
                 ]);
@@ -411,7 +411,10 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
                     request.inputUnits,
                   );
                 return id;
-              });
+              };
+              const attemptId = guard
+                ? await guard.transaction(connection, attempt)
+                : await connection.transaction((tx) => attempt(tx));
               if (!attemptId) return { allowed: false, reason: 'quota' };
               number++;
               attempts.set(candidate.id, { id: attemptId, contacted: false, retryable: false });
