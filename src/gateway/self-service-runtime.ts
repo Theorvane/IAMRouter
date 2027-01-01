@@ -53,7 +53,11 @@ import {
 import { parseQuotaObservations } from '../providers/quota-observation.ts';
 import { resolveVisionSupport } from '../providers/reviewed-vision-catalog.ts';
 import { chatRequest, listRequest } from '../providers/self-service-dialect.ts';
-import { type CacheWarmScope, createCacheWarmStore } from '../routing/cache-affinity.ts';
+import {
+  type CacheWarmHandleScope,
+  type CacheWarmScope,
+  createCacheWarmStore,
+} from '../routing/cache-affinity.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
   type AttemptAbortCause,
@@ -1384,8 +1388,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         });
       throw new OwnedRequestUnsupported('invalid_request');
     }
+    const guardrail =
+      enabledGuardrail(input.guardrailEgress) ?? enabledGuardrail(ports.guardrailEgress);
     const guard = createGuardrailRequest(
-      enabledGuardrail(input.guardrailEgress) ?? ports.guardrailEgress,
+      guardrail,
       principal,
       router.id,
       requestId,
@@ -1418,10 +1424,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           : undefined;
     const handleScope =
       explicitHandle === undefined ? undefined : { principalId: principal.id, ...explicitHandle };
+    let guardedHandleScope: (CacheWarmHandleScope & { readonly tenantId: string }) | undefined;
     let pendingCacheWarm: CacheWarmScope | undefined;
+    let pendingGuardedWarm: CacheWarmScope | undefined;
     let cacheWarmInvalidated = false;
+    let guardedCacheWarmInvalidated = false;
+    const invalidateGuardedCacheWarm = () => {
+      pendingGuardedWarm = undefined;
+      if (!guardedHandleScope) return;
+      cacheWarm.invalidate(guardedHandleScope);
+      guardedCacheWarmInvalidated = true;
+    };
     const invalidateCacheWarm = () => {
       pendingCacheWarm = undefined;
+      invalidateGuardedCacheWarm();
       if (!handleScope) return;
       cacheWarm.invalidate(handleScope);
       cacheWarmInvalidated = true;
@@ -1534,6 +1550,20 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           return binding(model, account);
         })
       : compatible;
+    if (
+      handleScope === undefined &&
+      !probing &&
+      guard?.sessionDigest !== undefined &&
+      guard.sessionDigest.length > 0 &&
+      guardrail?.orgId !== undefined
+    ) {
+      guardedHandleScope = {
+        tenantId: JSON.stringify([guardrail.orgId, router.id]),
+        principalId: principal.id,
+        handle: guard.sessionDigest,
+        handleKind: 'guarded-session',
+      };
+    }
     const visionRequired = hasInlineImages(bounded.messages);
     if (visionRequired) {
       const fresh = await models.readFreshClassifications(
@@ -1588,6 +1618,36 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             credentialRevision: account.credentialUpdatedAtMs,
             accountRevision: account.updatedAtMs,
           };
+    const guardedCacheWarmScopeFor = (
+      model: RegisteredModel,
+      account: SelfServiceAccount,
+    ): CacheWarmScope | undefined => {
+      if (!guardedHandleScope) return undefined;
+      const credentialRevision =
+        account.credentialUpdatedAtMs ?? (account.keyless ? account.updatedAtMs : null);
+      if (
+        typeof credentialRevision !== 'number' ||
+        !Number.isFinite(credentialRevision) ||
+        typeof account.updatedAtMs !== 'number' ||
+        !Number.isFinite(account.updatedAtMs)
+      )
+        return undefined;
+      return {
+        tenantId: guardedHandleScope.tenantId,
+        principalId: guardedHandleScope.principalId,
+        handle: guardedHandleScope.handle,
+        handleKind: 'guarded-session',
+        origin: account.origin,
+        accountId: model.accountId,
+        modelId: model.upstreamModelId,
+        candidateId: model.id,
+        providerKind: account.providerKind,
+        credentialRevision,
+        accountRevision: account.updatedAtMs,
+        pathRevision: model.basePath,
+        routeRevision: requestScope.resolved.fingerprint,
+      };
+    };
     async function cacheWarmQuotaAvailable(account: SelfServiceAccount): Promise<boolean> {
       if (account.quotaLimit === null) return true;
       if (
@@ -1699,6 +1759,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     }
     let selectionRowsById = new Map<string, JevSelectionRow>();
     let selectionRankById = new Map<string, number>();
+    let selectionTieRankById = new Map<string, number>();
     let rollingKeyByModelId = new Map<string, string>();
     let qualityEligibleByModelId = new Map<string, boolean>();
     let localQuotaEligibleByModelId = new Map<string, boolean>();
@@ -2879,10 +2940,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         }
       }
       const cacheWarmByModelId = new Map<string, boolean>();
+      const guardedWarmByModelId = new Map<string, boolean>();
       const cacheWarmQuotaByAccountId = new Map<string, boolean>();
-      if (handleScope) {
+      if (handleScope || guardedHandleScope) {
         const stamp = now();
         const planningPaymentBlocked = active402BlockedAccounts(healthMap, stamp);
+        const scopeFor = handleScope ? cacheWarmScopeFor : guardedCacheWarmScopeFor;
+        const warmByModelId = handleScope ? cacheWarmByModelId : guardedWarmByModelId;
         for (const model of capable) {
           if (probing || model.enabled !== true) continue;
           const healthKey = modelHealthKey(model.accountId, model.upstreamModelId);
@@ -2896,14 +2960,15 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             continue;
           const account = accountsById.get(model.accountId);
           if (!account) continue;
-          const scope = cacheWarmScopeFor(model, account);
-          if (!scope || !cacheWarm.lookup(scope, { refresh: false })) continue;
+          const scope = scopeFor(model, account);
+          if (!scope) continue;
           let quotaAvailable = cacheWarmQuotaByAccountId.get(account.id);
           if (quotaAvailable === undefined) {
             quotaAvailable = await cacheWarmQuotaAvailable(account);
             cacheWarmQuotaByAccountId.set(account.id, quotaAvailable);
           }
-          if (quotaAvailable) cacheWarmByModelId.set(model.id, true);
+          if (!quotaAvailable) continue;
+          if (cacheWarm.lookup(scope, { refresh: false })) warmByModelId.set(model.id, true);
         }
       }
       const requestFingerprint = requestScope.resolved.fingerprint;
@@ -3219,17 +3284,39 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           (entry): entry is { readonly id: string; readonly row: JevSelectionRow } =>
             entry.row !== undefined,
         );
-      selectionRankById = new Map(
-        (routingQualityEnforcementEnabled
-          ? rankedSelectionRows.sort((left, right) =>
-              compareJevSelectionRowsWithRolling(
-                { ...left, rolling: nextRollingById.get(left.id) },
-                { ...right, rolling: nextRollingById.get(right.id) },
-              ),
-            )
-          : rankedSelectionRows.sort(compareJevSelectionRows)
-        ).map((entry, index) => [entry.id, index]),
-      );
+      const sortedSelectionRows = routingQualityEnforcementEnabled
+        ? rankedSelectionRows.sort((left, right) =>
+            compareJevSelectionRowsWithRolling(
+              { ...left, rolling: nextRollingById.get(left.id) },
+              { ...right, rolling: nextRollingById.get(right.id) },
+            ),
+          )
+        : rankedSelectionRows.sort(compareJevSelectionRows);
+      selectionRankById = new Map(sortedSelectionRows.map((entry, index) => [entry.id, index]));
+      const tieRankByModelId = new Map<string, number>();
+      let previousSelection: (typeof sortedSelectionRows)[number] | undefined;
+      let selectionTieRank = -1;
+      for (const entry of sortedSelectionRows) {
+        const sameEvidence =
+          previousSelection !== undefined &&
+          (routingQualityEnforcementEnabled
+            ? compareJevSelectionRowsWithRolling(
+                {
+                  ...previousSelection,
+                  id: '',
+                  rolling: nextRollingById.get(previousSelection.id),
+                },
+                { ...entry, id: '', rolling: nextRollingById.get(entry.id) },
+              ) === 0
+            : compareJevSelectionRows(
+                { id: '', row: previousSelection.row },
+                { id: '', row: entry.row },
+              ) === 0);
+        if (!sameEvidence) selectionTieRank++;
+        tieRankByModelId.set(entry.id, selectionTieRank);
+        previousSelection = entry;
+      }
+      selectionTieRankById = tieRankByModelId;
       accountUpdatedAtById = new Map();
       if (!probing && playground === undefined) {
         try {
@@ -3439,6 +3526,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (deadlineExpired()) throw new SelfServiceError(503);
       const candidateAtMs = now();
       const candidatePaymentBlocked = active402BlockedAccounts(healthMap, candidateAtMs);
+      const guardedPreferredCandidateId = guardedHandleScope
+        ? capable.find((model) => guardedWarmByModelId.get(model.id) === true)?.id
+        : undefined;
       const result = await invokeOwnedRoute<ChatCompletion>({
         principalId: principal.id,
         credentialId: principal.credentialId,
@@ -3450,6 +3540,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         statements: principal.statements,
         routeStrategy: router.strategy,
         ...(guard?.sessionDigest ? { sessionDigest: guard.sessionDigest } : {}),
+        ...(guardedPreferredCandidateId === undefined
+          ? {}
+          : { preferredCandidateId: guardedPreferredCandidateId }),
         ...(guard?.skipJev ? { skipUnverifiedJev: true } : {}),
         accountDiversity: flexiblePool,
         allowPaymentFailover: true,
@@ -3505,6 +3598,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             ...(() => {
               const rank = selectionRankById.get(m.id);
               return rank === undefined ? {} : { selectionRank: rank };
+            })(),
+            ...(() => {
+              const rank = selectionTieRankById.get(m.id);
+              return rank === undefined ? {} : { planningSelectionRank: rank };
             })(),
             ...(cacheWarmByModelId.get(m.id) === true ? { cacheWarm: true } : {}),
             stateKey: `self-service/${digest([m.id, scope.resolved.fingerprint])}`,
@@ -3947,6 +4044,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         } else {
           invalidateCacheWarm();
         }
+      } else if (guardedHandleScope) {
+        if (result.status === 'invoked') {
+          const model = resolvedById.get(result.candidate.id);
+          const account = model ? accountsById.get(model.accountId) : undefined;
+          const scope = model && account ? guardedCacheWarmScopeFor(model, account) : undefined;
+          if (scope) pendingGuardedWarm = scope;
+          else invalidateGuardedCacheWarm();
+        } else {
+          invalidateGuardedCacheWarm();
+        }
       }
       if (result.status === 'failed' && result.reason === 'reservation-reconciliation')
         return {
@@ -3978,6 +4085,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         try {
           if (completed && pendingCacheWarm) cacheWarm.record(pendingCacheWarm);
           else if (handleScope && (!completed || !cacheWarmInvalidated)) invalidateCacheWarm();
+          if (completed && pendingGuardedWarm) cacheWarm.record(pendingGuardedWarm);
+          else if (guardedHandleScope && (!completed || !guardedCacheWarmInvalidated))
+            invalidateGuardedCacheWarm();
         } finally {
           const count = (active.get(principal.id) ?? 1) - 1;
           if (count) active.set(principal.id, count);

@@ -17,6 +17,11 @@ import { createRegisteredDirectTextStreamInvoker } from '../providers/direct-tex
 import { EMBEDDING_ALIAS } from '../providers/openai-embeddings.ts';
 import { OpenRouterChatFailure } from '../providers/openrouter-chat.ts';
 import type { HealthDestination, HealthEvidence } from '../routing/automatic-health.ts';
+import {
+  type CacheWarmHandleScope,
+  type CacheWarmScope,
+  createCacheWarmStore,
+} from '../routing/cache-affinity.ts';
 import { classifyRoutingFailure } from '../routing/failure-disposition.ts';
 import {
   DirectProviderFailure,
@@ -255,6 +260,7 @@ export function createPostgresOwnedChatHandler(
     key = Buffer.from(ports.bindingKey.key);
   const audit = createPostgresGatewayAuditStore(connection, now);
   const reservations = createDurableReservations({ connection, now, resolveEvidence });
+  const cacheWarm = createCacheWarmStore({ now });
   const scopes = new WeakMap<object, RouteScope>();
   const { snapshot, destinations, listPublishedModels } =
     ports.runtimeModelCatalog ??
@@ -351,6 +357,56 @@ export function createPostgresOwnedChatHandler(
       isExecutableProviderDestination(d.provider.kind, d.provider.origin),
     );
     const selected = guard ? await guard.screen(executable, binding) : executable;
+    let guardedHandleScope: (CacheWarmHandleScope & { readonly tenantId: string }) | undefined;
+    if (
+      guard?.sessionDigest !== undefined &&
+      guard.sessionDigest.length > 0 &&
+      guardrailEgress?.orgId !== undefined
+    ) {
+      guardedHandleScope = {
+        tenantId: JSON.stringify([guardrailEgress.orgId, scope.route.id]),
+        principalId: principal.id,
+        handle: guard.sessionDigest,
+        handleKind: 'guarded-session',
+      };
+    }
+    let pendingGuardedWarm: CacheWarmScope | undefined;
+    let guardedCacheWarmInvalidated = false;
+    const invalidateGuardedCacheWarm = () => {
+      pendingGuardedWarm = undefined;
+      if (!guardedHandleScope) return;
+      cacheWarm.invalidate(guardedHandleScope);
+      guardedCacheWarmInvalidated = true;
+    };
+    const guardedCacheWarmScopeFor = (destination: Destination): CacheWarmScope | undefined => {
+      if (!guardedHandleScope) return undefined;
+      const candidateBinding = binding(destination);
+      let credentialRevision: string | number | undefined;
+      try {
+        const details = guardrailEgress?.bindingDetails?.(candidateBinding);
+        const raw = details?.credentialRevision;
+        if (typeof raw === 'number' && Number.isFinite(raw)) credentialRevision = raw;
+        else if (typeof raw === 'string' && raw.length > 0) credentialRevision = raw;
+      } catch {
+        return undefined;
+      }
+      if (credentialRevision === undefined) return undefined;
+      return {
+        tenantId: guardedHandleScope.tenantId,
+        principalId: guardedHandleScope.principalId,
+        handle: guardedHandleScope.handle,
+        handleKind: 'guarded-session',
+        origin: destination.provider.origin,
+        accountId: destination.provider.id,
+        modelId: destination.candidate.upstreamModelId,
+        candidateId: destination.candidate.id,
+        providerKind: destination.provider.kind,
+        credentialRevision,
+        accountRevision: scope.snapshot.revision,
+        pathRevision: candidateBinding.path,
+        routeRevision: scope.snapshot.version,
+      };
+    };
     const approval = scope.snapshot.approval;
     const request = bounded.request;
     const functions = functionRequest(request);
@@ -363,7 +419,10 @@ export function createPostgresOwnedChatHandler(
       approval.validUntil,
       ...selected.map((d) => d.entry.validUntil),
     );
-    if (!Number.isSafeInteger(expiresAt) || signal.aborted) throw new OwnedRuntimeUnavailable();
+    if (!Number.isSafeInteger(expiresAt) || signal.aborted) {
+      invalidateGuardedCacheWarm();
+      throw new OwnedRuntimeUnavailable();
+    }
     const requestBinding = `hmac-sha256/v1/${keyId}/${createHmac('sha256', key)
       .update(
         canonical({
@@ -375,31 +434,55 @@ export function createPostgresOwnedChatHandler(
         }),
       )
       .digest('hex')}`;
-    if (!selected.length) return { status: 'denied', reason: 'no-candidates' };
-    const admission = await reservations.reserve({
-      ...base,
-      principalActive: principal.active,
-      statements: principal.statements,
-      expectedPolicyVersion: approval.limitPolicyVersion,
-      requestBinding,
-      expiresAt,
-      candidates: selected.map((d) => ({
-        id: d.candidate.id,
-        providerId: d.candidate.providerId,
-        transportProviderId: d.candidate.transportProviderId,
-        upstreamModelId: d.candidate.upstreamModelId,
-        liability: d.entry.liability,
-        currency: d.entry.currency,
-        attestationId: d.entry.attestationId,
-        validUntil: d.entry.validUntil,
-      })),
-    });
+    if (!selected.length) {
+      invalidateGuardedCacheWarm();
+      return { status: 'denied', reason: 'no-candidates' };
+    }
+    let admission: Awaited<ReturnType<typeof reservations.reserve>>;
+    try {
+      admission = await reservations.reserve({
+        ...base,
+        principalActive: principal.active,
+        statements: principal.statements,
+        expectedPolicyVersion: approval.limitPolicyVersion,
+        requestBinding,
+        expiresAt,
+        candidates: selected.map((d) => ({
+          id: d.candidate.id,
+          providerId: d.candidate.providerId,
+          transportProviderId: d.candidate.transportProviderId,
+          upstreamModelId: d.candidate.upstreamModelId,
+          liability: d.entry.liability,
+          currency: d.entry.currency,
+          attestationId: d.entry.attestationId,
+          validUntil: d.entry.validUntil,
+        })),
+      });
+    } catch (error) {
+      invalidateGuardedCacheWarm();
+      throw error;
+    }
     if (admission.status !== 'admitted') {
+      invalidateGuardedCacheWarm();
       await audit.append({ ...base, kind: 'owned-denied', reason: 'reservation' });
       if (admission.status === 'existing') throw new OwnedRuntimeUnavailable();
       return { status: 'denied', reason: 'limit' };
     }
     const handle = admission.handle;
+    let guardedPreferredCandidateId: string | undefined;
+    if (guardedHandleScope) {
+      const reservationNow = now();
+      for (const destination of selected) {
+        if (destination.entry.currency !== 'USD' || destination.entry.validUntil <= reservationNow)
+          continue;
+        const scope = guardedCacheWarmScopeFor(destination);
+        if (!scope) continue;
+        if (cacheWarm.lookup(scope, { refresh: false })) {
+          guardedPreferredCandidateId = destination.candidate.id;
+          break;
+        }
+      }
+    }
     let successfulDestination: Destination | undefined;
     let completion: Promise<void> | undefined;
     const complete = (outcome?: { readonly status: string }) => {
@@ -946,6 +1029,9 @@ export function createPostgresOwnedChatHandler(
         candidates,
         routeStrategy: scope.route.strategy,
         ...(guard?.sessionDigest ? { sessionDigest: guard.sessionDigest } : {}),
+        ...(guardedPreferredCandidateId === undefined
+          ? {}
+          : { preferredCandidateId: guardedPreferredCandidateId }),
         ...(skipJev ? { skipUnverifiedJev: true } : {}),
         ...(scope.route.research.onUndecided === undefined
           ? {}
@@ -1021,11 +1107,30 @@ export function createPostgresOwnedChatHandler(
           reason: 'usage-unavailable',
           possiblyBilled: result.possiblyBilled,
         };
-      if (result.status === 'invoked' && delivery && streamCompletion)
-        return { ...result, finalFrames: delivery.finalFrames(streamCompletion) };
+      const finalFrames =
+        result.status === 'invoked' && delivery && streamCompletion
+          ? delivery.finalFrames(streamCompletion)
+          : undefined;
+      if (result.status === 'invoked') {
+        const destination = successfulDestination;
+        const warmScope = destination ? guardedCacheWarmScopeFor(destination) : undefined;
+        if (warmScope) pendingGuardedWarm = warmScope;
+        else invalidateGuardedCacheWarm();
+      } else {
+        invalidateGuardedCacheWarm();
+      }
+      if (finalFrames) return { ...(result as JevManagedRouteResult<ChatCompletion>), finalFrames };
       return result as JevManagedRouteResult<ChatCompletion>;
     } finally {
-      if (!completion) await complete();
+      let completed = false;
+      try {
+        if (!completion) await complete();
+        completed = true;
+      } finally {
+        if (completed && pendingGuardedWarm) cacheWarm.record(pendingGuardedWarm);
+        else if (guardedHandleScope && (!completed || !guardedCacheWarmInvalidated))
+          invalidateGuardedCacheWarm();
+      }
     }
   }
   const credentials = createPostgresProxyCredentialStore(connection);
