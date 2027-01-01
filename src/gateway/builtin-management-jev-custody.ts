@@ -49,12 +49,17 @@ export interface ManagementJevChoiceMetadata {
   readonly model?: string;
 }
 
+type JevEgressCheck = () => Promise<boolean>;
+async function assertJevAllowed(check: JevEgressCheck) {
+  if (!(await check())) throw custodyUnavailable();
+}
 export interface ManagementJevChoicePort {
   readonly origin: string;
   readonly credentialRef?: string;
   /** Internal on-demand secret resolver used only for server-side test connection; never exposed over HTTP. */
   readonly resolveToken?: () => Promise<string | undefined>;
   readonly decide: (input: {
+    readonly allowEgress?: JevEgressCheck;
     readonly route: DryRunRouteInput;
     readonly candidates: readonly StrategyCandidate[];
     readonly promptText?: string;
@@ -66,6 +71,7 @@ export interface ManagementJevChoicePort {
   }) => Promise<JevDecisionSummary>;
   /** Typed answered-vs-service-error judgment; descriptor-only state and fresh bounded signal. */
   readonly judgeReply?: (input: {
+    readonly allowEgress?: JevEgressCheck;
     readonly route: DryRunRouteInput;
     readonly requestState?: JevRequestState;
     readonly selectedCandidateId?: string;
@@ -249,20 +255,25 @@ export function createProtectedJevChoiceClient(
   }
 
   const effectiveRef = config.credentialRef ?? 'jev:management-configured';
-  const transport = createSanhouseTransport({
-    credentialRef: effectiveRef,
-    resolveSecret: async (requestedRef) => {
-      if (requestedRef !== effectiveRef) return undefined;
-      try {
-        return await readProtectedJevToken(config.tokenFile);
-      } catch {
-        return undefined;
-      }
-    },
-    ...(config.fetcher ? { fetcher: config.fetcher } : {}),
-    maxResponseBytes,
-  });
+  const transportFor = (allowEgress?: JevEgressCheck) =>
+    createSanhouseTransport({
+      credentialRef: effectiveRef,
+      resolveSecret: async (requestedRef) => {
+        if (requestedRef !== effectiveRef) return undefined;
+        if (allowEgress) await assertJevAllowed(allowEgress);
+        try {
+          const token = await readProtectedJevToken(config.tokenFile);
+          if (allowEgress) await assertJevAllowed(allowEgress);
+          return token;
+        } catch {
+          return undefined;
+        }
+      },
+      ...(config.fetcher ? { fetcher: config.fetcher } : {}),
+      maxResponseBytes,
+    });
 
+  const transport = transportFor();
   const port: ManagementJevChoicePort = {
     origin,
     ...(config.credentialRef !== undefined ? { credentialRef: config.credentialRef } : {}),
@@ -277,6 +288,7 @@ export function createProtectedJevChoiceClient(
       await validateProtectedJevTokenFile(config.tokenFile);
     },
     async decide({
+      allowEgress,
       route,
       candidates,
       promptText,
@@ -291,7 +303,7 @@ export function createProtectedJevChoiceClient(
       const thresholds = { minProbability, minMargin };
       const timeoutMs = route.research?.timeoutMs ?? 3000;
 
-      if (route.research?.enabled !== true) {
+      if (route.research?.enabled !== true || (allowEgress && !(await allowEgress()))) {
         return {
           outcome: 'disabled',
           choice: null,
@@ -336,7 +348,7 @@ export function createProtectedJevChoiceClient(
         ...(compact === true ? { compactChoice: true } : {}),
         ...(signal ? { signal } : {}),
         now,
-        fetchDecision: transport,
+        fetchDecision: allowEgress ? transportFor(allowEgress) : transport,
         decodeDecision: (response, options) =>
           decodeSanhouseResearchDecision(response, options, {
             minProbability,
@@ -377,6 +389,7 @@ export function createProtectedJevChoiceClient(
       };
     },
     async judgeReply({
+      allowEgress,
       route,
       requestState,
       selectedCandidateId,
@@ -384,7 +397,7 @@ export function createProtectedJevChoiceClient(
       signal,
       now,
     }): Promise<JevJudgmentSummary> {
-      if (route.research?.enabled !== true) {
+      if (route.research?.enabled !== true || (allowEgress && !(await allowEgress()))) {
         return {
           outcome: 'unknown',
           reason: 'disabled',
@@ -402,7 +415,7 @@ export function createProtectedJevChoiceClient(
         timeoutMs: Math.min(250, route.research.timeoutMs ?? 250),
         ...(signal ? { signal } : {}),
         now,
-        fetchDecision: transport,
+        fetchDecision: allowEgress ? transportFor(allowEgress) : transport,
       });
     },
   };
@@ -433,19 +446,31 @@ export function createConfiguredJevChoiceClient(config: {
       ? config.model.trim()
       : undefined;
 
-  const transport = createValidatedJevTransport({
-    endpointUrl: normalized.endpointUrl,
-    resolveSecret: config.resolveToken,
-    ...(config.fetcher ? { fetcher: config.fetcher } : {}),
-    ...(config.httpsRequest ? { httpsRequest: config.httpsRequest } : {}),
-    ...(config.resolveHost ? { resolveHost: config.resolveHost } : {}),
-    ...(config.maxResponseBytes !== undefined ? { maxResponseBytes: config.maxResponseBytes } : {}),
-  });
+  const transportFor = (allowEgress?: JevEgressCheck) =>
+    createValidatedJevTransport({
+      endpointUrl: normalized.endpointUrl,
+      resolveSecret: allowEgress
+        ? async () => {
+            await assertJevAllowed(allowEgress);
+            const token = await config.resolveToken();
+            await assertJevAllowed(allowEgress);
+            return token;
+          }
+        : config.resolveToken,
+      ...(config.fetcher ? { fetcher: config.fetcher } : {}),
+      ...(config.httpsRequest ? { httpsRequest: config.httpsRequest } : {}),
+      ...(config.resolveHost ? { resolveHost: config.resolveHost } : {}),
+      ...(config.maxResponseBytes !== undefined
+        ? { maxResponseBytes: config.maxResponseBytes }
+        : {}),
+    });
 
+  const transport = transportFor();
   const port: ManagementJevChoicePort = {
     origin: normalized.origin,
     resolveToken: config.resolveToken,
     async decide({
+      allowEgress,
       route,
       candidates,
       promptText,
@@ -462,7 +487,7 @@ export function createConfiguredJevChoiceClient(config: {
       const sharePrompt =
         route.research?.sharePrompt !== undefined ? route.research.sharePrompt : defaultSharePrompt;
 
-      if (route.research?.enabled !== true) {
+      if (route.research?.enabled !== true || (allowEgress && !(await allowEgress()))) {
         return {
           outcome: 'disabled',
           choice: null,
@@ -508,7 +533,7 @@ export function createConfiguredJevChoiceClient(config: {
         ...(compact === true ? { compactChoice: true } : {}),
         ...(signal ? { signal } : {}),
         now,
-        fetchDecision: transport,
+        fetchDecision: allowEgress ? transportFor(allowEgress) : transport,
         decodeDecision: (response, options) =>
           decodeSanhouseResearchDecision(response, options, {
             minProbability,
@@ -549,6 +574,7 @@ export function createConfiguredJevChoiceClient(config: {
       };
     },
     async judgeReply({
+      allowEgress,
       route,
       requestState,
       selectedCandidateId,
@@ -556,7 +582,7 @@ export function createConfiguredJevChoiceClient(config: {
       signal,
       now,
     }): Promise<JevJudgmentSummary> {
-      if (route.research?.enabled !== true) {
+      if (route.research?.enabled !== true || (allowEgress && !(await allowEgress()))) {
         return {
           outcome: 'unknown',
           reason: 'disabled',
@@ -574,7 +600,7 @@ export function createConfiguredJevChoiceClient(config: {
         timeoutMs: Math.min(250, route.research.timeoutMs ?? 250),
         ...(signal ? { signal } : {}),
         now,
-        fetchDecision: transport,
+        fetchDecision: allowEgress ? transportFor(allowEgress) : transport,
       });
     },
   };

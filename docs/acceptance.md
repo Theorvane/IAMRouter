@@ -1,3 +1,12 @@
+## Default-off guardrail egress (#1322 / THE-300 Lane C2)
+
+- Without the port or with `enabled: false`, existing native validation, Jev decisions, health and payment failover, buffered responses, indefinite credential revocation and embedding isolation continue without guardrail storage reads. Neither contract SQL file is registered.
+- With the port, verify that IAM and all matching guardrails precede ranking. A request lock or applicable policy lock rejects unverified targets, including credential revisions with otherwise identical destinations. Account-only locks stay local on fallback. No eligible destination returns 403. An unavailable required store returns 503. Check chat, owned streams, Playground and embeddings before any provider secret or send.
+- Under strict ZDR, verify no unverified Choice load, judge, token read, live preview or fetch, even with prompt sharing off. Verified local candidates retain priority fallback. Reject `google_cache`, `cached_content` and explicit cache controls. No prompt, credential, endpoint, session value or cache handle appears in an error, diagnostic or alert.
+- At 80/100, emit only once after commit. At 100/100, admit and signal `hard_stop`. At 101/100, return 429 without an attempt hold or alert. Rollback permits a later crossing. A replay cannot dispatch again or release another request's hold. Unknown usage remains outstanding.
+- Reject impossible sent-option snapshots at append and stored read, including pre-send failures with null index and eight eligible candidates out of two. Preserve post-handoff timeout snapshots and legacy rows without options.
+- Lane D will expose the management operations in Routing. Lane E will apply the optional five-minute idle tie-break. Today only the scoped session digest reaches an opted-in planner. See [the plan](plans/1322-guardrail-egress.md) and [contract](../contracts/guardrail-egress.md).
+
 ## Atomic self-service model revision CAS (#1216)
 
 - `GET /management/v1/registered-models` (unpaged and paged) projects a deterministic read-only `revision` on each registered model without altering stored `definition` JSONB, migrations, or PostgreSQL grants. Every mutation (`create`, `update`, `set-enabled`, `activate`, `deactivate`, `synchronizeModels`) stamps `updated_at_ms` from the durable transactional audit identity sequence (`>= 10^15`) so concurrent edits, same-millisecond ABA transitions, and delete/bulk-remove + recreate incarnations under the same ID never reuse an earlier revision.

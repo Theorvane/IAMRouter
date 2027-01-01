@@ -439,6 +439,8 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
     ...(ports.readHealth ? { readHealth: ports.readHealth } : {}),
   });
   const operations = createBuiltinManagementOperations({
+    ...(ports.guardrailEgress ? { guardrailEgress: ports.guardrailEgress } : {}),
+    ...(ports.guardrailManagement ? { guardrailManagement: ports.guardrailManagement } : {}),
     client: ports.client,
     now: () => {
       const value = now();
@@ -1914,6 +1916,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 await audit('allowed', principalId, policy.policyVersions);
                 service.runtime.admitManagement(principalId);
                 const probed = await service.runtime.probeModel({
+                  ...(ports.guardrailEgress ? { guardrailEgress: ports.guardrailEgress } : {}),
                   principal: {
                     id: principalId,
                     active: true,
@@ -2015,6 +2018,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                   request.signal,
                   requestId,
                   playground.deadlineAtMs,
+                  ports.guardrailEgress,
                 );
                 status = result.status;
                 data = result.body;

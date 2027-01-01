@@ -15,6 +15,7 @@ import {
 import { readOverviewSummary, resolveOverviewScope } from '../management/overview-summary.ts';
 import { evaluate, evaluateAnyAllowed, type Statement } from '../policy/evaluate.ts';
 import { type PolicyVersion, resolvePolicyAttachments } from '../policy/evaluate-attachments.ts';
+import { type GuardrailScope, validateGuardrailScopes } from '../policy/guardrail-policy.ts';
 import { assertExecutableProviderDestination } from '../providers/destination-policy.ts';
 import { PROVIDER_CATALOG } from '../providers/provider-catalog.ts';
 import type {
@@ -63,6 +64,12 @@ import {
   parseProviderAccountWriteAction,
   projectRedactedProviderAccount,
 } from './builtin-management-provider-accounts.ts';
+import {
+  enabledGuardrail,
+  type GuardrailEgressPort,
+  GuardrailRejected,
+  guardrailPolicy,
+} from './guardrail-runtime.ts';
 import type { JevEvidenceManagementPort } from './jev-evidence-management.ts';
 import { createPostgresAuditHistoryAccess } from './postgres-sso-audit-history.ts';
 import { createPostgresUsageHistoryAccess } from './postgres-sso-usage-history.ts';
@@ -82,7 +89,33 @@ export interface BuiltinManagementActor {
   readonly policyVersions: readonly PolicyVersion[];
 }
 
+interface GuardrailRevision {
+  readonly version: number;
+  readonly generation: number;
+}
+/** Separate owner-provisioned writer. Compare-and-set and audit share one transaction. */
+export interface GuardrailManagementPort {
+  readonly connection: MigrationConnection;
+  read(tx: MigrationTransaction): Promise<readonly GuardrailScope[]>;
+  compareAndSet(
+    tx: MigrationTransaction,
+    scope: GuardrailScope,
+    expected: GuardrailRevision | null,
+  ): Promise<boolean>;
+  audit(
+    tx: MigrationTransaction,
+    event: {
+      readonly actorId: string;
+      readonly requestId: string;
+      readonly operation: 'read' | 'write';
+      readonly outcome: 'allowed' | 'conflict' | 'denied' | 'invalid';
+    },
+  ): Promise<void>;
+}
+
 export interface BuiltinManagementWritePorts {
+  readonly guardrailManagement?: GuardrailManagementPort;
+  readonly guardrailEgress?: GuardrailEgressPort;
   readonly selfService?: {
     readonly models: SelfServiceModels;
     readonly runtime: SelfServiceRuntime;
@@ -126,6 +159,7 @@ export type OperationResult =
       readonly nextCursor: string | null;
     };
 
+type GuardrailOperationResult = Exclude<OperationResult, { kind: 'csv' }>;
 const routingWriteOperations = new Set<ConfigurationOperation>(['create', 'publish', 'save']);
 
 function historyResult(
@@ -218,6 +252,21 @@ export function createBuiltinManagementOperations(
     readonly connection?: MigrationConnection;
   },
 ) {
+  const guardrail =
+    enabledGuardrail(ports.guardrailEgress) ?? ports.selfService?.runtime.guardrailEgress;
+  async function jevAllowed(
+    principalId: string,
+    routerId: string,
+    accounts: readonly string[] = [],
+  ) {
+    if (!guardrail) return true;
+    const context = { orgId: guardrail.orgId, principalId, keyId: 'management-session', routerId };
+    for (const accountId of new Set(['jev', ...accounts])) {
+      const policy = await guardrailPolicy(guardrail, { ...context, accountId }, ports.now());
+      if (policy.effectiveZdrRequired) return false;
+    }
+    return true;
+  }
   const usageAudit = ports.connection
     ? createPostgresSsoUsageAuditStore(
         createDurableAuditConnection(ports.connection, ['sso_usage_audit_events']),
@@ -573,6 +622,85 @@ export function createBuiltinManagementOperations(
 
   return {
     jevChoiceMetadata,
+    /** Lane D calls this after session and CSRF checks. No public endpoint is installed. */
+    async guardrailPolicy(
+      actor: BuiltinManagementActor,
+      requestId: string,
+      change?: unknown,
+    ): Promise<GuardrailOperationResult> {
+      const store = ports.guardrailManagement;
+      if (!guardrail || !store) return { kind: 'error', status: 404 };
+      const operation = change === undefined ? 'read' : 'write';
+      const permitted =
+        evaluate({
+          principalId: actor.id,
+          principalActive: true,
+          statements: actor.statements,
+          action: operation === 'read' ? 'routing:ReadConfiguration' : 'routing:WriteConfiguration',
+          resource: 'routing-configuration:organization',
+        }).effect === 'Allow';
+      try {
+        return await store.connection.transaction<GuardrailOperationResult>(async (tx) => {
+          const audit = (outcome: 'allowed' | 'denied' | 'invalid' | 'conflict') =>
+            store.audit(tx, { actorId: actor.id, requestId, operation, outcome });
+          if (!permitted) {
+            await audit('denied');
+            return { kind: 'error', status: 403 };
+          }
+          const read = async () => {
+            const scopes = validateGuardrailScopes(await store.read(tx));
+            if (scopes.some((s) => s.scopeKind === 'org' && s.scopeId !== guardrail.orgId))
+              throw new Error('Invalid organization');
+            return scopes;
+          };
+          if (change === undefined) {
+            const scopes = await read();
+            await audit('allowed');
+            return { kind: 'json', status: 200, body: { scopes } };
+          }
+          const revision = z.number().int().positive();
+          const parsed = z
+            .strictObject({
+              scope: z.unknown(),
+              expected: z.strictObject({ version: revision, generation: revision }).nullable(),
+            })
+            .safeParse(change);
+          let scope: GuardrailScope | undefined;
+          if (parsed.success) {
+            try {
+              [scope] = validateGuardrailScopes([parsed.data.scope]);
+            } catch {
+              /* fixed invalid result below */
+            }
+          }
+          if (
+            !parsed.success ||
+            !scope ||
+            (scope.scopeKind === 'org' && scope.scopeId !== guardrail.orgId) ||
+            (parsed.data.expected &&
+              (scope.version <= parsed.data.expected.version ||
+                scope.generation <= parsed.data.expected.generation))
+          ) {
+            await audit('invalid');
+            return { kind: 'error', status: 400 };
+          }
+          if (!(await store.compareAndSet(tx, scope, parsed.data.expected))) {
+            await audit('conflict');
+            return { kind: 'error', status: 409 };
+          }
+          const next = scope;
+          const saved = (await read()).find(
+            (s) => s.scopeKind === next.scopeKind && s.scopeId === next.scopeId,
+          );
+          if (JSON.stringify(saved) !== JSON.stringify(next))
+            throw new Error('Guardrail readback mismatch');
+          await audit('allowed');
+          return { kind: 'json', status: 200, body: { scope: saved } };
+        });
+      } catch {
+        return { kind: 'error', status: 503 };
+      }
+    },
     async resolveJevSessionState(): Promise<{
       readonly active: boolean;
       readonly metadata: ManagementJevChoiceMetadata | undefined;
@@ -1326,6 +1454,16 @@ export function createBuiltinManagementOperations(
           body: { error: 'invalid_request', message: parsed.message },
         };
       }
+      if (guardrail) {
+        try {
+          if (!(await jevAllowed(actor.id, 'jev'))) {
+            const ok = await this.auditJevConfigDenied(actor, requestId, 'test');
+            return { kind: 'error', status: ok ? 403 : 503 };
+          }
+        } catch {
+          return { kind: 'error', status: 503 };
+        }
+      }
       const nowMs = ports.now();
       const slot = acquireLiveJevSlot(actor.id, nowMs);
       if (!slot.ok) {
@@ -1391,6 +1529,8 @@ export function createBuiltinManagementOperations(
               },
             };
           }
+          if (guardrail && !(await jevAllowed(actor.id, 'jev')))
+            return { kind: 'error', status: 403 };
           if (effective.config.source === 'database' && ports.jevConfig) {
             token = await ports.jevConfig.resolveToken().catch(() => undefined);
           } else if (effective.config.source === 'environment' && ports.jevChoice?.resolveToken) {
@@ -1413,6 +1553,8 @@ export function createBuiltinManagementOperations(
             },
           };
         }
+        if (guardrail && !(await jevAllowed(actor.id, 'jev')))
+          return { kind: 'error', status: 403 };
         const testResult = await executeJevConnectionTest({
           endpointUrl,
           token,
@@ -1642,6 +1784,29 @@ export function createBuiltinManagementOperations(
             req.simulatedJev === undefined &&
             req.liveJev !== false));
       if (shouldRunLiveJev) {
+        const routerId = routeToRun.id;
+        const accounts = routeToRun.candidates.map((candidate) => candidate.transportProviderId);
+        const allowEgress = async () =>
+          (await jevAllowed(effectivePrincipalId, routerId, accounts)) &&
+          (actor.id === effectivePrincipalId || (await jevAllowed(actor.id, routerId, accounts)));
+        if (guardrail) {
+          try {
+            if (!(await allowEgress())) {
+              const ok = await this.auditDomainDenial(
+                actor,
+                requestId,
+                'routing:dry-run',
+                effectivePrincipalId,
+              );
+              return { kind: 'error', status: ok ? 403 : 503 };
+            }
+          } catch (error) {
+            return {
+              kind: 'error',
+              status: error instanceof GuardrailRejected ? error.status : 503,
+            };
+          }
+        }
         const pool = resolveDryRunJevPool({
           principalId: effectivePrincipalId,
           principalActive: effectiveActive,
@@ -1714,6 +1879,7 @@ export function createBuiltinManagementOperations(
           } else {
             try {
               liveJevDecision = await activeJevClient.decide({
+                ...(guardrail ? { allowEgress } : {}),
                 route: routeToRun,
                 candidates: pool.candidates,
                 ...(req.promptText !== undefined ? { promptText: req.promptText } : {}),
