@@ -39,6 +39,7 @@ const routeLimits = new Map<string, RouteLimit>([
   ['/management/v1/playground/test', { method: 'POST', maxBytes: 262144, deadlineMs: 125000 }],
   ['/management', { method: 'GET', maxBytes: 0 }],
   ['/management.js', { method: 'GET', maxBytes: 0 }],
+  ['/management-guardrails.js', { method: 'GET', maxBytes: 0 }],
   ['/management-theme.js', { method: 'GET', maxBytes: 0 }],
   ['/management.css', { method: 'GET', maxBytes: 0 }],
   ['/favicon.svg', { method: 'GET', maxBytes: 0 }],
@@ -125,6 +126,13 @@ const multiMethodRoutes = new Map<string, Readonly<Record<string, RouteLimit>>>(
       GET: { method: 'GET', maxBytes: 0 },
       PUT: { method: 'PUT', maxBytes: 16384, bodyKind: 'json' },
       DELETE: { method: 'DELETE', maxBytes: 4096, allowEmptyBody: true, bodyKind: 'json' },
+    },
+  ],
+  [
+    '/management/v1/routing/guardrails',
+    {
+      GET: { method: 'GET', maxBytes: 0 },
+      PUT: { method: 'PUT', maxBytes: 16384, bodyKind: 'json' },
     },
   ],
 ]);

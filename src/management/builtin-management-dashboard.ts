@@ -75,6 +75,7 @@ export interface DashboardSession {
     readonly tokenManageSelf: boolean;
     readonly routingRead: boolean;
     readonly routingWrite: boolean;
+    readonly guardrailsWrite?: boolean;
     readonly auditRead: boolean;
   };
 }
@@ -124,6 +125,14 @@ export interface DashboardEnv {
       readonly canOpen: (view: 'models' | 'providers' | 'iam') => boolean;
     },
   ) => { refresh(): void; dispose(): void };
+  readonly mountGuardrails?: (
+    root: DashboardNode,
+    permissions?: {
+      readonly routingRead?: boolean;
+      readonly routingWrite?: boolean;
+      readonly guardrailsWrite?: boolean;
+    },
+  ) => { dispose(): void } | undefined;
   readonly document: DashboardDocument;
   readonly root: DashboardNode;
   /** Same-origin private request; the host adds markers and the session CSRF header. */
@@ -216,10 +225,14 @@ type Settled =
       readonly message?: string;
     };
 
+type GuardrailsPanel = { dispose(): void } | false | undefined;
+
 export function mountManagementDashboard(env: DashboardEnv): DashboardController {
   let selfServicePanel: { node: DashboardNode; key: string; dispose(): void } | undefined;
   let playgroundPanel: { locale: string; refresh(): void; dispose(): void } | undefined;
+  let gp: GuardrailsPanel;
   const doc = env.document;
+  const gh = doc.createElement('div');
   const svgNs = 'http://www.w3.org/2000/svg';
   function tr(key: string, fallback: string, vars?: Record<string, string | number>): string {
     if (env.i18n) {
@@ -11772,6 +11785,11 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     if (!isViewAllowed(view)) view = 'overview';
     const meta = views.find((item) => item.id === view) ?? views[0];
     if (!meta) return;
+    if (view === 'routing') gp ??= env.mountGuardrails?.(gh, session.permissions) ?? false;
+    else if (gp) {
+      gp.dispose();
+      gp = undefined;
+    }
     rail.setAttribute('aria-label', tr('shell.navAria', 'Management sections'));
     titleNode.textContent = tr(meta.labelKey, meta.labelFallback);
     subtitleNode.textContent = tr(meta.subtitleKey, meta.subtitleFallback);
@@ -11857,8 +11875,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
           ? tr('models.approvedCatalog', 'Models from approved configuration')
           : tr('routing.settings.other', 'Other routing and Jev settings');
       other.append(summary, ...nodes);
-      content.replaceChildren(selfServicePanel.node, other);
-    } else content.replaceChildren(...nodes);
+      content.replaceChildren(selfServicePanel.node, ...(gp ? [gh] : []), other);
+    } else content.replaceChildren(...(gp ? [gh] : []), ...nodes);
   }
 
   /** The chat keeps its own DOM: other sections loading in the background must not remount it. */
@@ -11890,6 +11908,8 @@ export function mountManagementDashboard(env: DashboardEnv): DashboardController
     selfServicePanel = undefined;
     playgroundPanel?.dispose();
     playgroundPanel = undefined;
+    if (gp) gp.dispose();
+    gp = undefined;
     epoch++;
     secretEpoch++;
     session = undefined;

@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { build as esbuild } from 'esbuild';
+import { managementBrowserResponse } from '../src/management/builtin-management-browser.ts';
+import {
+  type DashboardEnv,
+  type DashboardResponse,
+  type DashboardSession,
+  mountManagementDashboard,
+} from '../src/management/builtin-management-dashboard.ts';
 import {
   DEFAULT_ALERT_THRESHOLD_PERCENT,
   draftFromGuardrailScope,
@@ -38,6 +45,30 @@ interface RequestCall {
 const flush = async (turns = 12) => {
   for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
 };
+
+function fakeI18n() {
+  let locale: 'en' | 'ko' = 'en';
+  const listeners = new Set<(next: 'en' | 'ko') => void>();
+  return {
+    getLocale: () => locale,
+    setLocale(next: 'en' | 'ko') {
+      locale = next;
+      for (const listener of listeners) listener(next);
+    },
+    t(_key: string, fallback: string, _vars?: Record<string, string | number>) {
+      return fallback;
+    },
+    translateDynamic(_key: string, fallback: string) {
+      return fallback;
+    },
+    subscribe(listener: (next: 'en' | 'ko') => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
 
 function response(status: number, body?: unknown): ResponseLike {
   return {
@@ -991,6 +1022,55 @@ test('stale or mismatched successful PUT responses preserve draft and report unc
   mismatch.controller.dispose();
 });
 
+test('mismatched insert PUT responses prioritize unconfirmed-save guidance in EN and KO', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const copy = ROUTING_GUARDRAILS_COPY[locale];
+    for (const responseScope of [
+      baseScope({ scopeKind: 'org', scopeId: 'o1', version: 1, generation: 1 }),
+      baseScope({ scopeKind: 'org', scopeId: 'o2', version: 1, generation: 1 }),
+    ]) {
+      let putCount = 0;
+      const panel = makePanel(
+        (call) => {
+          if (call.init?.method === 'GET') {
+            return response(200, {
+              scopes: [baseScope({ scopeKind: 'org', scopeId: 'o1', version: 3, generation: 7 })],
+            });
+          }
+          putCount++;
+          return response(200, { scope: responseScope });
+        },
+        { locale },
+      );
+      await flush();
+      button(panel.root, 'newScope').click();
+      control(panel.root, 'scopeId').value = 'r2';
+      const kind = control(panel.root, 'scopeKind');
+      kind.value = 'router';
+      kind.fire('change');
+      control(panel.root, 'scopeId').value = 'r2';
+      control(panel.root, 'dailyUsdMicros').value = '444';
+      button(panel.root, 'save').click();
+      await flush();
+      assert.equal(putCount, 1, `${locale} insert PUT must be sent once`);
+      assert.equal(stateOf(panel.root), 'unavailable');
+      assert.equal(panel.calls.length, 2);
+      const text = textOf(panel.root);
+      assert.ok(text.includes(copy.unconfirmed), `${locale} mismatch must report unconfirmed`);
+      assert.ok(!text.includes(copy.insertDuplicateScope));
+      assert.ok(!text.includes(copy.insertSecondOrg));
+      assert.ok(!text.includes(copy.saved));
+      assert.equal(control(panel.root, 'scopeKind').value, 'router');
+      assert.equal(control(panel.root, 'scopeId').value, 'r2');
+      assert.equal(control(panel.root, 'dailyUsdMicros').value, '444');
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      await flush();
+      assert.equal(panel.calls.length, 2, 'mismatched insert response must not auto-retry');
+      panel.controller.dispose();
+    }
+  }
+});
+
 test('writers can start new scopes and switch existing rows without losing their expected pairs; readers can switch too', async () => {
   const org = baseScope({
     scopeKind: 'org',
@@ -1695,6 +1775,606 @@ test('router-only affinity toggle, strict ZDR warning and UTC window display', a
   assert.equal(control(empty.root, 'scopeId').value, 'r9');
   assert.equal(control(empty.root, 'sessionAffinityEnabled').checked, false);
   empty.controller.dispose();
+});
+
+test('dashboard mounts optional guardrails on routing entry, keeps locale sync and read-only state, and disposes on leave and logout', async () => {
+  const i18n = fakeI18n();
+  const root = new FakeNode('div');
+  const mountCalls: { root: FakeNode; permissions: unknown }[] = [];
+  const disposed: number[] = [];
+  const guardrailCalls: { method: string; body: unknown }[] = [];
+  let mountedController: number | undefined;
+
+  function reply(status: number, body?: unknown): DashboardResponse {
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      json: async () => body,
+      text: async () => '',
+      headers: { get: () => null },
+    };
+  }
+
+  async function request(
+    path: string,
+    init?: {
+      readonly method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+      readonly body?: unknown;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<DashboardResponse> {
+    if (path === ROUTING_GUARDRAILS_PATH) {
+      guardrailCalls.push({ method: init?.method ?? 'GET', body: init?.body });
+      if ((init?.method ?? 'GET') === 'GET')
+        return reply(200, {
+          scopes: [baseScope({ scopeKind: 'org', scopeId: 'acme', version: 3, generation: 7 })],
+        });
+      return reply(200, {
+        scope: baseScope({ scopeKind: 'org', scopeId: 'acme', version: 4, generation: 8 }),
+      });
+    }
+    if (path === '/management/v1/models') return reply(200, { object: 'list', data: [] });
+    if (path === '/management/v1/usage')
+      return reply(200, { object: 'list', data: [], has_more: false, next_cursor: null });
+    if (path === '/management/v1/routing/state') return reply(200, { targets: [] });
+    if (path === '/management/v1/routing/jev')
+      return reply(200, {
+        source: 'unconfigured',
+        enabled: false,
+        origin: 'https://jev.synthetic.test',
+        tokenConfigured: false,
+        writable: false,
+        timeoutMs: 3000,
+        defaultSharePrompt: false,
+      });
+    return reply(200, { publication: { revision: 2, generation: 3 } });
+  }
+
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (namespace, tag) => new FakeNode(tag, namespace),
+    },
+    root,
+    request,
+    now: () => Date.UTC(2026, 11, 31, 23, 30, 0),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    i18n,
+    mountGuardrails(target, permissions) {
+      mountCalls.push({ root: target as FakeNode, permissions });
+      mountedController = mountCalls.length;
+      const controller = mountRoutingGuardrailsPanel({
+        root: target,
+        document: { createElement: (tag) => new FakeNode(tag) },
+        request: (path, init) =>
+          request(path, {
+            ...(init?.method ? { method: init.method } : {}),
+            ...(init?.body === undefined ? {} : { body: init.body }),
+            ...(init?.signal ? { signal: init.signal } : {}),
+          }),
+        permissions: {
+          routingRead:
+            (permissions as { readonly routingRead?: boolean } | undefined)?.routingRead === true,
+          routingWrite:
+            (permissions as { readonly guardrailsWrite?: boolean } | undefined)?.guardrailsWrite ===
+            true,
+        },
+        i18n,
+      });
+      const id = mountedController;
+      return {
+        dispose() {
+          if (id !== undefined) disposed.push(id);
+          controller.dispose();
+        },
+      };
+    },
+  };
+  const dashboard = mountManagementDashboard(env);
+  const session: DashboardSession = {
+    principalId: 'human:ops',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: false,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: false,
+      guardrailsWrite: false,
+      auditRead: false,
+    },
+  };
+  dashboard.open(session);
+  await flush();
+  assert.equal(mountCalls.length, 0, 'guardrails must load only on routing entry');
+  const routingNav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(routingNav);
+  routingNav.fire('click');
+  await flush();
+  assert.equal(mountCalls.length, 1);
+  assert.deepEqual(mountCalls[0]?.permissions, session.permissions);
+  assert.equal(guardrailCalls.length, 1);
+  assert.equal(guardrailCalls[0]?.method, 'GET');
+  let visible = textOf(root);
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.en.title));
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.en.readOnly));
+  const save = all(root).find((node) => node.tag === 'button' && node.attributes.name === 'save') as
+    | FakeControl
+    | undefined;
+  assert.equal(save?.disabled, true);
+
+  i18n.setLocale('ko');
+  await flush();
+  assert.equal(mountCalls.length, 1, 'locale sync must not duplicate the panel mount');
+  assert.equal(guardrailCalls.length, 1, 'locale sync must not re-fetch the panel');
+  visible = textOf(root);
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.ko.title));
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.ko.readOnly));
+  assert.ok(!visible.includes(ROUTING_GUARDRAILS_COPY.en.title));
+
+  const overviewNav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'overview',
+  );
+  assert.ok(overviewNav);
+  overviewNav.fire('click');
+  await flush();
+  assert.deepEqual(disposed, [1], 'leaving routing must dispose the panel');
+  assert.ok(!textOf(root).includes(ROUTING_GUARDRAILS_COPY.ko.title));
+
+  const routingAgain = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(routingAgain);
+  routingAgain.fire('click');
+  await flush();
+  assert.equal(mountCalls.length, 2);
+  assert.equal(guardrailCalls.length, 2);
+  dashboard.close();
+  assert.deepEqual(disposed, [1, 2], 'logout/close must dispose the panel');
+});
+
+test('dashboard keeps guardrails read-only when shared routingWrite comes only from route:Write', async () => {
+  const root = new FakeNode('div');
+  const guardrailCalls: { method: string; body: unknown }[] = [];
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (namespace, tag) => new FakeNode(tag, namespace),
+    },
+    root,
+    request: async (path) => ({
+      status: 200,
+      ok: true,
+      json: async () =>
+        path === '/management/v1/models'
+          ? { object: 'list', data: [] }
+          : path === '/management/v1/usage'
+            ? { object: 'list', data: [], has_more: false, next_cursor: null }
+            : {},
+      text: async () => '',
+      headers: { get: () => null },
+    }),
+    now: () => Date.UTC(2026, 11, 31, 23, 30, 0),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    mountGuardrails(target, permissions) {
+      return mountRoutingGuardrailsPanel({
+        root: target,
+        document: { createElement: (tag) => new FakeNode(tag) },
+        request: async (_path, init) => {
+          guardrailCalls.push({ method: init?.method ?? 'GET', body: init?.body });
+          if ((init?.method ?? 'GET') === 'GET')
+            return response(200, {
+              scopes: [
+                baseScope({
+                  scopeKind: 'org',
+                  scopeId: 'acme',
+                  version: 3,
+                  generation: 7,
+                  allowedProviders: ['groq'],
+                }),
+              ],
+            });
+          return response(200, {
+            scope: baseScope({
+              scopeKind: 'org',
+              scopeId: 'acme',
+              version: 4,
+              generation: 8,
+            }),
+          });
+        },
+        permissions: {
+          routingRead: permissions?.routingRead === true,
+          routingWrite: permissions?.guardrailsWrite === true,
+        },
+      });
+    },
+  };
+  const dashboard = mountManagementDashboard(env);
+  const session: DashboardSession = {
+    principalId: 'human:ops',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: false,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      guardrailsWrite: false,
+      auditRead: false,
+    },
+  };
+  dashboard.open(session);
+  await flush();
+  const routingNav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(routingNav);
+  routingNav.fire('click');
+  await flush();
+  assert.equal(guardrailCalls.length, 1);
+  assert.equal(guardrailCalls[0]?.method, 'GET');
+  const visible = textOf(root);
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.en.title));
+  assert.ok(visible.includes(ROUTING_GUARDRAILS_COPY.en.readOnly));
+  const save = all(root).find((node) => node.tag === 'button' && node.attributes.name === 'save') as
+    | FakeControl
+    | undefined;
+  assert.equal(save?.disabled, true);
+  save?.click();
+  await flush();
+  assert.equal(guardrailCalls.length, 1, 'read-only mixed-permission reader must not send PUT');
+  assert.equal(
+    guardrailCalls.some((call) => call.method === 'PUT'),
+    false,
+  );
+  const origin = 'https://management.synthetic.test';
+  const served = managementBrowserResponse(
+    new Request(`${origin}/management.js`, {
+      headers: {
+        host: new URL(origin).host,
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'script',
+      },
+    }),
+    origin,
+  );
+  const servedSource = (await served?.text()) ?? '';
+  assert.ok(servedSource.includes('routingWrite:p?.guardrailsWrite===true'));
+  assert.ok(!servedSource.includes('routingWrite:p?.routingWrite===true'));
+  dashboard.close();
+});
+
+test('dashboard hides guardrails on 404 and keeps rendering when the deferred script is missing', async () => {
+  const root = new FakeNode('div');
+  const calls: { method: string }[] = [];
+  let hookCalls = 0;
+  const request = async (
+    path: string,
+    init?: { readonly method?: 'GET' | 'PUT' | 'POST' | 'DELETE' },
+  ): Promise<DashboardResponse> => {
+    if (path === ROUTING_GUARDRAILS_PATH) {
+      calls.push({ method: init?.method ?? 'GET' });
+      return {
+        status: 404,
+        ok: false,
+        json: async () => ({ error: 'not_found' }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    }
+    if (path === '/management/v1/models')
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ object: 'list', data: [] }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    if (path === '/management/v1/usage')
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ object: 'list', data: [], has_more: false, next_cursor: null }),
+        text: async () => '',
+        headers: { get: () => null },
+      };
+    return {
+      status: 200,
+      ok: true,
+      json: async () => ({}),
+      text: async () => '',
+      headers: { get: () => null },
+    };
+  };
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (namespace, tag) => new FakeNode(tag, namespace),
+    },
+    root,
+    request,
+    now: () => Date.UTC(2026, 11, 31, 23, 30, 0),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    mountGuardrails(target, permissions) {
+      hookCalls++;
+      return mountRoutingGuardrailsPanel({
+        root: target,
+        document: { createElement: (tag) => new FakeNode(tag) },
+        request,
+        permissions: {
+          routingRead: permissions?.routingRead === true,
+          routingWrite: permissions?.guardrailsWrite === true,
+        },
+      });
+    },
+  };
+  const dashboard = mountManagementDashboard(env);
+  const session: DashboardSession = {
+    principalId: 'human:ops',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: false,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: false,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: false,
+      auditRead: false,
+    },
+  };
+  dashboard.open(session);
+  await flush();
+  const routingNav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(routingNav);
+  routingNav.fire('click');
+  await flush();
+  assert.equal(hookCalls, 1, 'guardrail mount is independent of routing configuration wiring');
+  assert.equal(calls.length, 1, 'hidden 404 panel fetches once and stays hidden');
+  assert.ok(!textOf(root).includes(ROUTING_GUARDRAILS_COPY.en.title));
+  assert.ok(textOf(root).includes('Not available'));
+  dashboard.close();
+
+  const missingRoot = new FakeNode('div');
+  let missingHooks = 0;
+  const missing = mountManagementDashboard({
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (namespace, tag) => new FakeNode(tag, namespace),
+    },
+    root: missingRoot,
+    request: async (path) => ({
+      status: 200,
+      ok: true,
+      json: async () =>
+        path === '/management/v1/models'
+          ? { object: 'list', data: [] }
+          : path === '/management/v1/usage'
+            ? { object: 'list', data: [], has_more: false, next_cursor: null }
+            : {},
+      text: async () => '',
+      headers: { get: () => null },
+    }),
+    now: () => Date.UTC(2026, 11, 31, 23, 30, 0),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    mountGuardrails() {
+      missingHooks++;
+      return undefined;
+    },
+  });
+  missing.open(session);
+  await flush();
+  const missingNav = all(missingRoot).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(missingNav);
+  missingNav.fire('click');
+  await flush();
+  assert.equal(missingHooks, 1);
+  assert.ok(!textOf(missingRoot).includes(ROUTING_GUARDRAILS_COPY.en.title));
+  missing.close();
+});
+
+test('dashboard discards stale guardrail responses on unmount and logout', async () => {
+  const i18n = fakeI18n();
+  const root = new FakeNode('div');
+  const pending: ReturnType<typeof deferred<DashboardResponse>>[] = [];
+  const guardrailCalls: { method: string; signal?: AbortSignal }[] = [];
+  let hookCalls = 0;
+  let disposed = 0;
+  const hosts: FakeNode[] = [];
+  const dashReply = (status: number, body?: unknown): DashboardResponse => ({
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => body,
+    text: async () => '',
+    headers: { get: () => null },
+  });
+  const request = async (
+    path: string,
+    init?: {
+      readonly method?: 'GET' | 'PUT' | 'POST' | 'DELETE';
+      readonly body?: unknown;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<DashboardResponse> => {
+    if (path === ROUTING_GUARDRAILS_PATH) {
+      guardrailCalls.push({
+        method: init?.method ?? 'GET',
+        ...(init?.signal ? { signal: init.signal } : {}),
+      });
+      const waiting = deferred<DashboardResponse>();
+      pending.push(waiting);
+      return waiting.promise;
+    }
+    if (path === '/management/v1/models') return dashReply(200, { object: 'list', data: [] });
+    if (path === '/management/v1/usage')
+      return dashReply(200, { object: 'list', data: [], has_more: false, next_cursor: null });
+    return dashReply(200, {});
+  };
+  const env: DashboardEnv = {
+    document: {
+      createElement: (tag) => new FakeNode(tag),
+      createElementNS: (namespace, tag) => new FakeNode(tag, namespace),
+    },
+    root,
+    request,
+    now: () => Date.UTC(2026, 11, 31, 23, 30, 0),
+    unauthorized: () => {},
+    signOut: () => {},
+    download: () => {},
+    copy: async () => {},
+    i18n,
+    mountGuardrails(target, permissions) {
+      hookCalls++;
+      hosts.push(target as FakeNode);
+      const controller = mountRoutingGuardrailsPanel({
+        root: target,
+        document: { createElement: (tag) => new FakeNode(tag) },
+        request,
+        permissions: {
+          routingRead: permissions?.routingRead === true,
+          routingWrite: permissions?.guardrailsWrite === true,
+        },
+        i18n,
+      });
+      return {
+        dispose() {
+          disposed++;
+          controller.dispose();
+        },
+      };
+    },
+  };
+  const dashboard = mountManagementDashboard(env);
+  const session: DashboardSession = {
+    principalId: 'human:ops',
+    authMethod: 'standard',
+    capabilities: {
+      usage: true,
+      audit: true,
+      routingConfiguration: true,
+      approvedRegistry: false,
+      tokenWrites: false,
+      routingWrites: false,
+    },
+    permissions: {
+      isAdmin: false,
+      iamRead: false,
+      iamWrite: false,
+      usageReadAll: false,
+      usageReadSelf: false,
+      tokenManage: false,
+      tokenManageSelf: false,
+      routingRead: true,
+      routingWrite: true,
+      guardrailsWrite: true,
+      auditRead: false,
+    },
+  };
+  dashboard.open(session);
+  await flush();
+  const nav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(nav);
+  nav.fire('click');
+  await flush();
+  assert.equal(hookCalls, 1);
+  assert.equal(pending.length, 1, 'routing entry loads guardrails once');
+  const overview = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'overview',
+  );
+  assert.ok(overview);
+  overview.fire('click');
+  assert.equal(disposed, 1, 'leaving routing disposes the panel');
+  await flush();
+  pending[0]?.resolve(dashReply(200, { scopes: [baseScope({ allowedProviders: ['groq'] })] }));
+  await flush();
+  assert.equal(hosts[0]?.children.length, 0, 'stale GET after unmount is discarded');
+  assert.ok(!textOf(root).includes(ROUTING_GUARDRAILS_COPY.en.title));
+
+  const routingNav = all(root).find(
+    (node) => node.tag === 'button' && node.attributes['data-view'] === 'routing',
+  );
+  assert.ok(routingNav);
+  routingNav.fire('click');
+  await flush();
+  assert.equal(hookCalls, 2);
+  assert.equal(pending.length, 2);
+  pending[1]?.resolve(dashReply(200, { scopes: [baseScope({ allowedProviders: ['groq'] })] }));
+  await flush();
+  assert.ok(textOf(root).includes(ROUTING_GUARDRAILS_COPY.en.title));
+  assert.equal(control(root, 'allowedProviders').value, 'groq');
+  control(root, 'allowedProviders').value = 'nvidia';
+  button(root, 'save').click();
+  await flush();
+  assert.equal(pending.length, 3, 'explicit save sends one PUT');
+  assert.equal(guardrailCalls[2]?.method, 'PUT');
+  assert.equal(guardrailCalls[2]?.signal?.aborted, false);
+  dashboard.close();
+  assert.equal(disposed, 2, 'logout/close disposes the panel');
+  assert.equal(guardrailCalls[2]?.signal?.aborted, true, 'logout aborts the pending PUT');
+  pending[2]?.resolve(
+    dashReply(200, {
+      scope: baseScope({ version: 9, generation: 9, allowedProviders: ['nvidia'] }),
+    }),
+  );
+  await flush();
+  assert.equal(hosts[1]?.children.length, 0, 'stale PUT after logout is discarded');
+  assert.ok(!textOf(root).includes(ROUTING_GUARDRAILS_COPY.en.title));
 });
 
 test('standalone source is compact, browser-safe and free of HTML sinks', async () => {

@@ -119,6 +119,8 @@ type DomainRoute =
   | 'routing-jev-write'
   | 'routing-jev-delete'
   | 'routing-jev-test'
+  | 'routing-guardrails-read'
+  | 'routing-guardrails-write'
   | 'token-list'
   | 'token-issue'
   | 'token-revoke'
@@ -1275,8 +1277,12 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             : request.method === 'DELETE'
               ? 'routing-jev-delete'
               : 'routing-jev-read'
-          : (domainRoutes[url.pathname] ??
-            (url.pathname.startsWith(modelDetailPrefix) ? 'model-detail' : undefined));
+          : url.pathname === '/management/v1/routing/guardrails'
+            ? request.method === 'PUT'
+              ? 'routing-guardrails-write'
+              : 'routing-guardrails-read'
+            : (domainRoutes[url.pathname] ??
+              (url.pathname.startsWith(modelDetailPrefix) ? 'model-detail' : undefined));
       const route =
         domain === 'model-detail' ? 'models' : domain ? 'session' : routes[url.pathname];
       if (!route) return error(404);
@@ -1363,9 +1369,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           domain !== 'account-sessions-list' &&
           domain !== 'routing-state' &&
           domain !== 'routing-traces' &&
-          domain !== 'routing-jev-read');
+          domain !== 'routing-jev-read' &&
+          domain !== 'routing-guardrails-read');
       const expectedMethod =
-        domain === 'routing-jev-write'
+        domain === 'routing-jev-write' || domain === 'routing-guardrails-write'
           ? 'PUT'
           : domain === 'routing-jev-delete'
             ? 'DELETE'
@@ -2585,6 +2592,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           return commit(error(domainAuditOk ? 403 : 503));
         }
         let preReadDryRunBody: Record<string, unknown> | undefined;
+        let preReadGuardrailBody: Record<string, unknown> | undefined;
         if (domain === 'routing-state' && !operations.authorizeRoutingState(actor)) {
           await audit('denied', principalId, policy.policyVersions);
           const domainAuditOk = await operations.auditDomainDenial(
@@ -2652,6 +2660,18 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
               dryRunAuth.targetPrincipalId,
             );
             return commit(error(domainAuditOk ? 403 : 503));
+          }
+        }
+        if (domain === 'routing-guardrails-write') {
+          try {
+            preReadGuardrailBody = await json(request, 16384, true);
+          } catch {
+            preReadGuardrailBody = undefined;
+          }
+          if (sessions.get(found.key) !== found.session || !alive(found.session)) return error(401);
+          if (preReadGuardrailBody === undefined) {
+            await audit('denied', principalId, policy.policyVersions);
+            return commit(error(400));
           }
         }
         // Durable admission evidence on the built-in audit table, then the domain decision.
@@ -2853,6 +2873,25 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
             body === undefined
               ? { kind: 'error', status: 400 }
               : await operations.testJevConfig(actor, requestId, body, request.signal);
+        } else if (domain === 'routing-guardrails-read') {
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
+          result = await operations.guardrailPolicy(actor, requestId);
+        } else if (domain === 'routing-guardrails-write') {
+          if (
+            request.signal.aborted ||
+            sessions.get(found.key) !== found.session ||
+            !alive(found.session)
+          )
+            return error(401);
+          result =
+            preReadGuardrailBody === undefined
+              ? { kind: 'error', status: 400 }
+              : await operations.guardrailPolicy(actor, requestId, preReadGuardrailBody);
         } else if (domain === 'routing-dry-run') {
           result =
             preReadDryRunBody === undefined
@@ -2954,6 +2993,10 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
           { action: 'routing:WriteConfiguration', resource: 'routing-configuration:organization' },
           { action: 'route:Write', resource: 'arn:iamrouter::route/*' },
         ]).effect === 'Allow';
+      const guardrailsWrite =
+        anyAllowed([
+          { action: 'routing:WriteConfiguration', resource: 'routing-configuration:organization' },
+        ]).effect === 'Allow';
       const auditRead =
         anyAllowed([
           { action: 'audit:Read', resource: 'principal:*' },
@@ -2984,6 +3027,7 @@ export function createBuiltinManagementHandler(ports: BuiltinManagementPorts) {
                 tokenManageSelf,
                 routingRead,
                 routingWrite,
+                guardrailsWrite,
                 auditRead,
               },
             }

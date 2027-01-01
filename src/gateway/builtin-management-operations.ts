@@ -684,6 +684,7 @@ export function createBuiltinManagementOperations(
             await audit('invalid');
             return { kind: 'error', status: 400 };
           }
+          await read();
           if (!(await store.compareAndSet(tx, scope, parsed.data.expected))) {
             await audit('conflict');
             return { kind: 'error', status: 409 };
