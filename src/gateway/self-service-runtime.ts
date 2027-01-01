@@ -157,6 +157,14 @@ import { snapshotSessionId } from './chat-parameters.ts';
 import { createEmbeddingConfiguration } from './embedding-configuration.ts';
 import { createEmbeddingRuntime } from './embedding-runtime.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
+import {
+  createGuardrailRequest,
+  enabledGuardrail,
+  type GuardrailBinding,
+  type GuardrailEgressPort,
+  GuardrailRejected,
+  type ReserveAttempt,
+} from './guardrail-runtime.ts';
 import { hasInlineImages } from './inline-image-parts.ts';
 import { isStrictChatPublishedModel } from './model-discovery-metadata.ts';
 import {
@@ -186,7 +194,9 @@ interface Resolved {
   readonly modalityUnsupported: boolean;
   readonly fingerprint: string;
 }
+
 export interface SelfServiceRuntimePorts {
+  readonly guardrailEgress?: GuardrailEgressPort;
   readonly embeddingsEnabled?: boolean;
   readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
   readonly models: SelfServiceModels;
@@ -802,6 +812,7 @@ type ProbeRun = {
   ) => Promise<ModelHealthProbeTransportResult>;
 };
 export interface ProbeModelInput {
+  readonly guardrailEgress?: GuardrailEgressPort;
   readonly principal: AuthenticatedPrincipal;
   readonly id: string;
   readonly expectedRevision: string;
@@ -1373,6 +1384,32 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         });
       throw new OwnedRequestUnsupported('invalid_request');
     }
+    const guard = createGuardrailRequest(
+      enabledGuardrail(input.guardrailEgress) ?? ports.guardrailEgress,
+      principal,
+      router.id,
+      requestId,
+      now,
+      input,
+      googleCacheOptions
+        ? { cacheKind: 'google_cache', operation: googleCacheOptions.mode }
+        : undefined,
+    );
+    if (guard) await guard.checkCache(request);
+    function binding(model: RegisteredModel, account: SelfServiceAccount): GuardrailBinding {
+      const path = chatRequest(account.dialect, model.basePath, model.upstreamModelId, '')?.path;
+      return {
+        accountId: model.accountId,
+        providerKind: account.providerKind,
+        origin: account.origin,
+        path: path ?? '/unverified',
+        credentialRevision: path
+          ? (account.credentialUpdatedAtMs ?? (account.keyless ? account.updatedAtMs : null))
+          : null,
+        upstreamModelId: model.upstreamModelId,
+        operation: 'chat_completions',
+      };
+    }
     const explicitHandle =
       sessionHandle !== undefined
         ? { handleKind: 'session' as const, handle: sessionHandle }
@@ -1490,7 +1527,13 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       if (explicitlyExcluded > 0) return vetoDenied();
       throw new OwnedRequestUnsupported('invalid_request');
     }
-    capable = compatible;
+    capable = guard
+      ? await guard.screen(compatible, (model) => {
+          const account = accountsById.get(model.accountId);
+          if (!account) throw new SelfServiceError(503);
+          return binding(model, account);
+        })
+      : compatible;
     const visionRequired = hasInlineImages(bounded.messages);
     if (visionRequired) {
       const fresh = await models.readFreshClassifications(
@@ -1775,6 +1818,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       decisionSignal: AbortSignal,
       onFailureStage?: (stage: JevFailureStage) => void,
     ): Promise<ManagementJevChoicePort | undefined> {
+      if (guard && !(await guard.allowJev())) return undefined;
       if (ports.loadJevChoice) {
         try {
           return await waitForStreamOperation(
@@ -1909,7 +1953,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       observedStatus: number | undefined,
       responseEvidence: NonNullable<JevOptionEvidence['response']>,
     ): Promise<void> {
-      if (probing || router.strategy !== 'jev' || replyJudgmentUsed) return;
+      if (probing || router.strategy !== 'jev' || replyJudgmentUsed || guard?.skipJev) return;
       if (isToolContinuationRequest(request)) return;
       if ((request as { readonly stream?: unknown }).stream === true) return;
       if (attemptNumber >= router.maxAttempts) return;
@@ -2000,6 +2044,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       try {
         summary = await waitForStreamOperation(
           client.judgeReply({
+            ...(guard ? { allowEgress: guard.allowJev } : {}),
             route: {
               id: router.id,
               alias: router.id,
@@ -2146,6 +2191,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         },
       ) => Promise<ChatCompletion>,
     ): Promise<ChatCompletion> {
+      if (guard?.failure) throw new DirectProviderFailure('other', false, false);
       await fresh();
       const model = scope?.resolved.models.find((m) => m.id === modelId);
       if (!model) throw new SelfServiceError(503);
@@ -2217,6 +2263,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
               ports.resolveHost,
             );
             assertAttemptLive();
+            if (guard) await guard.recheck(state.id, binding(model, account));
+            assertAttemptLive();
             stored = await waitForStreamOperation(resolveSecret(reference), attemptSignal);
             const request =
               stored && chatRequest(account.dialect, model.basePath, model.upstreamModelId, stored);
@@ -2234,6 +2282,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             assertAttemptLive();
             if (visionRequired && !(await visionSupported(model, account)))
               throw new DirectProviderFailure('other', false, false);
+            if (guard) {
+              await guard.recheck(state.id, binding(model, account));
+              assertAttemptLive();
+              guard.contact(state.id);
+            }
             started = true;
             const captureQuota = !probing && playground === undefined;
             const response = await sendPinnedJson(
@@ -2399,6 +2452,10 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             : completion;
         return responseCompletion;
       } catch (error) {
+        if (error instanceof GuardrailRejected) {
+          if (probeCapture) probeCapture.localDenial ??= new SelfServiceError(503);
+          throw new DirectProviderFailure('other', false, false);
+        }
         if (
           typeof observedStatus === 'number' &&
           Number.isSafeInteger(observedStatus) &&
@@ -3297,6 +3354,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 let completed: JevDecisionSummary | undefined;
                 try {
                   const decisionPromise = client.decide({
+                    ...(guard ? { allowEgress: guard.allowJev } : {}),
                     route: {
                       id: router.id,
                       alias: router.id,
@@ -3391,6 +3449,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         principalActive: principal.active,
         statements: principal.statements,
         routeStrategy: router.strategy,
+        ...(guard?.sessionDigest ? { sessionDigest: guard.sessionDigest } : {}),
+        ...(guard?.skipJev ? { skipUnverifiedJev: true } : {}),
         accountDiversity: flexiblePool,
         allowPaymentFailover: true,
         ...(strategy ? { strategy } : {}),
@@ -3624,7 +3684,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             }
             if (deadlineExpired()) return { allowed: false as const, reason: 'deadline' as const };
             // Persist the admin ceiling as unverified liability before decrypting or contacting upstream.
-            const admitted = await connection.transaction(async (tx) => {
+            const attempt = async (tx: MigrationTransaction, reserve?: ReserveAttempt) => {
               if (deadlineExpired()) return 'deadline' as const;
               // Serialize quota admission across all instances without allowing inference to edit accounts.
               await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
@@ -3688,8 +3748,19 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   inputTokens + outputTokens,
                 ],
               );
+              // Reserve last, so a failure aborts the intent and quota writes as well.
+              if (reserve)
+                await reserve(
+                  attemptId,
+                  binding(model, current),
+                  model.liabilityCeilingUsd,
+                  inputTokens + outputTokens,
+                );
               return { attemptId, canCoverAnotherAttempt };
-            });
+            };
+            const admitted = guard
+              ? await guard.transaction(connection, attempt, signal)
+              : await connection.transaction((tx) => attempt(tx));
             if (admitted === 'deadline' || admitted === 'veto')
               return { allowed: false, reason: admitted };
             lockedQuotaEligibleByAccount.set(
@@ -3737,6 +3808,12 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                   );
                 } catch {
                   throw new DirectProviderFailure('other', false, false);
+                }
+                if (guard) {
+                  const attempt = attempts.get(model.id);
+                  if (!attempt) throw new SelfServiceError(503);
+                  await guard.recheck(attempt.id, binding(model, account));
+                  guard.contact(attempt.id);
                 }
                 let createdResponse: Awaited<ReturnType<typeof sendPinnedJson>>;
                 try {
@@ -3855,9 +3932,11 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 attempt.uncertain,
               );
             else await ledger(usage);
+            if (guard) await guard.finish(connection, usage);
           },
         },
       });
+      if (guard?.failure) throw guard.failure;
       if (handleScope) {
         if (result.status === 'invoked') {
           const model = resolvedById.get(result.candidate.id);
@@ -3874,7 +3953,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           status: 'failed',
           reason: 'usage-unavailable',
           possiblyBilled: true,
-          ...(createdGoogleCache ? { google_cache_handle: createdGoogleCache.name } : {}),
+          ...(!guard && createdGoogleCache ? { google_cache_handle: createdGoogleCache.name } : {}),
         };
       if (result.status === 'denied')
         return {
@@ -3886,7 +3965,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
                 ? 'no-candidates'
                 : 'limit',
         };
-      return createdGoogleCache
+      return createdGoogleCache && (!guard || result.status === 'invoked')
         ? { ...result, google_cache_handle: createdGoogleCache.name }
         : result;
     } finally {
@@ -4102,7 +4181,9 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     signal: AbortSignal,
     requestId: string,
     deadlineAtMs?: number,
+    override?: GuardrailEgressPort,
   ) {
+    const guardrailEgress = enabledGuardrail(override) ?? enabledGuardrail(ports.guardrailEgress);
     const deadlineAt = Math.min(deadlineAtMs ?? Infinity, now() + PLAYGROUND_DEADLINE_MS);
     const deadlineController = new AbortController();
     const deadline: PlaygroundDeadline = {
@@ -4126,12 +4207,14 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     deadlineTimer.unref?.();
     try {
       const handler = createChatHandler<ChatCompletion>({
+        ...(guardrailEgress ? { guardrailEgress } : {}),
         newRequestId: () => requestId,
         now,
         authenticate: async () => principal,
         resolveRoute: (alias, actor) => resolveRoute(alias, actor, deadline),
         listPublishedModels,
-        invokeOwned,
+        invokeOwned: (input) =>
+          invokeOwned({ ...input, ...(guardrailEgress ? { guardrailEgress } : {}) }),
         writeAudit: audit.append,
         writeUsage: ledger,
         checkLimit: async () => false,
@@ -4356,6 +4439,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
             throw new SelfServiceError(400, 'account_origin_unsupported');
           const route = await buildProbeScope(input.id, principal, capture);
           const result = await invokeOwned({
+            ...(input.guardrailEgress ? { guardrailEgress: input.guardrailEgress } : {}),
             route,
             principal,
             requestId: input.requestId,
@@ -4384,6 +4468,8 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           return { httpStatus: 200 };
         } catch (error) {
           if (signal.aborted) throw probeAbortError();
+          if (error instanceof GuardrailRejected && (error.status === 403 || error.status === 429))
+            throw new SelfServiceError(error.status);
           if (error instanceof OwnedRequestUnsupported)
             throw new SelfServiceError(400, 'model_modality_unsupported');
           if (error instanceof SelfServiceError) throw error;
@@ -4448,8 +4534,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
       throw new SelfServiceError(403);
     const account = await models.account(entry.accountId);
     if (
-      !account ||
-      account.providerKind !== 'google' ||
+      account?.providerKind !== 'google' ||
       account.dialect !== 'google' ||
       account.origin !== GOOGLE_CACHED_CONTENT_ORIGIN
     )
@@ -4513,6 +4598,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     return { deleted: true };
   }
   const embeddings = createEmbeddingRuntime({
+    ...(ports.guardrailEgress ? { guardrailEgress: ports.guardrailEgress } : {}),
     configuration: createEmbeddingConfiguration({
       connection,
       models,
@@ -4527,6 +4613,7 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
     ...(ports.resolveHost ? { resolveHost: ports.resolveHost } : {}),
   });
   return {
+    guardrailEgress: enabledGuardrail(ports.guardrailEgress),
     embeddings,
     listPublishedModels,
     admitManagement,
