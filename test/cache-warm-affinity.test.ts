@@ -2627,3 +2627,60 @@ test('Postgres-owned guarded affinity ignores revision appearing during final po
     await gatewayFixture.close();
   }
 });
+
+test('Postgres-owned guardrail preserves object port bindingDetails receiver with affinity off and no session', async () => {
+  const port = {
+    orgId: 'org-owned',
+    revision: 7,
+    policyStore: { loadScopes: async () => [] },
+    bindingDetails() {
+      return {
+        region: 'us',
+        tierOrPlan: 'standard',
+        modelVersion: null,
+        credentialRevision: this.revision,
+      };
+    },
+  };
+  const gatewayFixture = await ownedGateway({ guardrailEgress: port });
+  try {
+    const response = await gatewayFixture.post({}, {});
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+    );
+  } finally {
+    await gatewayFixture.close();
+  }
+});
+
+test('Postgres-owned guardrail preserves class-instance prototype inTransaction with affinity off and no session', async () => {
+  class TransactionalGuardrailPort {
+    readonly orgId = 'org-owned';
+    readonly policyStore = { loadScopes: async () => [] };
+    #transactionCalls = 0;
+    get transactionCalls() {
+      return this.#transactionCalls;
+    }
+    inTransaction() {
+      this.#transactionCalls++;
+      return { policyStore: this.policyStore };
+    }
+  }
+  const port = new TransactionalGuardrailPort();
+  const gatewayFixture = await ownedGateway({ guardrailEgress: port });
+  try {
+    const response = await gatewayFixture.post({}, {});
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    assert.equal(port.transactionCalls, 1);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+    );
+  } finally {
+    await gatewayFixture.close();
+  }
+});

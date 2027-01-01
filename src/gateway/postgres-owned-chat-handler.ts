@@ -333,37 +333,13 @@ export function createPostgresOwnedChatHandler(
       return { status: 'denied', reason: 'no-candidates' };
     }
     const bounded = boundedRequest(input.request, scope.destinations, !!input.onFrame);
-    let recheckRevisionCapture:
-      | { observed: boolean; credentialRevision: string | number | undefined }
-      | undefined;
     const parseCredentialRevision = (raw: unknown): string | number | undefined => {
       if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
       if (typeof raw === 'string' && raw.length > 0) return raw;
       return undefined;
     };
-    const originalBindingDetails = guardrailEgress?.bindingDetails;
-    const guardrailForRequest: GuardrailEgressPort | undefined =
-      guardrailEgress === undefined
-        ? undefined
-        : {
-            ...guardrailEgress,
-            ...(originalBindingDetails === undefined
-              ? {}
-              : {
-                  bindingDetails: (candidateBinding: GuardrailBinding) => {
-                    const details = originalBindingDetails(candidateBinding);
-                    if (recheckRevisionCapture !== undefined) {
-                      recheckRevisionCapture.observed = true;
-                      recheckRevisionCapture.credentialRevision = parseCredentialRevision(
-                        details?.credentialRevision,
-                      );
-                    }
-                    return details;
-                  },
-                }),
-          };
     const guard = createGuardrailRequest(
-      guardrailForRequest,
+      guardrailEgress,
       principal,
       scope.route.id,
       requestId,
@@ -388,26 +364,6 @@ export function createPostgresOwnedChatHandler(
               : '/v1/chat/completions',
       };
     }
-    const recheckAttempt = async (
-      attemptId: string,
-      destination: Destination,
-    ): Promise<{
-      readonly observed: boolean;
-      readonly credentialRevision: string | number | undefined;
-    }> => {
-      if (!guard) return { observed: false, credentialRevision: undefined };
-      const capture = {
-        observed: false,
-        credentialRevision: undefined as string | number | undefined,
-      };
-      recheckRevisionCapture = capture;
-      try {
-        await guard.recheck(attemptId, binding(destination));
-        return capture;
-      } finally {
-        recheckRevisionCapture = undefined;
-      }
-    };
     const executable = bounded.destinations.filter((d) =>
       isExecutableProviderDestination(d.provider.kind, d.provider.origin),
     );
@@ -668,17 +624,14 @@ export function createPostgresOwnedChatHandler(
           await fresh(destination);
           if (cancellation.aborted) throw new OwnedRuntimeUnavailable();
           if (guard) {
-            const captured = await recheckAttempt(id, destination);
+            const captured = await guard.recheck(id, binding(destination));
             if (cancellation.aborted) throw new OwnedRuntimeUnavailable();
             guard.contact(id);
             if (guardedHandleScope) {
-              if (!captured.observed || captured.credentialRevision === undefined)
+              const credentialRevision = parseCredentialRevision(captured.credentialRevision);
+              if (credentialRevision === undefined)
                 dispatchedCredentialRevisions.delete(destination.candidate.id);
-              else
-                dispatchedCredentialRevisions.set(
-                  destination.candidate.id,
-                  captured.credentialRevision,
-                );
+              else dispatchedCredentialRevisions.set(destination.candidate.id, credentialRevision);
             }
           }
           contacted = true;
