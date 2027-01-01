@@ -289,28 +289,10 @@ export function createGuardrailRequest(
       try {
         await hold.commit();
       } catch {
-        // Alert delivery failed after the attempt transaction committed. Reconcile the
-        // committed intent in a new transaction so a fresh pre-contact hold is released.
-        try {
-          await connection.transaction(async (tx) => {
-            const ledger = createGuardrailBudgetLedger({
-              query: (sql, params = []) => tx.query(sql, params),
-            });
-            const result = contacted.has(hold.reservationId)
-              ? await hold.settle(
-                  { actualUsdMicros: null, actualTokens: null, settledAtMs: now() },
-                  ledger,
-                )
-              : await hold.rollback({ releasedAtMs: now() }, ledger);
-            if (!result.ok) throw new GuardrailRejected(503);
-          });
-        } catch {
-          /* Preserve fail-closed liability when reconciliation itself is unavailable. */
-        }
-        holds.delete(hold.reservationId);
-        pinned.delete(hold.reservationId);
-        contacted.delete(hold.reservationId);
-        return reject(503);
+        // Alert delivery failed after the attempt transaction committed. Keep the
+        // committed attempt and hold available so the caller's failure handoff can
+        // record the known pre-contact failure and settle/release this hold once.
+        failure ??= new GuardrailRejected(503);
       }
     }
     return value;

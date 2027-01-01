@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { createEmbeddingConfiguration } from '../src/gateway/embedding-configuration.ts';
+import { createEmbeddingRuntime } from '../src/gateway/embedding-runtime.ts';
 import {
   admitGuardrailEgress,
   type GuardrailEgressAdmissionInput,
@@ -34,6 +36,7 @@ import {
   type ReserveBudgetsResult,
 } from '../src/usage/guardrail-budgets.ts';
 import { setupOwnedJevFixture } from './helpers/owned-jev-fixture.ts';
+import { actor, selfServiceFixture, syntheticUpstream } from './helpers/self-service-fixture.ts';
 
 const NOW_MS = Date.parse('2026-12-30T12:00:00.000Z');
 const NEXT_DAY_MS = Date.parse('2026-12-31T12:00:00.000Z');
@@ -2316,6 +2319,26 @@ test('failed post-commit alert delivery releases the fresh hold and preserves al
     const windows = await f.db.query('SELECT held FROM guardrail_budget_window');
     assert.ok(windows.rows.length > 0);
     assert.ok(windows.rows.every((row) => Number((row as { held: unknown }).held) === 0));
+    const attempts = await f.db.query(
+      "SELECT attempt_id, handed_off FROM routing_reservation_attempts WHERE request_id = 'req-1' AND attempt_id IS NOT NULL",
+    );
+    assert.equal(attempts.rows.length, 1);
+    assert.equal((attempts.rows[0] as { handed_off: boolean }).handed_off, true);
+    const usage = await f.db.query(
+      "SELECT attempt_id, record FROM usage_records WHERE request_id = 'req-1'",
+    );
+    assert.equal(usage.rows.length, 1);
+    assert.equal((usage.rows[0] as { attempt_id: string }).attempt_id, 'req-1/managed/1');
+    const usageRecord = (usage.rows[0] as { record: unknown }).record;
+    const parsedUsage = (
+      typeof usageRecord === 'string' ? JSON.parse(usageRecord) : usageRecord
+    ) as { outcome?: string; possiblyBilled?: boolean };
+    assert.equal(parsedUsage.outcome, 'failed');
+    assert.equal(parsedUsage.possiblyBilled, false);
+    const handoffErrors = await f.db.query(
+      "SELECT count(*)::int AS count FROM gateway_audit_events WHERE kind = 'usage-handoff-failed'",
+    );
+    assert.equal((handoffErrors.rows[0] as { count: number }).count, 0);
     const alerts = await f.db.query(
       'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
     );
@@ -2331,5 +2354,208 @@ test('failed post-commit alert delivery releases the fresh hold and preserves al
     assert.equal(f.upstreamCalls.length, 1);
   } finally {
     await f.db.close();
+  }
+});
+
+test('failed post-commit alert delivery hands off one failed embedding usage and releases the hold', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.connection.transaction(async (tx) =>
+      tx.exec(
+        await readFile(
+          new URL('../contracts/sql/self-service-embeddings.sql', import.meta.url),
+          'utf8',
+        ),
+      ),
+    );
+    await f.exec(
+      await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+    );
+    await f.addAccount({
+      accountId: 'openai',
+      providerKind: 'openai',
+      origin: 'https://api.openai.com',
+    });
+    const configuration = createEmbeddingConfiguration({
+      connection: f.connection,
+      models: f.service,
+      now: () => 1000,
+      enabled: true,
+    });
+    await configuration.writeModel(actor, { accountId: 'openai', enabled: true });
+    await configuration.saveRouting(actor, {
+      expectedGeneration: 0,
+      candidates: ['openai'],
+      maxAttempts: 1,
+      totalTimeoutMs: 2000,
+      liabilityCeilingUsd: '0.10',
+    });
+    const principal = await f.principal('user:embedding-alert', [
+      { effect: 'Allow', actions: ['*'], resources: ['*'] },
+    ]);
+    await f.connection.query(
+      "INSERT INTO reservation_principals(principal_id,version,currency,window_ms,request_limit,budget,valid_until_ms) VALUES($1,'v1','USD',60000,100,10,100000)",
+      [principal.id],
+    );
+    let sinkCalls = 0;
+    let sinkThrows = true;
+    const observedKeys: string[] = [];
+    let secretReads = 0;
+    let sends = 0;
+    const connection: typeof f.connection = {
+      query: (sql, params) => {
+        if (sql.startsWith('SELECT credential_ref, envelope FROM provider_credential_envelopes'))
+          secretReads++;
+        return f.connection.query(sql, params);
+      },
+      transaction: (work) =>
+        f.connection.transaction((tx) =>
+          work({
+            exec: tx.exec,
+            query: (sql, params) => {
+              if (
+                sql.startsWith('SELECT credential_ref, envelope FROM provider_credential_envelopes')
+              )
+                secretReads++;
+              return tx.query(sql, params);
+            },
+          }),
+        ),
+    };
+    const runtime = createEmbeddingRuntime({
+      configuration,
+      connection,
+      now: () => 1000,
+      wrappingKeyFile: f.keyFile,
+      assertPrincipal: async () => {},
+      guardrailEgress: {
+        orgId: 'org',
+        policyStore: {
+          loadScopes: async () => [
+            {
+              scopeKind: 'org',
+              scopeId: 'org',
+              version: 1,
+              generation: 1,
+              requireZdr: true,
+              requestsPerDay: 1,
+              alertThresholdPercent: 80,
+            },
+          ],
+        },
+        bindingDetails: () => ({
+          credentialRevision: 7,
+          region: 'us',
+          tierOrPlan: 'standard',
+          modelVersion: null,
+        }),
+        evidenceStore: {
+          loadAttestations: async (target) => [
+            {
+              ...target,
+              attestationId: 'verified-embedding',
+              posture: 'verified_zdr',
+              trainingPolicy: 'no_training',
+              collectionPolicy: 'no_collection',
+              cachePolicy: 'no_persistent_cache',
+              evidenceUrl: 'https://vendor.example.com/legal',
+              contractRevision: 'v1',
+              reviewer: 'admin',
+              verifiedAt: '1970-01-01T00:00:00.000Z',
+              expiresAt: '2027-06-01T00:00:00.000Z',
+              revokedAt: null,
+              generation: 1,
+            },
+          ],
+        },
+        onAlertHandoff: (handoff) => {
+          sinkCalls++;
+          observedKeys.push(...handoff.dedupKeys);
+          if (sinkThrows) throw new Error('synthetic alert sink failure');
+        },
+      },
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(() => {
+        sends++;
+        return {
+          body: JSON.stringify({
+            model: 'text-embedding-3-small',
+            data: [{ index: 0, embedding: Array(1536).fill(0.5) }],
+            usage: { prompt_tokens: 2, total_tokens: 2 },
+          }),
+        };
+      }),
+    });
+    const invoke = (requestId: string) =>
+      runtime.invoke({
+        principal,
+        requestId,
+        body: { model: 'embedding/default', input: 'private input' },
+        signal: new AbortController().signal,
+      });
+    const first = await invoke('embedding-alert-1');
+    assert.equal(first.status, 503);
+    assert.equal(sinkCalls, 1);
+    assert.ok(observedKeys.length > 0);
+    assert.equal(secretReads, 0);
+    assert.equal(sends, 0);
+    const attempts = await f.connection.query(
+      "SELECT attempt_id, handed_off FROM routing_reservation_attempts WHERE request_id = 'embedding-alert-1'",
+      [],
+    );
+    assert.equal(attempts.rows.length, 1);
+    assert.equal((attempts.rows[0] as { handed_off: boolean }).handed_off, true);
+    const usage = await f.connection.query(
+      "SELECT attempt_id, record FROM usage_records WHERE request_id = 'embedding-alert-1'",
+      [],
+    );
+    assert.equal(usage.rows.length, 1);
+    assert.equal(
+      (usage.rows[0] as { attempt_id: string }).attempt_id,
+      'embedding-alert-1/managed/1',
+    );
+    const usageRecord = (usage.rows[0] as { record: unknown }).record;
+    const parsedUsage = (
+      typeof usageRecord === 'string' ? JSON.parse(usageRecord) : usageRecord
+    ) as { outcome?: string; possiblyBilled?: boolean };
+    assert.equal(parsedUsage.outcome, 'failed');
+    assert.equal(parsedUsage.possiblyBilled, false);
+    const handoffErrors = await f.connection.query(
+      "SELECT count(*)::int AS count FROM gateway_audit_events WHERE kind = 'usage-handoff-failed'",
+      [],
+    );
+    assert.equal((handoffErrors.rows[0] as { count: number }).count, 0);
+    const reservation = await f.connection.query(
+      "SELECT status FROM guardrail_budget_reservation WHERE reservation_id = 'embedding-alert-1/managed/1'",
+      [],
+    );
+    assert.equal((reservation.rows[0] as { status: string } | undefined)?.status, 'released');
+    const windows = await f.connection.query('SELECT held FROM guardrail_budget_window', []);
+    assert.ok(windows.rows.length > 0);
+    assert.ok(windows.rows.every((row) => Number((row as { held: unknown }).held) === 0));
+    const alerts = await f.connection.query(
+      'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
+      [],
+    );
+    assert.deepEqual(
+      alerts.rows.map((row) => (row as { dedup_key: string }).dedup_key),
+      [...observedKeys].sort(),
+    );
+    sinkThrows = false;
+    const second = await invoke('embedding-alert-2');
+    assert.equal(second.status, 200, await second.clone().text());
+    assert.equal(sends, 1);
+    assert.equal(sinkCalls, 1);
+    assert.deepEqual(
+      (
+        await f.connection.query(
+          'SELECT dedup_key FROM guardrail_budget_alert ORDER BY dedup_key',
+          [],
+        )
+      ).rows.map((row) => (row as { dedup_key: string }).dedup_key),
+      [...observedKeys].sort(),
+    );
+  } finally {
+    await f.close();
   }
 });
