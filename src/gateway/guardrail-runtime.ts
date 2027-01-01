@@ -117,6 +117,7 @@ export interface GuardrailControls {
   readonly guardrailEgress?: GuardrailEgressPort;
   readonly requireZdr?: boolean;
   readonly sessionDigest?: string;
+  readonly signal?: AbortSignal;
 }
 
 export function createGuardrailRequest(
@@ -135,6 +136,7 @@ export function createGuardrailRequest(
     ? `key:${principal.credentialId}`
     : principal.credentialId;
   const context = { orgId: port.orgId, principalId: principal.id, keyId, routerId };
+  const signal = controls.signal;
   let strict = controls.requireZdr === true;
   let explicitCache = false;
   let sessionDigest: string | undefined;
@@ -287,11 +289,46 @@ export function createGuardrailRequest(
       const hold = pending;
       holds.set(hold.reservationId, hold);
       try {
-        await hold.commit();
+        if (signal?.aborted) throw new GuardrailRejected(503);
+        if (!signal) await hold.commit();
+        else {
+          await new Promise<void>((resolve, reject) => {
+            let finished = false;
+            const cleanup = () => signal.removeEventListener('abort', onAbort);
+            const onAbort = () => {
+              if (finished) return;
+              finished = true;
+              cleanup();
+              reject(new GuardrailRejected(503));
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+            const committed = hold.commit();
+            committed.then(
+              () => {
+                if (finished) return;
+                finished = true;
+                cleanup();
+                resolve();
+              },
+              (error) => {
+                if (finished) return;
+                finished = true;
+                cleanup();
+                reject(error);
+              },
+            );
+          });
+        }
       } catch {
-        // Alert delivery failed after the attempt transaction committed. Keep the
-        // committed attempt and hold available so the caller's failure handoff can
-        // record the known pre-contact failure and settle/release this hold once.
+        // Alert delivery failed or the execution signal aborted after the attempt
+        // transaction committed. Keep the committed attempt and hold available so
+        // the caller's failure handoff can record the known pre-contact failure and
+        // settle/release this hold once; late sink settlement is observed above and
+        // has no authority to dispatch or repeat handoff.
         failure ??= new GuardrailRejected(503);
       }
     }

@@ -235,6 +235,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
         }
         const guard = createGuardrailRequest(port, principal, EMBEDDING_ALIAS, requestId, now, {
           requireZdr,
+          signal,
         });
         function binding(id: string): GuardrailBinding {
           const account = accounts.get(id);
