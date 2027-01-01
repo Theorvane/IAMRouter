@@ -242,6 +242,7 @@ async function ownedGateway(
     readonly guardrailEgress?: GuardrailEgressPort;
     readonly traceStore?: RoutingTraceStore;
     readonly now?: () => number;
+    readonly onUpstreamCall?: (upstream: string, body: Record<string, unknown>) => void;
   } = {},
 ) {
   const f = await selfServiceFixture();
@@ -425,6 +426,7 @@ async function ownedGateway(
       const upstream = String(body.model ?? '');
       const headers = Object.fromEntries(new Headers(init?.headers).entries());
       upstreamCalls.push({ url: String(input), body, headers });
+      options.onUpstreamCall?.(upstream, body);
       if (failModels.has(upstream))
         return Response.json({ error: { message: 'synthetic failure' } }, { status: 503 });
       if (body.stream === true) {
@@ -487,6 +489,29 @@ async function ownedGateway(
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const origin = `http://127.0.0.1:${address.port}`;
+  const directPost = (
+    body: Record<string, unknown>,
+    requestOptions: {
+      readonly headers?: Record<string, string>;
+      readonly signal?: AbortSignal;
+    } = {},
+  ) =>
+    handler(
+      new Request('https://gateway.example.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token.token}`,
+          'content-type': 'application/json',
+          ...requestOptions.headers,
+        },
+        body: JSON.stringify({
+          model: 'chat',
+          messages: [{ role: 'user', content: 'Hello' }],
+          ...body,
+        }),
+        ...(requestOptions.signal ? { signal: requestOptions.signal } : {}),
+      }),
+    );
   const post = (
     body: Record<string, unknown>,
     requestOptions: {
@@ -511,6 +536,7 @@ async function ownedGateway(
   return {
     f,
     post,
+    directPost,
     upstreamCalls,
     resolvedSecrets,
     partialCancelled,
@@ -2030,8 +2056,10 @@ test('guarded header and digest never leak into wire audit trace strategy metada
 test('Postgres-owned guarded affinity resolves trusted credential revision and suppresses null revision', async () => {
   const traceStore = createRoutingTraceStore();
   let revision: number | undefined = 7;
+  let duringUpstream: ((upstream: string) => void) | undefined;
   const trusted = await ownedGateway({
     traceStore,
+    onUpstreamCall: (upstream) => duringUpstream?.(upstream),
     guardrailEgress: sessionAffinityPolicy({
       routers: ['owned-chat'],
       orgId: 'org-owned',
@@ -2080,6 +2108,58 @@ test('Postgres-owned guarded affinity resolves trusted credential revision and s
       trusted.upstreamCalls.map((call) => call.body.model),
       ['gpt-a'],
       'changed trusted credential revision invalidates stale binding',
+    );
+
+    revision = 7;
+    duringUpstream = (upstream) => {
+      if (upstream === 'gpt-z') revision = 8;
+    };
+    const inFlightHeader = { 'x-session-id': 'SYNTHETIC-PG-IN-FLIGHT-REVISION-SESSION' };
+    trusted.upstreamCalls.length = 0;
+    trusted.setFailModels(['gpt-a']);
+    const inFlight = await trusted.post({}, { headers: inFlightHeader });
+    const inFlightText = await inFlight.text();
+    assert.equal(inFlight.status, 200, inFlightText);
+    assert.deepEqual(
+      trusted.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a', 'gpt-z'],
+    );
+    duringUpstream = undefined;
+    trusted.setFailModels([]);
+    trusted.upstreamCalls.length = 0;
+    const afterInFlight = await trusted.post({}, { headers: inFlightHeader });
+    const afterInFlightText = await afterInFlight.text();
+    assert.equal(afterInFlight.status, 200, afterInFlightText);
+    assert.deepEqual(
+      trusted.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+      'revision changing 7 -> 8 during dispatch must not warm revision 8',
+    );
+
+    revision = undefined;
+    duringUpstream = (upstream) => {
+      if (upstream === 'gpt-z') revision = 7;
+    };
+    const absentHeader = { 'x-session-id': 'SYNTHETIC-PG-ABSENT-THEN-APPEARS-SESSION' };
+    trusted.upstreamCalls.length = 0;
+    trusted.setFailModels(['gpt-a']);
+    const absent = await trusted.post({}, { headers: absentHeader });
+    const absentText = await absent.text();
+    assert.equal(absent.status, 200, absentText);
+    assert.deepEqual(
+      trusted.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a', 'gpt-z'],
+    );
+    duringUpstream = undefined;
+    trusted.setFailModels([]);
+    trusted.upstreamCalls.length = 0;
+    const afterAbsent = await trusted.post({}, { headers: absentHeader });
+    const afterAbsentText = await afterAbsent.text();
+    assert.equal(afterAbsent.status, 200, afterAbsentText);
+    assert.deepEqual(
+      trusted.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+      'revision absent at dispatch must not warm after appearing in flight',
     );
   } finally {
     await trusted.close();
@@ -2190,5 +2270,275 @@ test('Postgres-owned guarded affinity records final stream success and clears on
     );
   } finally {
     await gatewayFixture.close();
+  }
+});
+
+test('Postgres-owned interrupted stream before DONE never warms fallback affinity', {
+  timeout: 15000,
+}, async () => {
+  const gatewayFixture = await ownedGateway({
+    stream: true,
+    guardrailEgress: sessionAffinityPolicy({
+      routers: ['owned-chat'],
+      orgId: 'org-owned',
+      bindingDetails: revisionBindingDetails(() => 7),
+    }),
+  });
+  try {
+    const header = { 'x-session-id': 'SYNTHETIC-PG-INTERRUPTED-STREAM-SESSION' };
+    gatewayFixture.setFailModels(['gpt-a']);
+    const controller = new AbortController();
+    const response = await gatewayFixture.directPost(
+      { stream: true },
+      { headers: header, signal: controller.signal },
+    );
+    assert.equal(response.status, 200);
+    const reader = response.body?.getReader();
+    assert.ok(reader);
+    const decoder = new TextDecoder();
+    let frames = '';
+    const deadline = Date.now() + 4000;
+    for (;;) {
+      const chunk: { readonly done: boolean; readonly value?: Uint8Array } = await Promise.race([
+        reader.read(),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('usage frame not delivered')), 1000),
+        ),
+      ]);
+      assert.equal(chunk.done, false);
+      frames += decoder.decode(chunk.value, { stream: true });
+      if (frames.includes('"usage"')) break;
+      assert.ok(Date.now() < deadline);
+    }
+    assert.match(frames, /served by gpt-z/u);
+    assert.equal(frames.includes('[DONE]'), false, 'cancel before DONE');
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    const interruptionDeadline = Date.now() + 3000;
+    for (;;) {
+      const interrupted = await gatewayFixture.f.connection.query(
+        "SELECT count(*)::int AS count FROM gateway_audit_events WHERE kind='stream-interrupted'",
+        [],
+      );
+      if (
+        (interrupted.rows[0] as { count?: number } | undefined)?.count === 1 ||
+        Date.now() >= interruptionDeadline
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const interruptions = await gatewayFixture.f.connection.query(
+      "SELECT details::text AS details FROM gateway_audit_events WHERE kind='stream-interrupted'",
+      [],
+    );
+    assert.equal(interruptions.rows.length, 1);
+    const interrupted = JSON.parse((interruptions.rows[0] as { details: string }).details) as {
+      outcome?: string;
+    };
+    assert.equal(interrupted.outcome, 'cancelled');
+    const usage = await gatewayFixture.f.connection.query(
+      'SELECT record::text AS record FROM usage_records',
+      [],
+    );
+    const succeeded = usage.rows
+      .map((row) => JSON.parse((row as { record: string }).record) as { outcome?: string })
+      .filter((record) => record.outcome === 'succeeded');
+    assert.equal(succeeded.length, 1, 'usage settlement stays independent of client cancellation');
+    gatewayFixture.setFailModels([]);
+    gatewayFixture.upstreamCalls.length = 0;
+    const next = await gatewayFixture.directPost({ stream: true }, { headers: header });
+    const nextText = await next.text();
+    assert.equal(next.status, 200, nextText);
+    assert.match(nextText, /served by gpt-a/u);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+      'stream-interrupted response must not warm the fallback winner',
+    );
+  } finally {
+    await gatewayFixture.close();
+  }
+});
+
+test('self-service client abort during successful fallback usage insert never warms affinity', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'a' });
+    await f.addAccount({ accountId: 'b' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a', 'a'), model('model-b', 'b')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/tie',
+          strategy: 'priority',
+          maxAttempts: 2,
+          candidates: equalPriority('model-a', 'model-b'),
+        },
+      ],
+    });
+    await applyGuardrailBudgets(f);
+    let failA = true;
+    const g = await gateway(
+      f,
+      (call) => {
+        const parsed = JSON.parse(call.body) as { model?: string };
+        if (failA && parsed.model === chatUpstream('model-a')) return { status: 503, body: '{}' };
+        return { body: chatCompletion(parsed.model ?? 'upstream') };
+      },
+      { guardrailEgress: sessionAffinityPolicy({ routers: ['router/tie'] }) },
+    );
+    const controller = new AbortController();
+    const originalQuery = f.connection.query;
+    let abortOnSuccessUsage = false;
+    f.connection.query = async (sql, params) => {
+      const result = await originalQuery(sql, params);
+      if (abortOnSuccessUsage && sql.includes('INSERT INTO usage_records')) {
+        const payload = typeof params[4] === 'string' ? params[4] : '';
+        if (
+          payload.includes('"selectedCandidateId":"model-b"') &&
+          payload.includes('"succeeded"')
+        ) {
+          abortOnSuccessUsage = false;
+          controller.abort();
+        }
+      }
+      return result;
+    };
+    const header = { 'x-session-id': 'SYNTHETIC-SELF-SERVICE-ABORT-DURING-USAGE' };
+    abortOnSuccessUsage = true;
+    const aborted = await g.chat('router/tie', {}, { headers: header, signal: controller.signal });
+    assert.equal(aborted.status, 200, aborted.text);
+    assert.equal(lastSentModel(aborted.wire), 'model-b');
+    failA = false;
+    const next = await g.chat('router/tie', {}, { headers: header });
+    assert.equal(next.status, 200, next.text);
+    assert.equal(
+      sentModel(next.wire),
+      'model-a',
+      'late client abort must not warm guarded affinity',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('self-service deadline reached during successful fallback usage insert never warms affinity', async () => {
+  const f = await selfServiceFixture();
+  try {
+    let clock = 1000;
+    const now = () => clock;
+    await f.addAccount({ accountId: 'a' });
+    await f.addAccount({ accountId: 'b' });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a', 'a'), model('model-b', 'b')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/tie',
+          strategy: 'priority',
+          maxAttempts: 2,
+          totalTimeoutMs: 500,
+          candidates: equalPriority('model-a', 'model-b'),
+        },
+      ],
+    });
+    await applyGuardrailBudgets(f);
+    let failA = true;
+    const g = await gateway(
+      f,
+      (call) => {
+        const parsed = JSON.parse(call.body) as { model?: string };
+        if (failA && parsed.model === chatUpstream('model-a')) return { status: 503, body: '{}' };
+        return { body: chatCompletion(parsed.model ?? 'upstream') };
+      },
+      {
+        now,
+        guardrailEgress: sessionAffinityPolicy({ routers: ['router/tie'] }),
+      },
+    );
+    const originalQuery = f.connection.query;
+    let advanceOnSuccessUsage = false;
+    f.connection.query = async (sql, params) => {
+      const result = await originalQuery(sql, params);
+      if (advanceOnSuccessUsage && sql.includes('INSERT INTO usage_records')) {
+        const payload = typeof params[4] === 'string' ? params[4] : '';
+        if (
+          payload.includes('"selectedCandidateId":"model-b"') &&
+          payload.includes('"succeeded"')
+        ) {
+          advanceOnSuccessUsage = false;
+          clock = 1500;
+        }
+      }
+      return result;
+    };
+    const header = { 'x-session-id': 'SYNTHETIC-SELF-SERVICE-DEADLINE-DURING-USAGE' };
+    advanceOnSuccessUsage = true;
+    const atDeadline = await g.chat('router/tie', {}, { headers: header });
+    assert.equal(atDeadline.status, 200, atDeadline.text);
+    assert.equal(lastSentModel(atDeadline.wire), 'model-b');
+    failA = false;
+    const next = await g.chat('router/tie', {}, { headers: header });
+    assert.equal(next.status, 200, next.text);
+    assert.equal(sentModel(next.wire), 'model-a', 'route deadline must not warm guarded affinity');
+  } finally {
+    await f.close();
+  }
+});
+
+test('cold explicit body session handle performs zero cache-warm quota reads per metered account', async () => {
+  const f = await selfServiceFixture();
+  try {
+    await f.addAccount({ accountId: 'a' });
+    await f.accounts.write(actor, {
+      action: 'update',
+      accountId: 'a',
+      label: 'a',
+      enabled: true,
+      quotaUnit: 'RPD',
+      quotaLimit: 100,
+    });
+    await f.service.writeModel(actor, {
+      action: 'activate',
+      allowUnclassified: true,
+      models: [model('model-a', 'a')],
+    });
+    await f.service.saveRouters(actor, {
+      expectedGeneration: 0,
+      routers: [
+        {
+          id: 'router/only',
+          strategy: 'priority',
+          candidates: ranked('model-a'),
+        },
+      ],
+    });
+    const g = await gateway(f, okReply());
+    const originalQuery = f.connection.query;
+    let quotaReads = 0;
+    f.connection.query = async (sql, params) => {
+      if (
+        sql.includes(
+          'SELECT count(*)::text AS requests,COALESCE(sum(quota_units),0)::text AS tokens FROM self_service_attempt_liabilities WHERE provider_id=$1',
+        )
+      )
+        quotaReads++;
+      return originalQuery(sql, params);
+    };
+    const cold = await g.chat('router/only', { session_id: 'first-use-explicit-cold-handle' });
+    assert.equal(cold.status, 200, cold.text);
+    assert.equal(sentModel(cold.wire), 'model-a');
+    assert.equal(quotaReads, 0, 'cold explicit handle must miss before quota reads');
+  } finally {
+    await f.close();
   }
 });

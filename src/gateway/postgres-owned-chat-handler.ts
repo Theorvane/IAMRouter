@@ -51,6 +51,7 @@ import type { MigrationConnection } from '../storage/postgres-migrations.ts';
 import { createControlledHttpStreamResponse } from '../streaming/delegated-http-stream.ts';
 import { createFunctionStreamDelivery } from '../streaming/function-stream-delivery.ts';
 import type { ManagedTextStreamInput } from '../streaming/invoke-managed-text-stream.ts';
+import type { StreamChunkIdentity } from '../streaming/stream-chunks.ts';
 import { waitForStreamOperation } from '../streaming/wait-for-stream-operation.ts';
 import {
   createDurableReservations,
@@ -300,6 +301,7 @@ export function createPostgresOwnedChatHandler(
       readonly signal: AbortSignal;
       readonly onFrame?: ManagedTextStreamInput['onFrame'];
       readonly onStreamComplete?: () => void;
+      readonly onStreamAffinityDelivery?: (settle: (delivered: boolean) => void) => void;
     },
   ): Promise<JevManagedRouteResult<ChatCompletion> & { readonly finalFrames?: readonly string[] }> {
     const scope = scopes.get(input.route.reference);
@@ -370,7 +372,16 @@ export function createPostgresOwnedChatHandler(
         handleKind: 'guarded-session',
       };
     }
-    let pendingGuardedWarm: CacheWarmScope | undefined;
+    let pendingGuardedWarm:
+      | {
+          readonly scope: CacheWarmScope;
+          readonly destination: Destination;
+          readonly credentialRevision: string | number;
+        }
+      | undefined;
+    let deferredGuardedWarm = false;
+    let deferredGuardedCompletionReady = false;
+    const dispatchedCredentialRevisions = new Map<string, string | number>();
     let guardedCacheWarmInvalidated = false;
     const invalidateGuardedCacheWarm = () => {
       pendingGuardedWarm = undefined;
@@ -378,19 +389,24 @@ export function createPostgresOwnedChatHandler(
       cacheWarm.invalidate(guardedHandleScope);
       guardedCacheWarmInvalidated = true;
     };
-    const guardedCacheWarmScopeFor = (destination: Destination): CacheWarmScope | undefined => {
-      if (!guardedHandleScope) return undefined;
+    const trustedCredentialRevision = (destination: Destination): string | number | undefined => {
       const candidateBinding = binding(destination);
-      let credentialRevision: string | number | undefined;
       try {
         const details = guardrailEgress?.bindingDetails?.(candidateBinding);
         const raw = details?.credentialRevision;
-        if (typeof raw === 'number' && Number.isFinite(raw)) credentialRevision = raw;
-        else if (typeof raw === 'string' && raw.length > 0) credentialRevision = raw;
+        if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+        if (typeof raw === 'string' && raw.length > 0) return raw;
       } catch {
         return undefined;
       }
-      if (credentialRevision === undefined) return undefined;
+      return undefined;
+    };
+    const guardedCacheWarmScopeFor = (
+      destination: Destination,
+      credentialRevision: string | number,
+    ): CacheWarmScope | undefined => {
+      if (!guardedHandleScope) return undefined;
+      const candidateBinding = binding(destination);
       return {
         tenantId: guardedHandleScope.tenantId,
         principalId: guardedHandleScope.principalId,
@@ -406,6 +422,18 @@ export function createPostgresOwnedChatHandler(
         pathRevision: candidateBinding.path,
         routeRevision: scope.snapshot.version,
       };
+    };
+    const recordGuardedWarmIfCurrent = (pending: {
+      readonly scope: CacheWarmScope;
+      readonly destination: Destination;
+      readonly credentialRevision: string | number;
+    }): boolean => {
+      if (trustedCredentialRevision(pending.destination) !== pending.credentialRevision) {
+        invalidateGuardedCacheWarm();
+        return false;
+      }
+      cacheWarm.record(pending.scope);
+      return true;
     };
     const approval = scope.snapshot.approval;
     const request = bounded.request;
@@ -475,7 +503,9 @@ export function createPostgresOwnedChatHandler(
       for (const destination of selected) {
         if (destination.entry.currency !== 'USD' || destination.entry.validUntil <= reservationNow)
           continue;
-        const scope = guardedCacheWarmScopeFor(destination);
+        const credentialRevision = trustedCredentialRevision(destination);
+        if (credentialRevision === undefined) continue;
+        const scope = guardedCacheWarmScopeFor(destination, credentialRevision);
         if (!scope) continue;
         if (cacheWarm.lookup(scope, { refresh: false })) {
           guardedPreferredCandidateId = destination.candidate.id;
@@ -597,6 +627,12 @@ export function createPostgresOwnedChatHandler(
             await guard.recheck(id, binding(destination));
             if (cancellation.aborted) throw new OwnedRuntimeUnavailable();
             guard.contact(id);
+          }
+          if (guardedHandleScope) {
+            const credentialRevision = trustedCredentialRevision(destination);
+            if (credentialRevision === undefined)
+              dispatchedCredentialRevisions.delete(destination.candidate.id);
+            else dispatchedCredentialRevisions.set(destination.candidate.id, credentialRevision);
           }
           contacted = true;
           const combined = init?.signal
@@ -1113,9 +1149,41 @@ export function createPostgresOwnedChatHandler(
           : undefined;
       if (result.status === 'invoked') {
         const destination = successfulDestination;
-        const warmScope = destination ? guardedCacheWarmScopeFor(destination) : undefined;
-        if (warmScope) pendingGuardedWarm = warmScope;
-        else invalidateGuardedCacheWarm();
+        const dispatchRevision = destination
+          ? dispatchedCredentialRevisions.get(destination.candidate.id)
+          : undefined;
+        const warmScope =
+          destination !== undefined && dispatchRevision !== undefined
+            ? guardedCacheWarmScopeFor(destination, dispatchRevision)
+            : undefined;
+        const pending =
+          destination !== undefined && dispatchRevision !== undefined && warmScope !== undefined
+            ? { scope: warmScope, destination, credentialRevision: dispatchRevision }
+            : undefined;
+        if (input.onFrame !== undefined) {
+          if (
+            finalFrames !== undefined &&
+            pending !== undefined &&
+            input.onStreamAffinityDelivery
+          ) {
+            deferredGuardedWarm = true;
+            input.onStreamAffinityDelivery((delivered) => {
+              if (
+                delivered &&
+                deferredGuardedCompletionReady &&
+                recordGuardedWarmIfCurrent(pending)
+              )
+                return;
+              invalidateGuardedCacheWarm();
+            });
+          } else {
+            invalidateGuardedCacheWarm();
+          }
+        } else if (pending !== undefined) {
+          pendingGuardedWarm = pending;
+        } else {
+          invalidateGuardedCacheWarm();
+        }
       } else {
         invalidateGuardedCacheWarm();
       }
@@ -1127,9 +1195,14 @@ export function createPostgresOwnedChatHandler(
         if (!completion) await complete();
         completed = true;
       } finally {
-        if (completed && pendingGuardedWarm) cacheWarm.record(pendingGuardedWarm);
-        else if (guardedHandleScope && (!completed || !guardedCacheWarmInvalidated))
+        if (deferredGuardedWarm) {
+          deferredGuardedCompletionReady = completed;
+          if (!completed) invalidateGuardedCacheWarm();
+        } else if (completed && pendingGuardedWarm) {
+          recordGuardedWarmIfCurrent(pendingGuardedWarm);
+        } else if (guardedHandleScope && (!completed || !guardedCacheWarmInvalidated)) {
           invalidateGuardedCacheWarm();
+        }
       }
     }
   }
@@ -1186,12 +1259,24 @@ export function createPostgresOwnedChatHandler(
         ports: { writeAudit: audit.append },
       },
       async ({ signal, onFrame }) => {
+        let streamIdentity: StreamChunkIdentity | undefined;
+        let settleStreamAffinity: ((delivered: boolean) => void) | undefined;
+        const trackedOnFrame = async (
+          frame: string,
+          identity: StreamChunkIdentity,
+        ): Promise<void> => {
+          streamIdentity = identity;
+          await onFrame(frame, identity);
+        };
         const result = await invokeOwned({
           ...input,
           signal,
-          onFrame,
+          onFrame: trackedOnFrame,
           onStreamComplete: () => {
             upstreamCompleted = true;
+          },
+          onStreamAffinityDelivery: (settle) => {
+            settleStreamAffinity = settle;
           },
         }).catch(async (error: unknown) => {
           if (!(error instanceof GuardrailRejected)) throw error;
@@ -1210,8 +1295,22 @@ export function createPostgresOwnedChatHandler(
           throw error;
         });
         if (result.status !== 'invoked') return result;
-        if (!result.finalFrames) throw new OwnedRuntimeUnavailable();
-        return { status: 'invoked', finalFrames: result.finalFrames };
+        if (!result.finalFrames) {
+          settleStreamAffinity?.(false);
+          throw new OwnedRuntimeUnavailable();
+        }
+        try {
+          for (const frame of result.finalFrames)
+            await onFrame(
+              frame,
+              streamIdentity ?? { id: 'stream', created: 0, model: input.request.model },
+            );
+          settleStreamAffinity?.(true);
+        } catch (error) {
+          settleStreamAffinity?.(false);
+          throw error;
+        }
+        return { status: 'invoked', finalFrames: [] };
       },
     );
   };

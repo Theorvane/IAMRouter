@@ -2962,6 +2962,16 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
           if (!account) continue;
           const scope = scopeFor(model, account);
           if (!scope) continue;
+          if (handleScope) {
+            if (!cacheWarm.lookup(scope, { refresh: false })) continue;
+            let quotaAvailable = cacheWarmQuotaByAccountId.get(account.id);
+            if (quotaAvailable === undefined) {
+              quotaAvailable = await cacheWarmQuotaAvailable(account);
+              cacheWarmQuotaByAccountId.set(account.id, quotaAvailable);
+            }
+            if (quotaAvailable) warmByModelId.set(model.id, true);
+            continue;
+          }
           let quotaAvailable = cacheWarmQuotaByAccountId.get(account.id);
           if (quotaAvailable === undefined) {
             quotaAvailable = await cacheWarmQuotaAvailable(account);
@@ -4083,10 +4093,17 @@ export function createSelfServiceRuntime(ports: SelfServiceRuntimePorts) {
         completed = true;
       } finally {
         try {
-          if (completed && pendingCacheWarm) cacheWarm.record(pendingCacheWarm);
-          else if (handleScope && (!completed || !cacheWarmInvalidated)) invalidateCacheWarm();
-          if (completed && pendingGuardedWarm) cacheWarm.record(pendingGuardedWarm);
-          else if (guardedHandleScope && (!completed || !guardedCacheWarmInvalidated))
+          const affinityAllowed =
+            completed &&
+            (pendingCacheWarm !== undefined || pendingGuardedWarm !== undefined) &&
+            !input.signal.aborted &&
+            !signal.aborted &&
+            !deadlineExpired();
+          if (affinityAllowed && pendingCacheWarm) cacheWarm.record(pendingCacheWarm);
+          else if (handleScope && (!affinityAllowed || !cacheWarmInvalidated))
+            invalidateCacheWarm();
+          if (affinityAllowed && pendingGuardedWarm) cacheWarm.record(pendingGuardedWarm);
+          else if (guardedHandleScope && (!affinityAllowed || !guardedCacheWarmInvalidated))
             invalidateGuardedCacheWarm();
         } finally {
           const count = (active.get(principal.id) ?? 1) - 1;
