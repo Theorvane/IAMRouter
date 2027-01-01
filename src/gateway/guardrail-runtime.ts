@@ -150,11 +150,16 @@ export function createGuardrailRequest(
     failure ??= new GuardrailRejected(status);
     throw failure;
   }
-  function target(binding: GuardrailBinding): GuardrailEgressProviderCandidate {
+  function target(
+    binding: GuardrailBinding,
+    observed?: { credentialRevision: string | number | null },
+  ): GuardrailEgressProviderCandidate {
     const details = port?.bindingDetails?.(binding);
+    const credentialRevision = binding.credentialRevision ?? details?.credentialRevision ?? null;
+    if (observed) observed.credentialRevision = credentialRevision;
     const retentionTarget: RetentionTarget = {
       ...binding,
-      credentialRevision: binding.credentialRevision ?? details?.credentialRevision ?? 'unverified',
+      credentialRevision: credentialRevision ?? 'unverified',
       region: details?.region ?? 'unspecified',
       tierOrPlan: details?.tierOrPlan ?? 'unspecified',
       modelVersion: details?.modelVersion ?? null,
@@ -217,9 +222,13 @@ export function createGuardrailRequest(
       return entry;
     });
   }
-  async function recheck(attemptId: string, binding: GuardrailBinding) {
+  async function recheck(
+    attemptId: string,
+    binding: GuardrailBinding,
+  ): Promise<{ readonly credentialRevision: string | number | null }> {
     if (failure) throw failure;
-    const candidate = target(binding);
+    const observed = { credentialRevision: null as string | number | null };
+    const candidate = target(binding, observed);
     const admitted = pinned.get(attemptId);
     if (!admitted || JSON.stringify(candidate.retentionTarget) !== admitted.target)
       return reject(403);
@@ -235,6 +244,7 @@ export function createGuardrailRequest(
       return reject(403);
     strict ||= result.basePolicy.effectiveZdrRequired;
     if (policy.effectiveZdrRequired) strictAccounts.add(binding.accountId);
+    return observed;
   }
   async function transaction<T>(
     connection: MigrationConnection,

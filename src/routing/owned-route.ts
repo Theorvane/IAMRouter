@@ -67,6 +67,8 @@ export interface OwnedCandidate {
   readonly fallbackTier?: number;
   /** Deterministic self-service selection rank within an equal (priority, tier) group. */
   readonly selectionRank?: number;
+  /** Optional equal-evidence group rank used only for final-order planning; never exposed as evidence. */
+  readonly planningSelectionRank?: number;
   /** Optional request-scoped cache-warm signal; only breaks equal-priority/tier ties. */
   readonly cacheWarm?: boolean | undefined;
   /** Optional cooldown/circuit state key (defaults to candidate id). */
@@ -121,6 +123,8 @@ export type OwnedAuditEvent =
 export interface OwnedRouteInput<T> extends AuditAttribution {
   /** Lane E input only. Never expose it to strategies, audit or traces. */
   readonly sessionDigest?: string;
+  /** Final-order only tie-break hint from a runtime lookup; never attached to candidate rows. */
+  readonly preferredCandidateId?: string;
   readonly skipUnverifiedJev?: boolean;
   readonly requestId: string;
   readonly routeVersion: string;
@@ -187,6 +191,16 @@ export type OwnedRouteResult<T> =
       readonly reason: 'reservation-reconciliation';
       readonly possiblyBilled: boolean;
     };
+
+function sameOwnedEvidence(left: OwnedCandidate, right: OwnedCandidate): boolean {
+  return (
+    left.priority === right.priority &&
+    (left.fallbackTier ?? 2) === (right.fallbackTier ?? 2) &&
+    (left.planningSelectionRank ?? left.selectionRank) ===
+      (right.planningSelectionRank ?? right.selectionRank) &&
+    (left.cacheWarm === true) === (right.cacheWarm === true)
+  );
+}
 
 /** Opt-in core only: existing persisted route kinds and gateway wiring are unchanged. */
 export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<OwnedRouteResult<T>> {
@@ -287,6 +301,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
     if (modelAndFinalIds.has(candidate.id) && transportPermitted && validRegistrationBinding) {
       authorizedIds.add(candidate.id);
     }
+    const planningSelectionRank = candidate.planningSelectionRank ?? candidate.selectionRank;
     plannedInputs.push({
       id: candidate.id,
       stage: candidate.priority,
@@ -296,7 +311,7 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       ...(candidate.providerSlug === undefined ? {} : { providerSlug: candidate.providerSlug }),
       ...(candidate.weight === undefined ? {} : { weight: candidate.weight }),
       ...(candidate.fallbackTier === undefined ? {} : { fallbackTier: candidate.fallbackTier }),
-      ...(candidate.selectionRank === undefined ? {} : { selectionRank: candidate.selectionRank }),
+      ...(planningSelectionRank === undefined ? {} : { selectionRank: planningSelectionRank }),
       ...(candidate.description === undefined ? {} : { description: candidate.description }),
       capabilityEligible: candidate.capabilityEligible === true,
       healthy: candidate.healthy === true,
@@ -559,6 +574,31 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
       };
     }
 
+    const explicitStrategy =
+      input.strategy !== undefined &&
+      input.strategy.id !== 'administrator-priority' &&
+      input.strategy.id !== 'jev-research';
+    const jevChoice =
+      normalizedStrategy === 'jev' &&
+      jevDecision?.outcome === 'selected' &&
+      jevDecision.choice !== null &&
+      jevDecision.choice !== undefined
+        ? jevDecision.choice
+        : undefined;
+    const validJevWinner =
+      jevChoice !== undefined && eligible.some((candidate) => candidate.id === jevChoice);
+    const preferredStrategyEligible =
+      !explicitStrategy &&
+      chosen === undefined &&
+      !validJevWinner &&
+      (normalizedStrategy === 'priority' ||
+        (normalizedStrategy === 'jev' && jevFallbackStrategy === 'priority'));
+    const preferredCandidateId =
+      preferredStrategyEligible &&
+      input.preferredCandidateId !== undefined &&
+      eligible.some((candidate) => candidate.id === input.preferredCandidateId)
+        ? input.preferredCandidateId
+        : undefined;
     if (normalizedStrategy === 'jev' || input.routeStrategy !== undefined) {
       finalPlan = planRoute({
         candidates: admitted
@@ -570,12 +610,29 @@ export async function invokeOwnedRoute<T>(input: OwnedRouteInput<T>): Promise<Ow
         jevFallbackStrategy,
         ...(input.accountDiversity === true ? { accountDiversity: true } : {}),
         targetStates: targetStateSnapshot,
+        ...(preferredCandidateId === undefined ? {} : { preferredCandidateId }),
         maxAttempts,
         now: nowFn(),
         ...(input.random ? { random: input.random } : {}),
       });
     } else {
-      const selected = eligible.find((candidate) => candidate.id === chosen) ?? eligible[0];
+      const leader = eligible[0];
+      let selected =
+        chosen !== undefined
+          ? (eligible.find((candidate) => candidate.id === chosen) ?? leader)
+          : leader;
+      if (chosen === undefined && preferredCandidateId !== undefined && leader !== undefined) {
+        const preferredIndex = eligible.findIndex(
+          (candidate) => candidate.id === preferredCandidateId,
+        );
+        if (
+          preferredIndex >= 0 &&
+          eligible
+            .slice(0, preferredIndex + 1)
+            .every((candidate) => sameOwnedEvidence(candidate, leader))
+        )
+          selected = eligible[preferredIndex];
+      }
       if (!selected) throw new Error('Empty admitted candidate set');
       const orderedOwned = [selected, ...eligible.filter((c) => c.id !== selected.id)].slice(
         0,
