@@ -273,6 +273,70 @@ test('preferredCandidateId never overrides stronger evidence, tier, stage, weigh
   );
 });
 
+test('preferredCandidateId cannot jump over unranked peers when selectionRank is partially present', () => {
+  const candidates = [
+    candidate('a-unranked', { providerId: 'account-a' }),
+    candidate('b-rank-zero', { providerId: 'account-b', selectionRank: 0 }),
+    candidate('z-ranked-preferred', { providerId: 'account-c', selectionRank: 1 }),
+  ];
+  const baseInput = {
+    candidates,
+    authorizedIds: new Set(candidates.map((entry) => entry.id)),
+    maxAttempts: 2,
+    now: 1000,
+  };
+  const priorityInput: PlanRouteInput = { ...baseInput, strategy: 'priority' };
+  const jevFallbackInput: PlanRouteInput = {
+    ...baseInput,
+    strategy: 'jev',
+    jevDecision: {
+      outcome: 'low-confidence',
+      choice: null,
+      fallbackStrategy: 'priority',
+    },
+  };
+  const inputs: Array<{ readonly label: string; readonly input: PlanRouteInput }> = [
+    { label: 'priority without diversity', input: priorityInput },
+    {
+      label: 'priority with diversity',
+      input: { ...priorityInput, accountDiversity: true },
+    },
+    { label: 'Jev priority fallback without diversity', input: jevFallbackInput },
+    {
+      label: 'Jev priority fallback with diversity',
+      input: { ...jevFallbackInput, accountDiversity: true },
+    },
+  ];
+  for (const { label, input } of inputs) {
+    const baseline = planRoute(input);
+    assert.deepEqual(
+      attemptIds(baseline),
+      ['a-unranked', 'b-rank-zero'],
+      `${label}: baseline keeps the rank-0 peer ahead`,
+    );
+    assert.ok(
+      baseline.excluded.some(
+        (entry) => entry.candidateId === 'z-ranked-preferred' && entry.reason === 'attempt-limit',
+      ),
+      `${label}: baseline trims the preferred third row`,
+    );
+    const hinted = planRoute({ ...input, preferredCandidateId: 'z-ranked-preferred' });
+    assert.deepEqual(
+      attemptIds(hinted),
+      ['a-unranked', 'b-rank-zero'],
+      `${label}: preferred row cannot jump over the unranked peer or displace rank 0`,
+    );
+    assert.equal(
+      hinted.excluded.some(
+        (entry) => entry.candidateId === 'b-rank-zero' && entry.reason === 'attempt-limit',
+      ),
+      false,
+      `${label}: rank-0 peer is not dropped by attempt trimming`,
+    );
+    assert.deepEqual(hinted, baseline, `${label}: partial selectionRank is not an equal peer`);
+  }
+});
+
 test('preferredCandidateId never promotes blocked, disabled, denied or otherwise ineligible candidates', () => {
   const eligible = candidate('a-eligible');
   const authorizedIds = new Set(['a-eligible', 'z-preferred']);

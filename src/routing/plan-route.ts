@@ -217,21 +217,36 @@ function compareCandidate(a: PlannedCandidate, b: PlannedCandidate): number {
   return compareCandidateRank(a, b) || compareId(a.id, b.id);
 }
 
+function sameCandidateEvidence(a: PlannedCandidate, b: PlannedCandidate): boolean {
+  return (
+    a.stage === b.stage &&
+    (a.fallbackTier ?? 2) === (b.fallbackTier ?? 2) &&
+    a.selectionRank === b.selectionRank &&
+    cacheWarmPreferred(a) === cacheWarmPreferred(b)
+  );
+}
+
 function promotePreferredPeer<T extends PlannedCandidate>(
   ordered: readonly T[],
   preferredId: string | undefined,
 ): T[] {
   if (preferredId === undefined || ordered.length < 2) return [...ordered];
-  const preferred = ordered.find((candidate) => candidate.id === preferredId);
+  const preferredIndex = ordered.findIndex((candidate) => candidate.id === preferredId);
+  if (preferredIndex < 0) return [...ordered];
+  const preferred = ordered[preferredIndex];
   if (!preferred) return [...ordered];
-  const groupStart = ordered.findIndex(
-    (candidate) => compareCandidateRank(candidate, preferred) === 0,
-  );
-  if (groupStart < 0 || ordered[groupStart] === preferred) return [...ordered];
+  let groupStart = preferredIndex;
+  while (groupStart > 0) {
+    const previous = ordered[groupStart - 1];
+    if (!previous || !sameCandidateEvidence(previous, preferred)) break;
+    groupStart--;
+  }
+  if (groupStart === preferredIndex) return [...ordered];
   return [
     ...ordered.slice(0, groupStart),
     preferred,
-    ...ordered.slice(groupStart).filter((candidate) => candidate !== preferred),
+    ...ordered.slice(groupStart, preferredIndex),
+    ...ordered.slice(preferredIndex + 1),
   ];
 }
 
@@ -466,24 +481,26 @@ export function planRoute<T extends PlannedCandidate>(
     if (jevWinner) {
       finalOrdered = diversifyExecutionOrder(accepted, jevWinner);
     } else {
-      const baseline = diversifyExecutionOrder(accepted);
       const preferred =
         preferredTieBreakAllowed && input.preferredCandidateId !== undefined
           ? accepted.find((candidate) => candidate.id === input.preferredCandidateId)
           : undefined;
-      const tierLeader =
-        preferred === undefined
-          ? undefined
-          : accepted.find(
-              (candidate) => (candidate.fallbackTier ?? 2) === (preferred.fallbackTier ?? 2),
-            );
-      finalOrdered =
-        preferred &&
-        tierLeader &&
-        preferred.stage === tierLeader.stage &&
-        compareCandidateRank(preferred, tierLeader) === 0
-          ? diversifyExecutionOrder(accepted, undefined, preferred)
-          : baseline;
+      let seed: T | undefined;
+      if (preferred !== undefined) {
+        const tier = preferred.fallbackTier ?? 2;
+        const tierGroup = accepted.filter((candidate) => (candidate.fallbackTier ?? 2) === tier);
+        const tierLeader = tierGroup[0];
+        const preferredTierIndex = tierGroup.indexOf(preferred);
+        if (
+          tierLeader !== undefined &&
+          preferredTierIndex >= 0 &&
+          tierGroup
+            .slice(0, preferredTierIndex + 1)
+            .every((candidate) => sameCandidateEvidence(candidate, tierLeader))
+        )
+          seed = preferred;
+      }
+      finalOrdered = diversifyExecutionOrder(accepted, undefined, seed);
     }
   } else if (
     normalizedStrategy === 'jev' &&
