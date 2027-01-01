@@ -1,5 +1,11 @@
 # OpenRouter external-client compatibility
 
+## Opt-in privacy controls (#1322 / THE-300 Lane C2)
+
+With the optional server `guardrailEgress` port enabled, both `/v1/chat/completions` and `/api/v1/chat/completions` accept the narrow `"provider": {"zdr": true}` control on supported owned requests, including streams. The separate enabled embedding executor accepts the same boolean control. False cannot relax a policy lock. Other provider keys and non-booleans fail validation. This grants no provider override. Unsupported legacy transports fail closed when guarded. The absent or disabled port preserves prior request validation and performs no guardrail queries.
+
+Strict ZDR rejects unverified destinations, remote Jev and explicit external cache operations including `google_cache` and `cached_content`. Errors retain the existing format for each base. A validated nonempty `X-Session-Id` is consumed locally, scoped with HMAC and stripped from native requests. Body `session_id` retains its independent compatibility rules. There is no sticky routing yet. Lane D owns the console and Lane E owns affinity. No migrations or DDL activation accompany this [contract](../contracts/guardrail-egress.md).
+
 ## Vision evidence (#1309 / THE-289)
 
 [Self-service discovery](../contracts/self-service-models.md) limits rich catalog joins to Ollama and checks reviewed image support before selection and each send. The existing inline image format and unsupported-request response remain unchanged. This adds no client routes, fields, streaming or tool behavior. IAM, limits, audit, usage and retired OpenRouter execution controls remain unchanged.

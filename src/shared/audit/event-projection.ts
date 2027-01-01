@@ -489,6 +489,18 @@ function validateSelectionOptionsContext(
     throw new InvalidGatewayAuditEvent();
   if (
     source.strategy !== 'jev-research' ||
+    (typeof source.jevFailureStage === 'string' &&
+      [
+        'config-read',
+        'client-missing',
+        'endpoint',
+        'state',
+        'shortlist',
+        'target-resolution',
+        'credential-snapshot',
+        'credential-read',
+        'request-setup',
+      ].includes(source.jevFailureStage)) ||
     (selectionOptions.selectedIndex !== null &&
       (fallbackReason !== undefined ||
         Object.hasOwn(source, 'jevFailureStage') ||
@@ -497,11 +509,15 @@ function validateSelectionOptionsContext(
     throw new InvalidGatewayAuditEvent();
   const optionIds = selectionOptions.optionIds;
   const optionCount = Array.isArray(optionIds) ? optionIds.length : -1;
-  if (
-    Object.hasOwn(source, 'shortlist') &&
-    ownedShortlist(source.shortlist).shortlistedCount !== optionCount
-  )
-    throw new InvalidGatewayAuditEvent();
+  if (Object.hasOwn(source, 'shortlist')) {
+    const shortlist = ownedShortlist(source.shortlist);
+    if (
+      shortlist.shortlistedCount !== optionCount ||
+      (Object.hasOwn(source, 'jevCandidateCount') &&
+        count(shortlist.eligibleCount) > count(source.jevCandidateCount))
+    )
+      throw new InvalidGatewayAuditEvent();
+  }
   if (Object.hasOwn(source, 'shortlistCount')) {
     const shortlistCount = optionalShortlistCount(source.shortlistCount);
     if (shortlistCount !== undefined && shortlistCount !== optionCount)

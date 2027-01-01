@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 export const CACHE_WARM_MAX_ENTRIES = 4096;
 export const CACHE_WARM_IDLE_TTL_MS = 5 * 60_000;
 const CACHE_WARM_SECRET_BYTES = 32;
-export type CacheWarmHandleKind = 'session' | 'google-cache';
+export type CacheWarmHandleKind = 'session' | 'google-cache' | 'guarded-session';
 
 /** Tenant/principal scope plus the explicit opaque client handle; never stores raw values. */
 export interface CacheWarmHandleScope {
@@ -22,6 +22,8 @@ export interface CacheWarmScope extends CacheWarmHandleScope {
   readonly providerKind?: string;
   readonly credentialRevision?: string | number | null;
   readonly accountRevision?: string | number | null;
+  readonly pathRevision?: string | number | null;
+  readonly routeRevision?: string | number | null;
 }
 
 export interface CacheWarmStoreOptions {
@@ -69,6 +71,8 @@ interface ValidatedScope extends ValidatedHandleScope {
   readonly providerKind: string;
   readonly credentialRevision: string | number | null;
   readonly accountRevision: string | number | null;
+  readonly pathRevision: string | number | null;
+  readonly routeRevision: string | number | null;
 }
 
 function invalidScope(): never {
@@ -88,48 +92,72 @@ function requiredString(value: unknown): string {
 
 function validateHandleKind(value: unknown): CacheWarmHandleKind {
   if (value === undefined) return 'session';
-  if (value !== 'session' && value !== 'google-cache') invalidScope();
+  if (value !== 'session' && value !== 'google-cache' && value !== 'guarded-session')
+    invalidScope();
   return value;
 }
 
 function validateHandleScope(value: unknown): ValidatedHandleScope {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) invalidScope();
   const raw = value as Record<string, unknown>;
-  return {
+  const scope: ValidatedHandleScope = {
     tenantId: optionalString(raw.tenantId),
     principalId: requiredString(raw.principalId),
     handle: requiredString(raw.handle),
     handleKind: validateHandleKind(raw.handleKind),
   };
+  if (
+    scope.handleKind === 'guarded-session' &&
+    (scope.tenantId.length === 0 || scope.principalId.length === 0 || scope.handle.length === 0)
+  )
+    invalidScope();
+  return scope;
+}
+
+function validateRevision(value: unknown): string | number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  invalidScope();
+}
+
+function revisionFresh(value: string | number | null): boolean {
+  return typeof value === 'number'
+    ? Number.isFinite(value)
+    : typeof value === 'string' && value.length > 0;
 }
 
 function validateScope(value: unknown): ValidatedScope {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) invalidScope();
   const raw = value as Record<string, unknown>;
-  const credential = raw.credentialRevision;
-  const accountRevision = raw.accountRevision;
-  for (const revision of [credential, accountRevision])
-    if (
-      revision !== undefined &&
-      revision !== null &&
-      typeof revision !== 'string' &&
-      !(typeof revision === 'number' && Number.isFinite(revision))
-    )
-      invalidScope();
-  return {
-    ...validateHandleScope(raw),
+  const handleScope = validateHandleScope(raw);
+  const guarded = handleScope.handleKind === 'guarded-session';
+  const validated: ValidatedScope = {
+    ...handleScope,
     origin: requiredString(raw.origin),
     accountId: requiredString(raw.accountId),
     modelId: requiredString(raw.modelId),
     candidateId: optionalString(raw.candidateId),
     providerKind: optionalString(raw.providerKind),
-    credentialRevision:
-      credential === undefined || credential === null ? null : (credential as string | number),
-    accountRevision:
-      accountRevision === undefined || accountRevision === null
-        ? null
-        : (accountRevision as string | number),
+    credentialRevision: validateRevision(raw.credentialRevision),
+    accountRevision: validateRevision(raw.accountRevision),
+    pathRevision: guarded ? validateRevision(raw.pathRevision) : null,
+    routeRevision: guarded ? validateRevision(raw.routeRevision) : null,
   };
+  if (
+    guarded &&
+    (validated.origin.length === 0 ||
+      validated.accountId.length === 0 ||
+      validated.modelId.length === 0 ||
+      validated.candidateId.length === 0 ||
+      validated.providerKind.length === 0 ||
+      !revisionFresh(validated.credentialRevision) ||
+      !revisionFresh(validated.accountRevision) ||
+      (validated.pathRevision !== null && !revisionFresh(validated.pathRevision)) ||
+      (validated.routeRevision !== null && !revisionFresh(validated.routeRevision)))
+  )
+    invalidScope();
+  return validated;
 }
 
 function hmac(secret: Uint8Array, parts: readonly unknown[]): string {
@@ -150,24 +178,23 @@ function entryKeyFor(secret: Uint8Array, handleKey: string, scope: ValidatedScop
   return hmac(secret, ['cache-warm:v1:entry', handleKey, scope.candidateId]);
 }
 
+function revisionPart(value: string | number | null): readonly [string, string] | null {
+  return value === null ? null : [typeof value, String(value)];
+}
+
 function fingerprintFor(secret: Uint8Array, scope: ValidatedScope): string {
-  const credential =
-    scope.credentialRevision === null
-      ? null
-      : [typeof scope.credentialRevision, String(scope.credentialRevision)];
-  const accountRevision =
-    scope.accountRevision === null
-      ? null
-      : [typeof scope.accountRevision, String(scope.accountRevision)];
-  return hmac(secret, [
+  const parts: unknown[] = [
     'cache-warm:v1:binding',
     scope.origin,
     scope.accountId,
     scope.modelId,
     scope.providerKind,
-    credential,
-    accountRevision,
-  ]);
+    revisionPart(scope.credentialRevision),
+    revisionPart(scope.accountRevision),
+  ];
+  if (scope.handleKind === 'guarded-session')
+    parts.push(revisionPart(scope.pathRevision), revisionPart(scope.routeRevision));
+  return hmac(secret, parts);
 }
 
 /** Optional same-tier tie-break signal; never overrides a failed/disabled/ineligible candidate. */
@@ -221,7 +248,7 @@ export function createCacheWarmStore(options: CacheWarmStoreOptions = {}): Cache
         entries.delete(key);
         return false;
       }
-      if (options?.refresh === false) return true;
+      if (validated.handleKind === 'guarded-session' || options?.refresh === false) return true;
       entries.delete(key);
       entries.set(key, {
         key,

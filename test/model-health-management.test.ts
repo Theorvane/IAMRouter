@@ -108,6 +108,7 @@ async function fixture(options: { readonly health?: boolean } = {}) {
   async function session(
     runtimeOverride?: ReturnType<typeof runtimeFor>,
     modelsOverride?: typeof models,
+    guardrailEgress?: BuiltinManagementPorts['guardrailEgress'],
   ) {
     const activeRuntime = runtimeOverride ?? runtime;
     const activeModels = modelsOverride ?? models;
@@ -118,6 +119,7 @@ async function fixture(options: { readonly health?: boolean } = {}) {
       now: () => clock,
       providerAccounts: f.accounts,
       selfService: { models: activeModels, runtime: activeRuntime },
+      ...(guardrailEgress ? { guardrailEgress } : {}),
     });
     const headers: Record<string, string> = {
       host: 'management.example.com',
@@ -577,7 +579,7 @@ test('probe endpoint enforces CSRF/origin/strict confirmation, captures upstream
     assert.equal(body.outcome.status, 'ok');
     assert.equal(body.outcome.cooldownUntilMs, null);
     assert.equal(f.upstream.calls.length, 1);
-    const sent = JSON.parse(f.upstream.calls[0]!.body) as {
+    const sent = JSON.parse(f.upstream.calls[0]?.body ?? '') as {
       model: string;
       max_tokens: number;
       messages: { role: string; content: string }[];
@@ -585,7 +587,7 @@ test('probe endpoint enforces CSRF/origin/strict confirmation, captures upstream
     assert.equal(sent.model, 'gpt-4o-upstream-m1');
     assert.equal(sent.max_tokens, 1);
     assert.deepEqual(sent.messages, [{ role: 'user', content: 'ping' }]);
-    assert.equal(f.upstream.calls[0]!.servername, 'api.cerebras.ai');
+    assert.equal(f.upstream.calls[0]?.servername, 'api.cerebras.ai');
     const exported = JSON.stringify(body);
     assert.ok(!exported.includes('synthetic-provider-secret'));
     assert.ok(!exported.includes('api.example.com'));
@@ -1156,6 +1158,31 @@ test('probe maps local quota exhaustion to 429 without health writes while upstr
       [],
     );
     assert.deepEqual(upstreamEvents.rows[0], { status: 'rate_limited', reason_code: 'http_429' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('manual probes inherit management-only strict ZDR before provider contact', async () => {
+  const f = await fixture();
+  try {
+    const model = await createModel(f, 'm1');
+    const s = await f.session(undefined, undefined, {
+      orgId: 'org',
+      policyStore: {
+        loadScopes: async () => [
+          { scopeKind: 'org', scopeId: 'org', version: 1, generation: 1, requireZdr: true },
+        ],
+      },
+      evidenceStore: { loadAttestations: async () => [] },
+    });
+    const response = await s.post('/management/v1/registered-models/probe', {
+      id: 'm1',
+      expectedRevision: model.revision,
+      confirmBillingRisk: true,
+    });
+    assert.equal(response.status, 403);
+    assert.equal(f.upstream.calls.length, 0);
   } finally {
     await f.close();
   }
