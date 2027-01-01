@@ -2,7 +2,7 @@
 
 ## Issue and problem
 
-- Issue: Part of #1322 (THE-300 Lane D Part 1). Plan: [docs/plans/the-300-routing-guardrails.md](the-300-routing-guardrails.md). Branch: `feat/the-300-routing-guardrails-panel`; base: GitHub `main` at `63b0800d050621c71b7286e4dcd59e7c9f303e8b`. Owner directives `aaffb6c8` and `3823c76d` (2027-01-01): development only, no live deploy, migration, flag, database, provider call, secret read or LXC access.
+- Issue: Refs #1322 (THE-300 Lane D Part 1); `#1322` tracks Lane C and this standalone panel core is Lane D follow-up work. Plan: [docs/plans/the-300-routing-guardrails.md](the-300-routing-guardrails.md). Branch: `feat/the-300-routing-guardrails-panel`; base: GitHub `main` at `63b0800d050621c71b7286e4dcd59e7c9f303e8b`. Owner directives `aaffb6c8` and `3823c76d` (2027-01-01): development only, no live deploy, migration, flag, database, provider call, secret read or LXC access.
 - Problem and affected users: administrators need a browser UI for the Lane A scoped guardrail policy contract, but `/management.js` is already close to its `1,048,576` byte ceiling (`1,047,271` bytes at base) and Lane D must not collide with open PRs #1330, #1331, #1332 or #1333. Adding guardrail UI and bilingual copy directly to the main management bundle would consume the remaining byte budget and grow an overlapping existing file.
 - Current behavior and evidence: `src/policy/guardrail-policy.ts` and `contracts/guardrail-policy.md` define five scope kinds, nullable allow/deny lists with deny precedence, explicit nullable caps, alert threshold default `80`, strict opt-in ZDR with six default-unverified provider kinds, router-only `X-Session-Id` affinity and UTC calendar windows. No management panel exists, no HTTP route is wired and no persistence writer is active.
 
@@ -28,8 +28,8 @@
 
 - Proposed flow and affected components:
   - `src/management/routing-guardrails.ts`: pure module-level helpers validate drafts, normalize server records, serialize the PUT body, evaluate allow/deny precedence and compute UTC windows; `mountRoutingGuardrailsPanel(env)` owns state, draft, controls, epoch/pending request lifecycle and safe DOM rendering. `env` supplies root, document, same-origin `request`, permissions (`routingRead`, `routingWrite`), optional locale/i18n and optional clock. The host adds CSRF/origin markers in Part 2, matching existing management panel boundaries.
-  - Serialized asset: esbuild classic IIFE build (`format: 'iife'`, `globalName: 'IAMRouterGuardrails'`, `minify: true`, `charset: 'utf8'`, target `es2022`) measures **31,017 bytes**, below the **32,768 byte** standalone target. The readable TypeScript source is 60,810 bytes and type-stripped unminified ESM is 49,550 bytes; Part 2 must serve the bounded minified build, not the unminified source.
-  - `test/management-guardrails-ui.test.ts`: synthetic DOM plus pure-helper tests covering copy parity, all states, insert/update concurrency and stale-counter rejection, multi-scope new/select behavior, accurate allow/deny labels and disabled inactive textareas in both locales, unknown-key fail-closed rejection, validation, malicious strings, locale switching, stale response discard, double-submit suppression, UTC windows and the 32,768 byte budget.
+  - Serialized asset: esbuild classic IIFE build (`format: 'iife'`, `globalName: 'IAMRouterGuardrails'`, `minify: true`, `charset: 'utf8'`, target `es2022`) measures **31,950 bytes**, below the **32,768 byte** standalone target. The readable TypeScript source is 62,405 bytes and type-stripped unminified ESM is 50,970 bytes; Part 2 must serve the bounded minified build, not the unminified source.
+  - `test/management-guardrails-ui.test.ts`: synthetic DOM plus pure-helper tests covering copy parity, all states, insert/update concurrency and stale-counter rejection, duplicate/second-organization insert guards, multi-scope new/select behavior, accurate allow/deny labels and disabled inactive textareas in both locales, unknown-key fail-closed rejection, validation, malicious strings, locale switching, stale response discard, double-submit suppression, UTC windows and the 32,768 byte budget.
   - `/management.js` delta: **0 bytes**; verified response body remains **1,047,271 bytes** at base and after this change.
 - Part 2 (after PR #1330 merges, strictly not in this PR):
   - Serve deferred fixed classic asset `/management-guardrails.js` from the built standalone module (content type script, same-origin only, fixed path; no arbitrary paths or query). Add `GET /management/v1/routing/guardrails` and `PUT /management/v1/routing/guardrails` handlers behind fresh-actor authorization, session CSRF and origin checks, server-side Lane A validation, CAS on `(scopeKind, scopeId, expectedVersion, expectedGeneration)` with 409 on zero-row mismatch, and audit records containing only validated identifiers and reason/counter metadata. GET returns `200 { scopes: [...] }` (or 404 when unwired feature flag is off); PUT returns `200 { scope: {...} }`, `400`, `403`, `404`, `409` or `503` as the panel handles.
@@ -45,8 +45,14 @@
 - Multi-scope navigation: readers can select/inspect all existing rows with locked edit/save controls; writers get an explicit `New scope` action producing an editable draft with `expected: null` even after inserts, and can switch back to existing rows with their own saved version/generation.
 - Unknown policy fields: unexpected scope keys such as `allowedModles` are rejected fail-closed on GET and PUT before any policy is displayed; pure normalization no longer strips unknown keys.
 - Unconfirmed failure copy: PUT unreadable JSON, malformed/stale/unknown-key response, 503/other non-ok and network failures use fixed English/Korean copy stating the save could not be confirmed and directing reload; no copy claims a write did not happen and automatic retries remain off.
-- Scope hygiene: removed the single-use save-payload wrapper by inlining it at the PUT validation site; plan header references `Part of #1322` and links this plan; follow-up commit subject stays within 72 characters.
+- Scope hygiene: removed the single-use save-payload wrapper by inlining it at the PUT validation site; added the issue reference and this plan link; follow-up commit subject stays within 72 characters. Round 2 clarifies the reference as `Refs #1322`.
 - Round 1 TDD evidence: expanded focused suite ran red at 20 tests (12 pass, 8 fail, captured in `/tmp/the300-lane-d-r1-red.log`) before module changes, then green at 20/20 tests (`/tmp/the300-lane-d-r1-green2.log`).
+
+## Round 2 review fixes (PR #1334 review 6583971088)
+
+- Insert consistency guards: a new-scope insert (`expected: null`) now rejects an already loaded `(scopeKind, scopeId)` and any second `org` before sending PUT, keeps the operator draft, and shows fixed English/Korean copy directing selection of the existing row or reload; insert PUT response validation enforces the same guard as defense in depth against race/mock responses. Valid distinct non-org inserts such as a new router while an org is loaded remain accepted.
+- Code and reference hygiene: inlined the single-use `selectExisting` helper into the picker change handler; PR body and plan header use `Refs #1322` with the Lane C scope clarification; follow-up commit subject stays within 72 characters.
+- Round 2 TDD evidence: 22 tests ran red with 20 pass and exactly the two new insert-guard regressions failing (`/tmp/the300-lane-d-r2-red.log`), then green at 22/22 (`/tmp/the300-lane-d-r2-green2.log`).
 
 ## TDD plan
 
@@ -59,7 +65,7 @@
 
 - Implementation steps: create branch from exact base; add red test and record failure; add standalone module; add plan; run focused green and checks; commit with DCO `Signed-off-by: sjungwon03 <sjungwon03@gmail.com>` and `Assisted-by: opencode (commandcode/deepseek/deepseek-v4.1-flash)`; push non-force with sjungwon03 token; open draft PR targeting `main` and report exact head/bytes/files. Do not mark ready, approve or merge.
 - Risks and rollback: Part 1 has zero runtime or schema effect; rollback is deleting the three new files and closing the draft branch. If Part 2 cannot fit the 512-byte main-bundle glue budget it uses the documented locale-split fallback before merge. Validation/size regressions are covered by the focused test and CI.
-- Verification evidence to include in the pull request: red/green logs and counts, scoped Biome, typecheck, lint, planning check, compatibility check, clean `git diff --check`, exact file list (three new files), measured standalone asset bytes (31,017), `/management.js` bytes (1,047,271), head SHA and draft PR URL.
+- Verification evidence to include in the pull request: red/green logs and counts, scoped Biome, typecheck, lint, planning check, compatibility check, clean `git diff --check`, exact file list (three new files), measured standalone asset bytes (31,950), `/management.js` bytes (1,047,271), head SHA and draft PR URL.
 
 ## Verification record
 
@@ -67,6 +73,8 @@
 - Initial green: focused test passed 16/16 tests, 0 failures.
 - Round 1 red: expanded focused suite failed 8 of 20 tests (12 pass, 8 fail, `/tmp/the300-lane-d-r1-red.log`) before review fixes.
 - Round 1 green: `node --experimental-strip-types --test --test-concurrency=1 test/management-guardrails-ui.test.ts` passed 20/20 tests, 0 failures (`/tmp/the300-lane-d-r1-green2.log`).
+- Round 2 red: 22-test focused suite failed only the two new insert-guard regressions (20 pass, 2 fail, `/tmp/the300-lane-d-r2-red.log`).
+- Round 2 green: `node --experimental-strip-types --test --test-concurrency=1 test/management-guardrails-ui.test.ts` passed 22/22 tests, 0 failures (`/tmp/the300-lane-d-r2-green2.log`).
 - `/management.js` unchanged: HTTP 200, `1,047,271` bytes; main bundle delta 0 bytes.
-- Standalone asset: built classic IIFE `IAMRouterGuardrails`, minified UTF-8, `31,017` bytes <= `32,768` bytes; readable TypeScript source `60,810` bytes; type-stripped unminified ESM `49,550` bytes.
+- Standalone asset: built classic IIFE `IAMRouterGuardrails`, minified UTF-8, `31,950` bytes <= `32,768` bytes; readable TypeScript source `62,405` bytes; type-stripped unminified ESM `50,970` bytes.
 - Final serial verification: scoped `npx biome check src/management/routing-guardrails.ts test/management-guardrails-ui.test.ts` passed with no fixes; `npm run typecheck` passed; `npm run lint` exited 0 with only existing repository warnings/infos and none in the two new TypeScript files; no `._*` AppleDouble files remained; `python3 scripts/check.py` passed; `npm run compatibility:check` passed all six pinned checks; `git diff --check` passed; full local `npm run check` was skipped because GitHub four-shard CI owns it.

@@ -44,6 +44,10 @@ const copyEn = {
     'The server returned an invalid routing guardrails response. Reload to try again.',
   unconfirmed:
     'The save could not be confirmed. The server may have applied it. Reload the latest routing guardrail scope before editing or retrying.',
+  insertDuplicateScope:
+    'A scope with this kind and ID is already loaded. Select the existing row or reload instead of inserting it again.',
+  insertSecondOrg:
+    'Only one organization scope is allowed. Select the loaded organization row or reload instead of inserting another organization.',
   saved: 'Saved. The form shows the confirmed server state.',
   saving: 'Saving...',
   actionSave: 'Save',
@@ -134,6 +138,10 @@ const copyKo: Record<RoutingGuardrailsCopyKey, string> = {
   invalidResponse: '서버가 유효하지 않은 라우팅 보호 규칙 응답을 반환했습니다. 새로고침하세요.',
   unconfirmed:
     '저장을 확인할 수 없습니다. 서버가 이미 반영했을 수 있습니다. 다시 편집하거나 재시도하기 전에 최신 라우팅 보호 규칙 범위를 새로고침하세요.',
+  insertDuplicateScope:
+    '이 종류와 ID의 범위가 이미 로드되어 있습니다. 다시 삽입하지 말고 기존 행을 선택하거나 새로고침하세요.',
+  insertSecondOrg:
+    '조직 범위는 하나만 허용됩니다. 다른 조직을 삽입하지 말고 로드된 조직 행을 선택하거나 새로고침하세요.',
   saved: '저장했습니다. 양식에 확인된 서버 상태가 표시됩니다.',
   saving: '저장 중...',
   actionSave: '저장',
@@ -811,6 +819,20 @@ export function normalizeGuardrailScope(raw: unknown): RoutingGuardrailsScope | 
   return normalized;
 }
 
+function insertGuardNotice(
+  scopes: readonly RoutingGuardrailsScope[],
+  scopeKind: RoutingGuardrailsScopeKind,
+  scopeId: string,
+): 'insertDuplicateScope' | 'insertSecondOrg' | null {
+  if (scopes.some((scope) => scope.scopeKind === scopeKind && scope.scopeId === scopeId)) {
+    return 'insertDuplicateScope';
+  }
+  if (scopeKind === 'org' && scopes.some((scope) => scope.scopeKind === 'org')) {
+    return 'insertSecondOrg';
+  }
+  return null;
+}
+
 export function evaluateGuardrailLists(
   policy: ListPolicy,
   destination: RoutingGuardrailsDestination,
@@ -976,17 +998,6 @@ export function mountRoutingGuardrailsPanel(
     return next;
   }
 
-  function selectExisting(index: number) {
-    const scope = scopes[index];
-    if (!scope) return;
-    selected = index;
-    draft = draftFromGuardrailScope(scope);
-    errorCodes = [];
-    noticeKey = canWrite() ? undefined : 'readOnly';
-    state = canWrite() ? 'ready' : 'read-only';
-    render();
-  }
-
   function startNewDraft() {
     if (stopped || saving || !canWrite() || state === 'conflict') return;
     selected = null;
@@ -1093,7 +1104,14 @@ export function mountRoutingGuardrailsPanel(
           }
           const index = Number(picker.value);
           if (!Number.isSafeInteger(index) || index < 0 || index >= scopes.length) return;
-          selectExisting(index);
+          const scope = scopes[index];
+          if (!scope) return;
+          selected = index;
+          draft = draftFromGuardrailScope(scope);
+          errorCodes = [];
+          noticeKey = canWrite() ? undefined : 'readOnly';
+          state = canWrite() ? 'ready' : 'read-only';
+          render();
         });
         scopeBlock.append(pickerLabel, picker);
       }
@@ -1415,6 +1433,17 @@ export function mountRoutingGuardrailsPanel(
       return;
     }
     const write = prepared.write;
+    if (write.expected === null) {
+      const insertConflict = insertGuardNotice(scopes, write.scopeKind, write.scopeId);
+      if (insertConflict) {
+        errorCodes = [];
+        state = 'invalid';
+        noticeKey = insertConflict;
+        saving = false;
+        render();
+        return;
+      }
+    }
     errorCodes = [];
     noticeKey = 'saving';
     saving = true;
@@ -1472,16 +1501,21 @@ export function mountRoutingGuardrailsPanel(
         saved !== null &&
         write.expected !== null &&
         (saved.version <= write.expected.version || saved.generation <= write.expected.generation);
+      const insertConflict =
+        saved !== null && write.expected === null
+          ? insertGuardNotice(scopes, saved.scopeKind, saved.scopeId)
+          : null;
       if (
         !saved ||
         saved.scopeKind !== write.scopeKind ||
         saved.scopeId !== write.scopeId ||
-        staleCounters
+        staleCounters ||
+        insertConflict !== null
       ) {
         pending = undefined;
         saving = false;
         state = 'unavailable';
-        noticeKey = 'unconfirmed';
+        noticeKey = insertConflict ?? 'unconfirmed';
         render();
         return;
       }

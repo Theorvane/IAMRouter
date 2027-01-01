@@ -1146,6 +1146,105 @@ test('writers can start new scopes and switch existing rows without losing their
   reader.controller.dispose();
 });
 
+test('new scope insert rejects a duplicate loaded identity before PUT in EN and KO', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const copy = ROUTING_GUARDRAILS_COPY[locale];
+    let putCount = 0;
+    const panel = makePanel(
+      (call) => {
+        if (call.init?.method === 'GET') {
+          return response(200, {
+            scopes: [
+              baseScope({
+                scopeKind: 'org',
+                scopeId: 'o1',
+                version: 3,
+                generation: 7,
+                allowedProviders: ['groq'],
+              }),
+            ],
+          });
+        }
+        putCount++;
+        return response(200, {
+          scope: baseScope({ scopeKind: 'org', scopeId: 'o1', version: 1, generation: 1 }),
+        });
+      },
+      { locale },
+    );
+    await flush();
+    button(panel.root, 'newScope').click();
+    control(panel.root, 'scopeId').value = 'o1';
+    control(panel.root, 'dailyUsdMicros').value = '222';
+    button(panel.root, 'save').click();
+    await flush();
+    assert.equal(putCount, 0, 'duplicate identity insert must not send PUT');
+    assert.equal(panel.calls.length, 1);
+    assert.equal(stateOf(panel.root), 'invalid');
+    assert.ok(textOf(panel.root).includes(copy.insertDuplicateScope));
+    assert.ok(!textOf(panel.root).includes(copy.saved));
+    assert.equal(control(panel.root, 'scopeId').value, 'o1');
+    assert.equal(control(panel.root, 'dailyUsdMicros').value, '222');
+    assert.equal(control(panel.root, 'scopeId').disabled, false);
+    assert.deepEqual(
+      all(control(panel.root, 'scopePicker'))
+        .filter((node) => node.tag === 'option')
+        .map((node) => node.attributes.value),
+      ['0', 'new'],
+    );
+
+    const picker = control(panel.root, 'scopePicker');
+    picker.value = '0';
+    picker.fire('change');
+    assert.equal(stateOf(panel.root), 'ready');
+    assert.equal(control(panel.root, 'scopeId').value, 'o1');
+    assert.equal(control(panel.root, 'scopeId').disabled, true);
+    panel.controller.dispose();
+  }
+});
+
+test('new scope insert rejects a second organization before PUT in EN and KO', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const copy = ROUTING_GUARDRAILS_COPY[locale];
+    let putCount = 0;
+    const panel = makePanel(
+      (call) => {
+        if (call.init?.method === 'GET') {
+          return response(200, {
+            scopes: [baseScope({ scopeKind: 'org', scopeId: 'o1', version: 3, generation: 7 })],
+          });
+        }
+        putCount++;
+        return response(200, {
+          scope: baseScope({ scopeKind: 'org', scopeId: 'o2', version: 1, generation: 1 }),
+        });
+      },
+      { locale },
+    );
+    await flush();
+    button(panel.root, 'newScope').click();
+    control(panel.root, 'scopeId').value = 'o2';
+    control(panel.root, 'dailyUsdMicros').value = '333';
+    button(panel.root, 'save').click();
+    await flush();
+    assert.equal(putCount, 0, 'second organization insert must not send PUT');
+    assert.equal(panel.calls.length, 1);
+    assert.equal(stateOf(panel.root), 'invalid');
+    assert.ok(textOf(panel.root).includes(copy.insertSecondOrg));
+    assert.ok(!textOf(panel.root).includes(copy.saved));
+    assert.equal(control(panel.root, 'scopeId').value, 'o2');
+    assert.equal(control(panel.root, 'dailyUsdMicros').value, '333');
+    assert.equal(control(panel.root, 'scopeKind').value, 'org');
+    assert.deepEqual(
+      all(control(panel.root, 'scopePicker'))
+        .filter((node) => node.tag === 'option')
+        .map((node) => node.attributes.value),
+      ['0', 'new'],
+    );
+    panel.controller.dispose();
+  }
+});
+
 test('unknown scope keys and unreadable PUT responses fail closed and preserve draft', async () => {
   const badJson = makePanel((call) => {
     if (call.init?.method === 'GET') {
