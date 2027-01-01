@@ -196,21 +196,26 @@ function sessionAffinityPolicy(options: {
   readonly orgId?: string | (() => string);
   readonly enabled?: boolean;
   readonly bindingDetails?: GuardrailEgressPort['bindingDetails'];
+  readonly onPolicyRead?: (count: number) => void;
 }): GuardrailEgressPort {
   const org = options.orgId ?? 'org-1';
+  let policyReads = 0;
   return {
     get orgId() {
       return typeof org === 'function' ? org() : org;
     },
     policyStore: {
-      loadScopes: async () =>
-        options.routers.map((scopeId) => ({
+      loadScopes: async () => {
+        policyReads++;
+        options.onPolicyRead?.(policyReads);
+        return options.routers.map((scopeId) => ({
           scopeKind: 'router' as const,
           scopeId,
           version: 1,
           generation: 1,
           sessionAffinityEnabled: options.enabled ?? true,
-        })),
+        }));
+      },
     },
     ...(options.bindingDetails ? { bindingDetails: options.bindingDetails } : {}),
   };
@@ -2540,5 +2545,85 @@ test('cold explicit body session handle performs zero cache-warm quota reads per
     assert.equal(quotaReads, 0, 'cold explicit handle must miss before quota reads');
   } finally {
     await f.close();
+  }
+});
+
+test('Postgres-owned guarded affinity ignores revision changed 7 -> 8 during final policy read', async () => {
+  let revision: number | undefined = 7;
+  let policyReads = 0;
+  const gatewayFixture = await ownedGateway({
+    guardrailEgress: sessionAffinityPolicy({
+      routers: ['owned-chat'],
+      orgId: 'org-owned',
+      bindingDetails: revisionBindingDetails(() => revision),
+      onPolicyRead: (count) => {
+        policyReads = count;
+        if (count === 7) revision = 8;
+      },
+    }),
+  });
+  try {
+    const header = { 'x-session-id': 'SYNTHETIC-PG-POLICY-READ-CHANGE-SESSION' };
+    gatewayFixture.setFailModels(['gpt-a']);
+    const first = await gatewayFixture.post({}, { headers: header });
+    const firstText = await first.text();
+    assert.equal(first.status, 200, firstText);
+    assert.equal(policyReads, 7);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a', 'gpt-z'],
+    );
+    gatewayFixture.setFailModels([]);
+    gatewayFixture.upstreamCalls.length = 0;
+    const next = await gatewayFixture.post({}, { headers: header });
+    const nextText = await next.text();
+    assert.equal(next.status, 200, nextText);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+      'revision changed during final policy read must not warm revision 8',
+    );
+  } finally {
+    await gatewayFixture.close();
+  }
+});
+
+test('Postgres-owned guarded affinity ignores revision appearing during final policy read', async () => {
+  let revision: number | undefined;
+  let policyReads = 0;
+  const gatewayFixture = await ownedGateway({
+    guardrailEgress: sessionAffinityPolicy({
+      routers: ['owned-chat'],
+      orgId: 'org-owned',
+      bindingDetails: revisionBindingDetails(() => revision),
+      onPolicyRead: (count) => {
+        policyReads = count;
+        if (count === 7) revision = 8;
+      },
+    }),
+  });
+  try {
+    const header = { 'x-session-id': 'SYNTHETIC-PG-POLICY-READ-APPEAR-SESSION' };
+    gatewayFixture.setFailModels(['gpt-a']);
+    const first = await gatewayFixture.post({}, { headers: header });
+    const firstText = await first.text();
+    assert.equal(first.status, 200, firstText);
+    assert.equal(policyReads, 7);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a', 'gpt-z'],
+    );
+    gatewayFixture.setFailModels([]);
+    gatewayFixture.upstreamCalls.length = 0;
+    const next = await gatewayFixture.post({}, { headers: header });
+    const nextText = await next.text();
+    assert.equal(next.status, 200, nextText);
+    assert.deepEqual(
+      gatewayFixture.upstreamCalls.map((call) => call.body.model),
+      ['gpt-a'],
+      'revision absent at target resolution must not warm when it appears during policy read',
+    );
+  } finally {
+    await gatewayFixture.close();
   }
 });
