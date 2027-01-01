@@ -4192,3 +4192,171 @@ test('compact v3 state includes paid and free Google candidates with verified vi
     await f.close();
   }
 });
+
+test('guarded Playground skips Jev before custody, rejects stored cache and enforces committed budgets', async () => {
+  const f = await selfServiceFixture();
+  try {
+    const model = await setupRouter(f, {
+      strategy: 'jev',
+      candidates: [
+        { modelId: 'a', priority: 0 },
+        { modelId: 'b', priority: 1 },
+      ],
+    });
+    const principal = await f.principal('user:strict', ALLOW_ALL);
+    let calls = 0,
+      loads = 0,
+      verified = false;
+    const alerts: string[] = [];
+    const runtime = createSelfServiceRuntime({
+      connection: f.connection,
+      models: f.service,
+      wrappingKeyFile: f.keyFile,
+      now: () => 1000,
+      guardrailEgress: {
+        orgId: 'org',
+        bindingDetails: () => ({ region: 'us', tierOrPlan: 'standard', modelVersion: null }),
+        policyStore: {
+          loadScopes: async () => [
+            {
+              scopeKind: 'org',
+              scopeId: 'org',
+              generation: 1,
+              version: 1,
+              requireZdr: true,
+              requestsPerDay: 1,
+            },
+          ],
+        },
+        evidenceStore: {
+          loadAttestations: async (target) =>
+            verified
+              ? [
+                  {
+                    ...target,
+                    attestationId: 'attested',
+                    posture: 'verified_zdr',
+                    trainingPolicy: 'no_training',
+                    collectionPolicy: 'no_collection',
+                    cachePolicy: 'no_persistent_cache',
+                    evidenceUrl: 'https://vendor.example.com/legal',
+                    contractRevision: 'v1',
+                    reviewer: 'admin',
+                    verifiedAt: '1970-01-01T00:00:00.000Z',
+                    expiresAt: '2027-06-01T00:00:00.000Z',
+                    revokedAt: null,
+                    generation: 1,
+                  },
+                ]
+              : [],
+        },
+        onAlertHandoff: async (handoff) => {
+          alerts.push(...handoff.events.map((event) => event.kind));
+        },
+      },
+      loadJevChoice: async () => {
+        loads++;
+        return undefined;
+      },
+      resolveHost: async () => [{ address: '8.8.8.8', family: 4 }],
+      httpsRequest: syntheticUpstream(() => {
+        calls++;
+        return { body: completion('claude/a') };
+      }),
+    });
+    const run = (id: string, extra: Record<string, unknown> = {}) =>
+      runtime.playground(
+        principal,
+        { model, messages: [{ role: 'user', content: 'canary' }], ...extra },
+        new AbortController().signal,
+        id,
+      );
+    assert.equal((await run('no-evidence')).status, 403);
+    verified = true;
+    for (const directive of [
+      { google_cache: { mode: 'create' } },
+      { cached_content: 'cachedContents/private' },
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'canary', prompt_cache_breakpoint: { mode: 'explicit' } },
+            ],
+          },
+        ],
+      },
+      { prompt_cache_options: { mode: 'explicit' } },
+      { cache_control: { type: 'ephemeral' } },
+    ]) {
+      const response = await run(`cache-${Object.keys(directive)[0]}`, directive);
+      assert.equal(response.status, 403);
+      assert.doesNotMatch(JSON.stringify(response.body), /private|canary/);
+    }
+    assert.equal(calls, 0);
+    assert.equal(loads, 0);
+    await f.connection.transaction(async (tx) =>
+      tx.exec(
+        await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+      ),
+    );
+    const allowed = await run('last-unit');
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+    assert.ok(alerts.includes('hard_stop'));
+    const before = [...alerts];
+    assert.equal((await run('over-limit')).status, 429);
+    assert.deepEqual(alerts, before);
+    assert.equal(calls, 1);
+    assert.equal(loads, 0);
+    assert.equal(
+      (
+        await f.connection.query(
+          'select * from self_service_attempt_liabilities where request_id=$1',
+          ['over-limit'],
+        )
+      ).rows.length,
+      0,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('configured Jev custody rejects a strict Choice and judge before decryption or fetch', async () => {
+  let reads = 0,
+    calls = 0;
+  const client = createConfiguredJevChoiceClient({
+    endpointUrl: 'https://jev.sanhouse.kr/v1/decisions',
+    resolveToken: async () => {
+      reads++;
+      return 'synthetic';
+    },
+    fetcher: async () => {
+      calls++;
+      throw new Error();
+    },
+  });
+  const options = {
+    route: {
+      id: 'auto',
+      alias: 'auto',
+      strategy: 'jev' as const,
+      candidates: [],
+      research: { enabled: true, sharePrompt: false },
+    },
+    now: () => 1000,
+    allowEgress: async () => false,
+  };
+  const decision = await client.decide({
+    ...options,
+    candidates: ['a', 'b'].map((id) => ({ id, providerId: id, upstreamModelId: id, priority: 0 })),
+  });
+  assert.equal(decision.outcome, 'disabled');
+  const judgment = await client.judgeReply?.({
+    ...options,
+    replyDescriptors: ['service', 'unavailable'],
+  });
+  assert.equal(judgment?.reason, 'disabled');
+  assert.equal(reads, 0);
+  assert.equal(calls, 0);
+});

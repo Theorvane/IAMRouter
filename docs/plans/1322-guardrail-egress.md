@@ -101,3 +101,9 @@
 - Red on `83201b0e` with Node 22.23.2. The focused suite had 34 passes and 8 failures. Both zero-cost PGlite cases failed at admission, five invalid held replay allocation cases returned 200 and a released replay with a null alert returned 409. The control case correctly rejected zero tokens for a positive request.
 - Green with all 42 focused tests passing. The mixed-cost hold persisted both allocations. Replays preserved the original minute, day and month across year rollover. Invalid allocations and malformed reserved replay alerts returned 503.
 - The Round 2 positive-only restriction is superseded by exact equality to the validated non-negative amount for each metric, consistent with Lane B.
+
+## Lane C2 integration plan
+
+Start from `63b0800d`. Keep the C1 delivery record above as history. Introduce an optional server-owned guardrail port shared by chat, Playground, owned streams, embeddings and management Jev. Reuse C1 selection before ranking and again inside each attempt transaction, with an exact retention binding and a sticky request lock. Deny unsafe cache operations before lookup, skip unverified Jev before custody, and recheck before secrets and sends. Preserve existing authentication, health, vetoes, accounting and response barriers. Supply only a local HMAC digest to the planner for opted-in routers.
+
+First reproduce missing enforcement, session handling and contradictory Jev option snapshots through public boundaries. Test with synthetic transports and disposable PGlite, including denial, rollback, commit-only threshold delivery and unknown usage. Check touched files with Biome and run type, lint, planning, compatibility and whitespace checks. GitHub shards own the full suite. No bootstrap activation, SQL registration, migration, deployment or console changes. Lane D owns management UI and Lane E owns tie-breaking.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { runGatewayService } from '../src/gateway/gateway-service.ts';
 import {
@@ -43,6 +44,7 @@ function sanhouseResponse(choice: string, index: number, probabilities: number[]
 
 async function setupOwnedJevFixture(
   options: {
+    readonly guardrailEgress?: PostgresOwnedChatHandlerPorts['guardrailEgress'];
     readonly jevEnvironment?: 'research' | 'production';
     readonly jevEnabled?: boolean;
     readonly sharePrompt?: boolean;
@@ -53,6 +55,8 @@ async function setupOwnedJevFixture(
     readonly jevTimeoutMs?: number;
     readonly loadJevChoice?: PostgresOwnedChatHandlerPorts['loadJevChoice'];
     readonly sourceNamedRoute?: boolean;
+    readonly streaming?: boolean;
+    readonly functions?: boolean;
   } = {},
 ) {
   const db = await openMigrationTestDatabase();
@@ -200,7 +204,11 @@ async function setupOwnedJevFixture(
       providerSlug: c.providerSlug,
       origin: providers.find((p) => p.id === c.transportProviderId)?.origin ?? '',
       registryVersion: 'registry-v1',
-      capability: 'nonstream-text-v1',
+      capability: options.functions
+        ? 'nonstream-function-v1'
+        : options.streaming
+          ? 'text-stream-v1'
+          : 'nonstream-text-v1',
       maxInputBytes: 65536,
       maxMessages: 32,
       defaultOutputTokens: 256,
@@ -228,6 +236,7 @@ async function setupOwnedJevFixture(
   const resolvedSecrets: string[] = [];
 
   const handler = createPostgresOwnedChatHandler({
+    ...(options.guardrailEgress ? { guardrailEgress: options.guardrailEgress } : {}),
     ...(options.loadJevChoice ? { loadJevChoice: options.loadJevChoice } : {}),
     connection: client,
     now: () => now,
@@ -816,6 +825,27 @@ test('selectionOptions audit JSON validates version, alignment, enums, skips and
   assert.equal(scanned.jev?.selection?.version === 2 ? scanned.jev.selection.rows.length : -1, 2);
 
   const invalidCases: Record<string, unknown>[] = [
+    ...[
+      'credential-read',
+      'credential-snapshot',
+      'request-setup',
+      'target-resolution',
+      'state',
+      'shortlist',
+      'config-read',
+      'client-missing',
+      'endpoint',
+    ].map((jevFailureStage) => ({
+      selection: 'deterministic-fallback',
+      jevFallbackReason: 'jev-error',
+      jevFailureStage,
+      selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+    })),
+    {
+      jevCandidateCount: 2,
+      shortlist: { eligibleCount: 8, shortlistedCount: 2, omittedCount: 6, reason: 'state-limit' },
+      selectionOptions: { ...valid.selectionOptions, selectedIndex: null },
+    },
     { strategy: 'administrator-priority' },
     {
       jevCandidateCount: 8,
@@ -957,4 +987,203 @@ test('selectionOptions audit JSON validates version, alignment, enums, skips and
       ),
     InvalidGatewayAuditEvent,
   );
+});
+
+test('guarded owned routes deny unverified ZDR before Jev loading or provider credentials', async () => {
+  let loads = 0;
+  const f = await setupOwnedJevFixture({
+    guardrailEgress: {
+      orgId: 'org',
+      policyStore: { loadScopes: async () => [] },
+      evidenceStore: { loadAttestations: async () => [] },
+    },
+    jevEnvironment: 'research',
+    loadJevChoice: async () => {
+      loads++;
+      return undefined;
+    },
+  });
+  try {
+    const base = { model: 'auto', messages: [{ role: 'user', content: 'private prompt' }] };
+    assert.equal((await f.postChat({ ...base, provider: { zdr: true } })).status, 403);
+    assert.equal((await f.postChat({ ...base, provider: { zdr: 'true' } })).status, 400);
+    assert.equal((await f.postChat({ ...base, provider: { zdr: true, only: ['x'] } })).status, 400);
+    assert.equal(loads, 0);
+    assert.deepEqual(f.resolvedSecrets, []);
+    assert.deepEqual(f.upstreamCalls, []);
+    assert.doesNotMatch(JSON.stringify(await f.auditEvents()), /private prompt/);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('strict owned streams reject before any secret or frame, even when Jev is configured', async () => {
+  const f = await setupOwnedJevFixture({
+    streaming: true,
+    jevEnvironment: 'research',
+    guardrailEgress: {
+      orgId: 'org',
+      policyStore: {
+        loadScopes: async () => [
+          { scopeKind: 'org', scopeId: 'org', version: 1, generation: 1, requireZdr: true },
+        ],
+      },
+      evidenceStore: { loadAttestations: async () => [] },
+    },
+  });
+  try {
+    const response = await f.postChat({
+      model: 'auto',
+      messages: [{ role: 'user', content: 'secret-prompt' }],
+      stream: true,
+    });
+    assert.equal(
+      response.status,
+      403,
+      JSON.stringify([await response.clone().json(), await f.auditEvents()]),
+    );
+    assert.doesNotMatch(await response.text(), /secret-prompt/);
+    assert.deepEqual([f.jevRequests, f.upstreamCalls, f.resolvedSecrets], [[], [], []]);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('disabled port leaves owned Jev selection and native request validation unchanged', async () => {
+  let reads = 0;
+  const f = await setupOwnedJevFixture({
+    jevEnvironment: 'research',
+    guardrailEgress: {
+      enabled: false,
+      orgId: 'org',
+      policyStore: {
+        loadScopes: async () => {
+          reads++;
+          throw new Error();
+        },
+      },
+    },
+  });
+  try {
+    const request = { model: 'auto', messages: [{ role: 'user', content: 'hello' }] };
+    assert.equal((await f.postChat({ ...request, provider: { zdr: true } })).status, 400);
+    assert.equal((await f.postChat(request)).status, 200);
+    assert.equal(f.jevRequests.length, 1);
+    assert.equal(f.upstreamCalls.length, 1);
+    assert.equal(reads, 0);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('owned strict router uses compliant priority order and rolls back denied attempt intent', async () => {
+  let loads = 0;
+  const f = await setupOwnedJevFixture({
+    jevEnvironment: 'research',
+    loadJevChoice: async () => {
+      loads++;
+      return undefined;
+    },
+    guardrailEgress: {
+      orgId: 'org',
+      policyStore: {
+        loadScopes: async () => [
+          {
+            scopeKind: 'router',
+            scopeId: 'owned-auto',
+            version: 1,
+            generation: 1,
+            requireZdr: true,
+            requestsPerDay: 1,
+          },
+        ],
+      },
+      bindingDetails: () => ({
+        credentialRevision: 7,
+        region: 'us',
+        tierOrPlan: 'standard',
+        modelVersion: null,
+      }),
+      evidenceStore: {
+        loadAttestations: async (target) => [
+          {
+            ...target,
+            attestationId: 'verified',
+            posture: 'verified_zdr',
+            trainingPolicy: 'no_training',
+            collectionPolicy: 'no_collection',
+            cachePolicy: 'no_persistent_cache',
+            evidenceUrl: 'https://vendor.example.com/legal',
+            contractRevision: 'v1',
+            reviewer: 'admin',
+            verifiedAt: '1970-01-01T00:00:00.000Z',
+            expiresAt: '2027-06-01T00:00:00.000Z',
+            revokedAt: null,
+            generation: 1,
+          },
+        ],
+      },
+    },
+  });
+  try {
+    await f.db.exec(
+      await readFile(new URL('../contracts/sql/guardrail-budgets.sql', import.meta.url), 'utf8'),
+    );
+    const body = {
+      model: 'auto',
+      provider: { zdr: false },
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const first = await f.postChat(body);
+    assert.equal(first.status, 200, await first.text());
+    assert.equal(loads, 0);
+    assert.equal(f.upstreamCalls[0]?.body.model, 'gpt-fast');
+    assert.equal((await f.postChat(body)).status, 429);
+    assert.deepEqual(f.resolvedSecrets, ['secret:direct']);
+    assert.equal(f.upstreamCalls.length, 1);
+  } finally {
+    await f.db.close();
+  }
+});
+
+test('strict owned function calls reject tool cache directives before shortlisting', async () => {
+  let evidenceReads = 0;
+  const f = await setupOwnedJevFixture({
+    functions: true,
+    guardrailEgress: {
+      orgId: 'org',
+      bindingDetails: () => ({
+        credentialRevision: 7,
+        region: 'us',
+        tierOrPlan: 'standard',
+        modelVersion: null,
+      }),
+      policyStore: { loadScopes: async () => [] },
+      evidenceStore: {
+        loadAttestations: async () => {
+          evidenceReads++;
+          return [];
+        },
+      },
+    },
+  });
+  try {
+    const response = await f.postChat({
+      model: 'auto',
+      provider: { zdr: true },
+      messages: [{ role: 'user', content: 'canary' }],
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'search', parameters: { type: 'object' } },
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+    });
+    assert.equal(response.status, 403);
+    assert.equal(evidenceReads, 0);
+    assert.deepEqual([f.jevRequests, f.upstreamCalls, f.resolvedSecrets], [[], [], []]);
+  } finally {
+    await f.db.close();
+  }
 });

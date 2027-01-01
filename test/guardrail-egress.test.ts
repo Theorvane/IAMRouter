@@ -1964,3 +1964,279 @@ test('invalid stored policy omits untrusted key names', async () => {
   assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_CONTENT/);
   assert.equal(reserveInputs.length, 0);
 });
+
+test('guarded chat passes only a scoped local digest and strict lock for both API bases and stream modes', async () => {
+  const { createChatHandler } = await import('../src/gateway/chat-handler.ts');
+  const observed: string[] = [];
+  const handler = createChatHandler({
+    guardrailEgress: { orgId: 'org', policyStore: policyStore([]) },
+    newRequestId: () => 'req',
+    authenticate: async () => ({
+      id: 'user',
+      active: true,
+      credentialId: 'key',
+      statements: [],
+      policyVersions: [],
+    }),
+    resolveRoute: async () => ({ kind: 'owned', version: 'v1', reference: {} }),
+    checkLimit: async () => true,
+    resolveSecret: async () => undefined,
+    writeAudit: async () => {},
+    writeUsage: async () => {},
+    invokeDirect: async () => ({}),
+    invokeOwned: async (input) => {
+      assert.equal(input.requireZdr, true);
+      observed.push(input.sessionDigest ?? '');
+      assert.doesNotMatch(JSON.stringify(input.request), /session|canary|zdr/i);
+      return { status: 'denied', reason: 'no-candidates' };
+    },
+    invokeOwnedTextStream: async (input) => {
+      assert.equal(input.requireZdr, true);
+      observed.push(input.sessionDigest ?? '');
+      assert.doesNotMatch(JSON.stringify(input.request), /session|canary|zdr/i);
+      return new Response(null, { status: 403 });
+    },
+  });
+  for (const base of ['/v1', '/api/v1'])
+    for (const stream of [false, true]) {
+      const run = (session: string) =>
+        handler(
+          new Request(`https://gateway.test${base}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer synthetic',
+              'content-type': 'application/json',
+              'X-Session-Id': session,
+            },
+            body: JSON.stringify({
+              model: 'auto',
+              messages: [{ role: 'user', content: 'hello' }],
+              stream,
+              provider: { zdr: true },
+            }),
+          }),
+        );
+      assert.equal((await run('canary')).status, 403);
+      assert.equal((await run(' ')).status, 400);
+    }
+  assert.equal(observed.length, 4);
+  assert.equal(new Set(observed).size, 1);
+  assert.match(observed[0] ?? '', /^[0-9a-f]{64}$/u);
+});
+
+test('preflight selects only the attested revision without any reservation', async () => {
+  const { screenGuardrailEgress } = await import('../src/gateway/guardrail-egress.ts');
+  const first = providerCandidate({ credentialRevision: 7 }),
+    second = providerCandidate({ credentialRevision: '7' });
+  const screened = await screenGuardrailEgress({
+    context: context(),
+    policyStore: policyStore([]),
+    evidenceStore: { loadAttestations: async () => [attestationFor(second.retentionTarget)] },
+    requestRequireZdr: true,
+    candidates: [first, second],
+    nowMs: NOW_MS,
+  });
+  assert.equal(screened.outcome, 'eligible');
+  if (screened.outcome === 'eligible')
+    assert.deepEqual(
+      screened.candidates.map((c) => c.selectedCandidateIndex),
+      [1],
+    );
+});
+
+test('runtime transaction emits only after commit and refuses replay ownership or stale evidence', async () => {
+  const { createGuardrailRequest, GuardrailRejected } = await import(
+    '../src/gateway/guardrail-runtime.ts'
+  );
+  const { db, store } = await setupBudgetDatabase();
+  const connection: import('../src/storage/postgres-migrations.ts').MigrationConnection = {
+    transaction: (work) =>
+      db.transaction((tx) =>
+        work({ exec: (sql) => tx.exec(sql), query: (sql, args) => tx.query(sql, [...args]) }),
+      ),
+  };
+  const { region, tierOrPlan, modelVersion, ...fields } = targetFixture();
+  const binding = { ...fields, operation: 'chat_completions' as const };
+  const alerts: string[] = [];
+  let verified = true;
+  const make = () =>
+    createGuardrailRequest(
+      {
+        orgId: 'org-1',
+        policyStore: policyStore([scope({ dailyTokens: 100, requireZdr: true })]),
+        bindingDetails: () => ({ region, tierOrPlan, modelVersion }),
+        evidenceStore: {
+          loadAttestations: async (target) => (verified ? [attestationFor(target)] : []),
+        },
+        onAlertHandoff: (handoff) => {
+          alerts.push(...handoff.events.map((event) => event.kind));
+        },
+      },
+      { id: 'principal-1', credentialId: 'key-1' },
+      'router-1',
+      'request',
+      () => NOW_MS,
+    );
+  try {
+    const aborted = make();
+    assert.ok(aborted);
+    await assert.rejects(
+      aborted.transaction(connection, async (_tx, reserve) => {
+        await reserve('attempt', binding, '0.00000001', 80);
+        assert.deepEqual(alerts, []);
+        throw new Error('abort outer transaction');
+      }),
+      /abort outer transaction/,
+    );
+    assert.equal(await store.getReservation('attempt'), null);
+    assert.deepEqual(alerts, []);
+    const guard = make();
+    assert.ok(guard);
+    await guard.transaction(connection, async (_tx, reserve) => {
+      await reserve('attempt', binding, '0.00000001', 80);
+      assert.deepEqual(alerts, []);
+    });
+    assert.deepEqual(alerts, ['threshold_alert']);
+    const replay = make();
+    assert.ok(replay);
+    await assert.rejects(
+      replay.transaction(connection, (_tx, reserve) =>
+        reserve('attempt', binding, '0.00000001', 80),
+      ),
+      (error) => error instanceof GuardrailRejected && error.status === 409,
+    );
+    assert.equal((await store.getReservation('attempt'))?.status, 'held');
+    assert.deepEqual(alerts, ['threshold_alert']);
+    verified = false;
+    await assert.rejects(
+      guard.recheck('attempt', binding),
+      (error) => error instanceof GuardrailRejected && error.status === 403,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test('management guardrail reads and CAS writes enforce IAM and verify same-transaction readback', async () => {
+  const { createBuiltinManagementOperations } = await import(
+    '../src/gateway/builtin-management-operations.ts'
+  );
+  const actor = {
+    id: 'admin',
+    statements: [{ effect: 'Allow' as const, actions: ['routing:*'], resources: ['*'] }],
+    policyVersions: [],
+  };
+  let saved: readonly GuardrailScope[] = [scope()];
+  const audits: string[] = [];
+  const operations = createBuiltinManagementOperations({
+    client: { query: async () => ({ rows: [] }) },
+    now: () => NOW_MS,
+    guardrailEgress: { orgId: 'org-1', policyStore: policyStore([]) },
+    guardrailManagement: {
+      connection: {
+        transaction: (work) => work({ exec: async () => {}, query: async () => ({ rows: [] }) }),
+      },
+      read: async () => saved,
+      compareAndSet: async (_tx, next, expected) => {
+        if (
+          saved[0]?.generation !== expected?.generation ||
+          saved[0]?.version !== expected?.version
+        )
+          return false;
+        saved = [next];
+        return true;
+      },
+      audit: async (_tx, event) => {
+        audits.push(event.outcome);
+      },
+    },
+  });
+  assert.equal(
+    (await operations.guardrailPolicy({ ...actor, statements: [] }, 'deny')).status,
+    403,
+  );
+  assert.equal((await operations.guardrailPolicy(actor, 'read')).status, 200);
+  const change = {
+    scope: scope({ generation: 2, version: 2, requireZdr: true }),
+    expected: { version: 1, generation: 1 },
+  };
+  assert.equal((await operations.guardrailPolicy(actor, 'write', change)).status, 200);
+  assert.equal((await operations.guardrailPolicy(actor, 'stale', change)).status, 409);
+  assert.equal(
+    (
+      await operations.guardrailPolicy(actor, 'invalid', {
+        ...change,
+        scope: { ...change.scope, prompt: 'private' },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(saved[0]?.requireZdr, true);
+  assert.deepEqual(audits, ['denied', 'allowed', 'allowed', 'conflict', 'invalid']);
+});
+
+test('an account-only lock stays local across fallback, and session digest reaches only enabled routers', async () => {
+  const { createGuardrailRequest } = await import('../src/gateway/guardrail-runtime.ts');
+  const { db } = await setupBudgetDatabase();
+  const connection: import('../src/storage/postgres-migrations.ts').MigrationConnection = {
+    transaction: (work) =>
+      db.transaction((tx) =>
+        work({ exec: (sql) => tx.exec(sql), query: (sql, args) => tx.query(sql, [...args]) }),
+      ),
+  };
+  const { region, tierOrPlan, modelVersion, ...fields } = targetFixture();
+  const a = { ...fields, operation: 'chat_completions' as const };
+  const b = { ...a, accountId: 'second' };
+  const sessionDigest = 'a'.repeat(64);
+  try {
+    for (const enabled of [false, true]) {
+      const guard = createGuardrailRequest(
+        {
+          orgId: 'org-1',
+          policyStore: policyStore([
+            scope({ scopeKind: 'provider_account', scopeId: a.accountId, requireZdr: true }),
+            scope({ scopeKind: 'router', scopeId: 'router-1', sessionAffinityEnabled: enabled }),
+          ]),
+          bindingDetails: () => ({ region, tierOrPlan, modelVersion }),
+          evidenceStore: {
+            loadAttestations: async (target) =>
+              target.accountId === a.accountId ? [attestationFor(target)] : [],
+          },
+        },
+        { id: 'principal-1', credentialId: '_base64url' },
+        'router-1',
+        'request',
+        () => NOW_MS,
+        { sessionDigest },
+      );
+      assert.ok(guard);
+      assert.deepEqual(await guard.screen([a, b], (candidate) => candidate), [a, b]);
+      assert.equal(guard.sessionDigest, enabled ? sessionDigest : undefined);
+      if (!enabled) continue;
+      await guard.transaction(connection, (_tx, reserve) => reserve('one', a, '1', 1));
+      await guard.recheck('one', a);
+      await guard.transaction(connection, (_tx, reserve) => reserve('two', b, '1', 1));
+      await guard.recheck('two', b);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test('empty authorized candidate sets deny without binding or reserving', async () => {
+  const { createGuardrailRequest, GuardrailRejected } = await import(
+    '../src/gateway/guardrail-runtime.ts'
+  );
+  const guard = createGuardrailRequest(
+    { orgId: 'org-1', policyStore: policyStore([]) },
+    { id: 'principal-1', credentialId: 'key-1' },
+    'router-1',
+    'request',
+    () => NOW_MS,
+  );
+  assert.ok(guard);
+  await assert.rejects(
+    guard.screen([], () => assert.fail('no binding')),
+    (error: unknown) => error instanceof GuardrailRejected && error.status === 403,
+  );
+});

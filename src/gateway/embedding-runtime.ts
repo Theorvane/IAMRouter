@@ -31,10 +31,19 @@ import {
   createEmbeddingDeadlineConnection,
 } from './embedding-deadline.ts';
 import { createEncryptedProviderSecretResolver } from './encrypted-provider-secret-resolver.ts';
+import {
+  attemptTransaction,
+  createGuardrailRequest,
+  enabledGuardrail,
+  extractZdr,
+  type GuardrailBinding,
+  type GuardrailEgressPort,
+  GuardrailRejected,
+} from './guardrail-runtime.ts';
 import { canonical, digest } from './owned-runtime-approval.ts';
 import { isUnmeasurableQuota, SelfServiceError } from './self-service-models.ts';
-
 export interface EmbeddingRuntimePorts {
+  readonly guardrailEgress?: GuardrailEgressPort;
   readonly configuration: EmbeddingConfiguration;
   readonly connection: MigrationConnection & Pick<MigrationTransaction, 'query'>;
   readonly wrappingKeyFile: string;
@@ -47,6 +56,7 @@ export interface EmbeddingRuntimePorts {
   readonly resolveHost?: ProviderAddressResolver;
 }
 export interface EmbeddingInvocation {
+  readonly guardrailEgress?: GuardrailEgressPort;
   readonly principal: AuthenticatedPrincipal;
   readonly requestId: string;
   readonly body: unknown;
@@ -182,8 +192,13 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
         )
           return await deny(403, 'forbidden');
         let request: ReturnType<typeof captureEmbeddingInput>;
+        const port =
+          enabledGuardrail(input.guardrailEgress) ?? enabledGuardrail(ports.guardrailEgress);
+        let requireZdr = false;
         try {
-          request = captureEmbeddingInput(input.body);
+          let body = input.body;
+          if (port) ({ body, requireZdr } = extractZdr(body));
+          request = captureEmbeddingInput(body);
         } catch {
           return await deny(400, 'invalid_request');
         }
@@ -198,6 +213,17 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
         >();
         for (const id of route.candidates) {
           if (!config.models.some((model) => model.accountId === id && model.enabled)) continue;
+          if (
+            port &&
+            evaluate({
+              principalId: principal.id,
+              principalActive: principal.active,
+              statements: principal.statements,
+              action: 'llm:UseProvider',
+              resource: `provider:${id}`,
+            }).effect !== 'Allow'
+          )
+            continue;
           try {
             accounts.set(
               id,
@@ -207,6 +233,25 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
             if (!(error instanceof SelfServiceError) || error.status === 503) throw error;
           }
         }
+        const guard = createGuardrailRequest(port, principal, EMBEDDING_ALIAS, requestId, now, {
+          requireZdr,
+        });
+        function binding(id: string): GuardrailBinding {
+          const account = accounts.get(id);
+          if (!account) throw new SelfServiceError(503);
+          return {
+            accountId: id,
+            providerKind: account.providerKind,
+            credentialRevision: account.credentialUpdatedAtMs,
+            origin: EMBEDDING_ORIGIN,
+            path: EMBEDDING_ENDPOINT,
+            operation: 'embeddings',
+            upstreamModelId: EMBEDDING_MODEL,
+          };
+        }
+        const eligible = guard
+          ? await guard.screen([...accounts.keys()], binding)
+          : [...accounts.keys()];
         const fresh = async () => {
           if (signal.aborted) throw new SelfServiceError(503);
           await waitForStreamOperation(ports.assertPrincipal(principal, connection), signal);
@@ -235,7 +280,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
           statements: principal.statements,
           maxAttempts: route.maxAttempts,
           totalTimeoutMs: Math.max(1, Math.floor(deadline.remaining())),
-          candidates: [...accounts.keys()].map((id) => ({
+          candidates: eligible.map((id) => ({
             id,
             registrationId: id,
             providerId: id,
@@ -245,7 +290,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
             healthy: true,
             quotaEligible: true,
           })),
-          registrations: [...accounts.keys()].map((id) => ({
+          registrations: eligible.map((id) => ({
             id,
             providerId: id,
             kind: 'direct' as const,
@@ -288,7 +333,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
               await fresh();
               if (!handle) throw new SelfServiceError(503);
               const reservedHandle = handle;
-              const attemptId = await connection.transaction(async (tx) => {
+              const attemptId = await attemptTransaction(guard, connection, async (tx, reserve) => {
                 await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 1211))', [
                   candidate.id,
                 ]);
@@ -358,6 +403,13 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
                     request.inputUnits,
                   ],
                 );
+                if (reserve)
+                  await reserve(
+                    id,
+                    binding(candidate.id),
+                    route.liabilityCeilingUsd,
+                    request.inputUnits,
+                  );
                 return id;
               });
               if (!attemptId) return { allowed: false, reason: 'quota' };
@@ -389,6 +441,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
                   method: 'POST',
                   authHeader: 'authorization',
                 });
+                if (guard) await guard.recheck(attempt.id, binding(candidate.id));
                 const key = await waitForStreamOperation(secret(account.credentialRef), signal);
                 if (!key) throw new SelfServiceError(503);
                 await fresh();
@@ -402,6 +455,11 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
                 )
                   throw new SelfServiceError(503);
                 if (signal.aborted) throw new SelfServiceError(503);
+                if (guard) {
+                  await guard.recheck(attempt.id, binding(candidate.id));
+                  if (signal.aborted) throw new SelfServiceError(503);
+                  guard.contact(attempt.id);
+                }
                 // Set BEFORE sending: a socket error cannot prove that the provider did not receive it.
                 attempt.contacted = true;
                 const upstream = await sendPinnedJson(
@@ -419,7 +477,7 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
                 attempt.result = decodeEmbeddingOutput(request, upstream.body);
                 return attempt.result;
               } catch {
-                attempt.retryable = !attempt.contacted && !signal.aborted;
+                attempt.retryable = !guard?.failure && !attempt.contacted && !signal.aborted;
                 // Only provably pre-contact failures can advance to another identical-model binding.
                 throw new DirectProviderFailure(
                   attempt.retryable ? 'server-error' : 'other',
@@ -452,9 +510,12 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
                 attempt.retryable,
                 attempt.contacted && !attempt.result,
               );
+              if (guard)
+                await guard.finish(cleanupConnection, { ...record, upstreamBilledCost: null });
             },
           },
         });
+        if (guard?.failure) throw guard.failure;
         if (result.status === 'invoked')
           return Response.json(result.response, {
             headers: { 'cache-control': 'no-store', 'x-request-id': requestId },
@@ -467,8 +528,17 @@ export function createEmbeddingRuntime(ports: EmbeddingRuntimePorts) {
         if (result.reason === 'provider-failed' && result.upstreamStatus === 429)
           return response(429, 'limit_exceeded');
         return response(503, 'embedding_unavailable');
-      } catch {
+      } catch (error) {
         try {
+          if (error instanceof GuardrailRejected)
+            return await deny(
+              error.status,
+              error.status === 429
+                ? 'limit_exceeded'
+                : error.status === 403
+                  ? 'forbidden'
+                  : 'embedding_unavailable',
+            );
           return await deny(503, 'embedding_unavailable');
         } catch {
           return response(503, 'embedding_unavailable');
