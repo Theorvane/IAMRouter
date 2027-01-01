@@ -50,6 +50,8 @@ interface CalibrationScenario {
   readonly id: string;
   readonly family: string;
   readonly image?: boolean;
+  readonly inputImage?: boolean;
+  readonly inputTools?: boolean;
   readonly prompt: string;
   readonly secret?: string;
   readonly endpoint?: string;
@@ -68,6 +70,8 @@ interface CalibrationScenario {
 }
 
 interface HeldOutCalibrationScenario extends CalibrationScenario {
+  readonly inputImage: boolean;
+  readonly inputTools: boolean;
   readonly expectedTask: JevSelectionTask;
   readonly expectedLanguages: readonly string[];
   readonly expectedTools: boolean;
@@ -168,6 +172,23 @@ function candidate(
     expected: overrides,
     gates,
   };
+}
+
+function serializedJsonContains(value: unknown, needle: string): boolean {
+  if (typeof value === 'string') {
+    if (value.includes(needle)) return true;
+    try {
+      return serializedJsonContains(JSON.parse(value), needle);
+    } catch {
+      return false;
+    }
+  }
+  if (Array.isArray(value)) return value.some((entry) => serializedJsonContains(entry, needle));
+  if (typeof value === 'object' && value !== null)
+    return Object.entries(value).some(
+      ([key, entry]) => key.includes(needle) || serializedJsonContains(entry, needle),
+    );
+  return false;
 }
 
 const CALIBRATION_SCENARIOS: readonly CalibrationScenario[] = [
@@ -369,6 +390,8 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-translation',
     family: 'translation',
+    inputImage: false,
+    inputTools: false,
     prompt: 'Translate this note into Korean.',
     candidates: [
       candidate('translator-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
@@ -385,6 +408,8 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-chart',
     family: 'chart-reading',
+    inputImage: true,
+    inputTools: false,
     prompt: 'Read the chart and explain it',
     candidates: [
       candidate('chart-unknown', 'heldout-c', { task: 'vision', vision: 'unk' }),
@@ -402,6 +427,8 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-incident',
     family: 'incident-analysis',
+    inputImage: false,
+    inputTools: false,
     prompt: 'Diagnose why a service is timing out.',
     candidates: [
       candidate('incident-b', 'heldout-b', { taskTier: 'high' }),
@@ -419,6 +446,8 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-korean-output-mixed',
     family: 'korean-output-mixed',
+    inputImage: false,
+    inputTools: false,
     prompt: '한국어로 답해 주세요: Explain how a bicycle brake works.',
     candidates: [
       candidate('ko-output-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
@@ -435,6 +464,8 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-tools-required',
     family: 'tools-required',
+    inputImage: false,
+    inputTools: true,
     prompt: 'Summarize the latest build status using the provided tool.',
     candidates: [
       candidate('tools-b', 'heldout-b', { taskTier: 'mid', cost: 'high' }),
@@ -451,6 +482,8 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-image-reasoning',
     family: 'image-reasoning',
+    inputImage: true,
+    inputTools: false,
     prompt: 'Think step by step and explain what is wrong with this diagram.',
     candidates: [
       candidate('reason-b', 'heldout-b', {
@@ -475,8 +508,46 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
     expectedExcluded: [],
   },
   {
+    id: 'heldout-diagram-reasoning-control',
+    family: 'diagram-reasoning-control',
+    inputImage: false,
+    inputTools: false,
+    prompt: 'Think step by step and explain what is wrong with this diagram.',
+    candidates: [
+      candidate('reason-control-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate('reason-control-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
+    ],
+    expectedOptions: ['reason-control-a', 'reason-control-b'],
+    expectedTask: 'reasoning',
+    expectedLanguages: ['en'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['reason-control-a', 'reason-control-b'],
+    expectedExcluded: [],
+  },
+  {
+    id: 'heldout-translation-multiline',
+    family: 'translation-multiline',
+    inputImage: false,
+    inputTools: false,
+    prompt: 'Translate\r\nthis\r\nnote\r\ninto Korean.\r\n',
+    candidates: [
+      candidate('multiline-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
+      candidate('multiline-a', 'heldout-a', { taskTier: 'high', cost: 'low' }),
+    ],
+    expectedOptions: ['multiline-a', 'multiline-b'],
+    expectedTask: 'chat',
+    expectedLanguages: ['en', 'ko'],
+    expectedTools: false,
+    expectedImage: false,
+    expectedAdmittedIds: ['multiline-a', 'multiline-b'],
+    expectedExcluded: [],
+  },
+  {
     id: 'heldout-korean-language-rejection',
     family: 'korean-language-rejection',
+    inputImage: false,
+    inputTools: false,
     prompt: '한국어로 이 요청을 요약해 주세요: Summarize the deployment notes.',
     candidates: [
       candidate('ko-en-b', 'heldout-b', { taskTier: 'high', cost: 'high' }),
@@ -499,19 +570,11 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
   {
     id: 'heldout-tie-breaker-warmth-id',
     family: 'comparison-tie-breakers',
+    inputImage: false,
+    inputTools: false,
     prompt: 'Choose the best option for this request.',
     candidates: [
-      candidate('tie-a-cold', 'heldout-a', {
-        taskTier: 'mid',
-        cost: 'mid',
-        speed: 'fast',
-        reliability: 'good',
-        localLeft: 'high',
-        provLeft: 'high',
-        room: 'wide',
-        cacheWarm: 'no',
-      }),
-      candidate('tie-z-warm', 'heldout-b', {
+      candidate('tie-alpha-warm', 'heldout-a', {
         taskTier: 'mid',
         cost: 'mid',
         speed: 'fast',
@@ -521,7 +584,17 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
         room: 'wide',
         cacheWarm: 'yes',
       }),
-      candidate('tie-b-cold', 'heldout-c', {
+      candidate('tie-Zeta-warm', 'heldout-b', {
+        taskTier: 'mid',
+        cost: 'mid',
+        speed: 'fast',
+        reliability: 'good',
+        localLeft: 'high',
+        provLeft: 'high',
+        room: 'wide',
+        cacheWarm: 'yes',
+      }),
+      candidate('tie-beta-cold', 'heldout-c', {
         taskTier: 'mid',
         cost: 'mid',
         speed: 'fast',
@@ -531,7 +604,7 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
         room: 'wide',
         cacheWarm: 'no',
       }),
-      candidate('tie-c-warm', 'heldout-d', {
+      candidate('tie-Alpha-cold', 'heldout-d', {
         taskTier: 'mid',
         cost: 'mid',
         speed: 'fast',
@@ -539,15 +612,15 @@ const HELD_OUT_SCENARIOS: readonly HeldOutCalibrationScenario[] = [
         localLeft: 'high',
         provLeft: 'high',
         room: 'wide',
-        cacheWarm: 'yes',
+        cacheWarm: 'no',
       }),
     ],
-    expectedOptions: ['tie-c-warm', 'tie-z-warm', 'tie-a-cold', 'tie-b-cold'],
+    expectedOptions: ['tie-Zeta-warm', 'tie-alpha-warm', 'tie-Alpha-cold', 'tie-beta-cold'],
     expectedTask: 'chat',
     expectedLanguages: ['en'],
     expectedTools: false,
     expectedImage: false,
-    expectedAdmittedIds: ['tie-a-cold', 'tie-b-cold', 'tie-c-warm', 'tie-z-warm'],
+    expectedAdmittedIds: ['tie-Alpha-cold', 'tie-Zeta-warm', 'tie-alpha-warm', 'tie-beta-cold'],
     expectedExcluded: [],
   },
 ];
@@ -683,6 +756,7 @@ test('v3 task selector keeps image first, then trusted code, then reasoning sign
     'chat',
   );
   assert.equal(selectJevTask({ hasImage: false, trustedTask: 'vision' }), 'vision');
+  assert.equal(selectJevTask({ hasImage: false, trustedTask: 'reasoning' }), 'reasoning');
   assert.equal(selectJevTask({ hasImage: false }), 'chat');
   assert.equal(selectJevTask({ hasImage: false, reasoningEffort: 'none' }), 'chat');
 });
@@ -702,9 +776,13 @@ const columns = [
 
 for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
   test(`offline eligibility and mapped v3 rows: ${scenario.id}`, async () => {
-    const hasImage = scenario.expectedImage ?? scenario.image === true;
-    const hasTools = scenario.expectedTools ?? scenario.family === 'mixed-language';
+    const hasImage = scenario.inputImage ?? scenario.image === true;
+    const hasTools = scenario.inputTools ?? scenario.family === 'mixed-language';
     const prompt = classifyRoutingPrompt({ text: scenario.prompt, hasImages: hasImage, hasTools });
+    if (scenario.expectedTask !== undefined) {
+      assert.equal(prompt.task, scenario.expectedTask, `${scenario.id} raw classifier task oracle`);
+    }
+    assert.equal(prompt.easyVetoes.includes('tools'), hasTools, `${scenario.id} tools veto oracle`);
     const task = hasImage
       ? 'vision'
       : prompt.task === 'code' || prompt.task === 'reasoning'
@@ -813,7 +891,7 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       },
       decode: (_, ids) => ids.at(-1),
     });
-    const result = await strategy.selectDetailed?.(admitted);
+    const result = await strategy.selectDetailed?.([...admitted].reverse());
     const selection = result?.jevDecision?.selection;
     assert.ok(selection?.version === 3);
     assert.deepEqual(selection.candidateIds, scenario.expectedOptions);
@@ -873,6 +951,16 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
       `${scenario.id} v2 header oracle`,
     );
     const decisionJson = JSON.stringify(result);
+    const wireRecord = JSON.parse(wireBody);
+    assert.deepEqual(Object.keys(wireRecord).sort(), ['instruction', 'options', 'state']);
+    assert.equal(
+      wireRecord.instruction,
+      JEV_SELECTION_INSTRUCTION,
+      `${scenario.id} wire instruction`,
+    );
+    assert.equal(wireRecord.state, v3, `${scenario.id} wire state`);
+    assert.deepEqual(wireRecord.options, optionIds, `${scenario.id} wire options`);
+    const decisionRecord = JSON.parse(decisionJson);
     for (const forbidden of [
       scenario.prompt,
       scenario.secret ?? '',
@@ -890,6 +978,16 @@ for (const scenario of [...CALIBRATION_SCENARIOS, ...HELD_OUT_SCENARIOS]) {
         decisionJson.includes(forbidden),
         false,
         `${scenario.id} decision leaked ${forbidden}`,
+      );
+      assert.equal(
+        serializedJsonContains(wireRecord, forbidden),
+        false,
+        `${scenario.id} decoded wire leaked ${forbidden}`,
+      );
+      assert.equal(
+        serializedJsonContains(decisionRecord, forbidden),
+        false,
+        `${scenario.id} decoded decision leaked ${forbidden}`,
       );
     }
 
@@ -958,6 +1056,13 @@ test('prompt inspection normalizes line breaks and translation targets before cl
   const wrapped = classifyRoutingPrompt({ text: 'Please explain Latin\nAmerica in Korean.' });
   assert.equal(wrapped.task, 'chat');
   assert.deepEqual([...wrapped.requiredLanguages].sort(), ['en', 'ko']);
+  const wrappedSubject = classifyRoutingPrompt({
+    text: 'Explain why so many different languages are spoken in Latin\nAmerica',
+  });
+  assert.equal(wrappedSubject.language, 'en');
+  assert.equal(wrappedSubject.task, 'chat');
+  assert.deepEqual([...wrappedSubject.requiredLanguages].sort(), ['en']);
+  assert.equal(wrappedSubject.easyVetoes.includes('unknown_language'), false);
   const fromTo = classifyRoutingPrompt({
     text: 'Translate from Korean to English and Japanese.',
   });
@@ -968,6 +1073,12 @@ test('prompt inspection normalizes line breaks and translation targets before cl
   });
   assert.equal(list.task, 'chat');
   assert.deepEqual([...list.requiredLanguages].sort(), ['en', 'ja', 'ko']);
+  const mixedTarget = classifyRoutingPrompt({
+    text: 'Translate this note into Korean and include a Japanese translation.',
+  });
+  assert.equal(mixedTarget.language, 'en');
+  assert.equal(mixedTarget.task, 'chat');
+  assert.deepEqual([...mixedTarget.requiredLanguages].sort(), ['en', 'ja', 'ko']);
 });
 
 test('compact v3 timeout preserves actually sent selectionOptions with null selected index', async () => {
