@@ -90,7 +90,7 @@ function maybeControl(root: FakeNode, name: string): FakeControl | undefined {
     | undefined;
 }
 
-function button(root: FakeNode, name: 'save' | 'reload'): FakeNode {
+function button(root: FakeNode, name: string): FakeNode {
   const node = all(root).find(
     (candidate) => candidate.tag === 'button' && candidate.attributes.name === name,
   );
@@ -98,7 +98,7 @@ function button(root: FakeNode, name: 'save' | 'reload'): FakeNode {
   return node;
 }
 
-function maybeButton(root: FakeNode, name: 'save' | 'reload'): FakeNode | undefined {
+function maybeButton(root: FakeNode, name: string): FakeNode | undefined {
   return all(root).find(
     (candidate) => candidate.tag === 'button' && candidate.attributes.name === name,
   );
@@ -209,6 +209,19 @@ test('EN/KO copy has exact key parity, distinct translations, required title and
   assert.match(ko.zdrWarning ?? '', /미검증/u);
   assert.match(en.alertThreshold ?? '', /80/u);
   assert.match(ko.alertThreshold ?? '', /80/u);
+  assert.match(en.unconfirmed ?? '', /could not be confirmed/iu);
+  assert.match(ko.unconfirmed ?? '', /확인할 수 없습니다/u);
+  assert.doesNotMatch(en.unavailable ?? '', /Nothing was/iu);
+  assert.doesNotMatch(en.invalidResponse ?? '', /Nothing was/iu);
+  assert.doesNotMatch(en.serverInvalid ?? '', /Nothing was/iu);
+  assert.doesNotMatch(ko.unavailable ?? '', /변경된 내용이 없습니다|저장된 내용이 없습니다/u);
+  assert.notEqual(en.listAllowConfigured, en.listDenyConfigured);
+  assert.match(en.listAllowConfigured ?? '', /denies all/iu);
+  assert.match(en.listDenyConfigured ?? '', /denies nothing/iu);
+  assert.doesNotMatch(en.listDenyConfigured ?? '', /denies all/iu);
+  assert.match(ko.listAllowConfigured ?? '', /모두 거부/u);
+  assert.match(ko.listDenyConfigured ?? '', /아무것도 거부하지/u);
+  assert.notEqual(ko.listAllowConfigured, ko.listDenyConfigured);
 });
 
 test('locale switching preserves draft and state without leaking stale copy', async () => {
@@ -265,7 +278,6 @@ test('malicious strings stay inert and server errors never echo untrusted input'
             scopeId: 'acme',
             allowedProviders: [imagePayload],
             deniedModels: [scriptPayload],
-            unknownDisplayName: imagePayload,
           }),
         ],
       });
@@ -290,7 +302,6 @@ test('malicious strings stay inert and server errors never echo untrusted input'
   await flush();
   assert.equal(stateOf(panel.root), 'invalid');
   const body = writeBody(panel.calls[1]);
-  assert.ok(!Object.hasOwn(body, 'unknownDisplayName'));
   assert.deepEqual(body.allowedProviders, [imagePayload]);
   assert.deepEqual(body.deniedModels, [scriptPayload]);
   assert.ok(!textOf(panel.root).includes(imagePayload));
@@ -445,6 +456,10 @@ test('allow and deny lists preserve omitted, null and empty distinctions and den
   assert.equal(control(panel.root, 'deniedProvidersConfigured').checked, false);
   assert.equal(control(panel.root, 'allowedModelsConfigured').checked, true);
   assert.equal(control(panel.root, 'allowedRegionsConfigured').checked, true);
+  assert.equal(control(panel.root, 'allowedProviders').disabled, true);
+  assert.equal(control(panel.root, 'deniedProviders').disabled, true);
+  assert.equal(control(panel.root, 'allowedModels').disabled, false);
+  assert.equal(control(panel.root, 'allowedRegions').disabled, false);
   button(panel.root, 'save').click();
   await flush();
   const body = writeBody(panel.calls[1]);
@@ -457,6 +472,98 @@ test('allow and deny lists preserve omitted, null and empty distinctions and den
   assert.ok(!Object.hasOwn(body, 'monthlyUsdMicros'));
   assert.deepEqual(body.expected, { version: 2, generation: 4 });
   panel.controller.dispose();
+});
+
+test('allow and deny list labels, inactive textarea disabling and PUT bodies are accurate in EN and KO', async () => {
+  for (const locale of ['en', 'ko'] as const) {
+    const copy = ROUTING_GUARDRAILS_COPY[locale];
+    const panel = makePanel(
+      (call) => {
+        if (call.init?.method === 'GET') {
+          return response(200, {
+            scopes: [baseScope({ scopeKind: 'key', scopeId: 'k1', version: 2, generation: 4 })],
+          });
+        }
+        return response(200, {
+          scope: baseScope({
+            scopeKind: 'key',
+            scopeId: 'k1',
+            version: 3,
+            generation: 5,
+            allowedProviders: ['groq'],
+            deniedProviders: [],
+            deniedModels: [],
+          }),
+        });
+      },
+      { locale },
+    );
+    await flush();
+    assert.equal(stateOf(panel.root), 'ready');
+    for (const field of [
+      'allowedProviders',
+      'deniedProviders',
+      'allowedModels',
+      'deniedModels',
+      'allowedRegions',
+      'deniedRegions',
+    ]) {
+      assert.equal(control(panel.root, field).disabled, true, `${locale} ${field} starts inactive`);
+      assert.equal(
+        control(panel.root, `${field}Configured`).checked,
+        false,
+        `${locale} ${field} starts unchecked`,
+      );
+    }
+    assert.equal(
+      control(panel.root, 'allowedProvidersConfigured').attributes['aria-label'],
+      `${copy.allowedProviders} - ${copy.listAllowConfigured}`,
+    );
+    assert.equal(
+      control(panel.root, 'deniedProvidersConfigured').attributes['aria-label'],
+      `${copy.deniedProviders} - ${copy.listDenyConfigured}`,
+    );
+    assert.equal(
+      control(panel.root, 'deniedModelsConfigured').attributes['aria-label'],
+      `${copy.deniedModels} - ${copy.listDenyConfigured}`,
+    );
+    assert.ok(textOf(panel.root).includes(copy.listAllowConfigured));
+    assert.ok(textOf(panel.root).includes(copy.listDenyConfigured));
+    const allowWord = locale === 'en' ? 'denies all' : '모두 거부';
+    const denyWord = locale === 'en' ? 'denies nothing' : '아무것도 거부하지';
+    assert.ok(copy.listAllowConfigured.includes(allowWord));
+    assert.ok(copy.listDenyConfigured.includes(denyWord));
+    assert.ok(!copy.listDenyConfigured.includes(allowWord));
+    assert.ok(copy.denyPrecedence.includes(allowWord));
+    assert.ok(copy.denyPrecedence.includes(denyWord));
+
+    const allowConfigured = control(panel.root, 'allowedProvidersConfigured');
+    allowConfigured.checked = true;
+    allowConfigured.fire('change');
+    assert.equal(control(panel.root, 'allowedProviders').disabled, false);
+    control(panel.root, 'allowedProviders').value = 'groq';
+    const denyConfigured = control(panel.root, 'deniedProvidersConfigured');
+    denyConfigured.checked = true;
+    denyConfigured.fire('change');
+    assert.equal(control(panel.root, 'deniedProviders').disabled, false);
+    control(panel.root, 'deniedProviders').value = '';
+    control(panel.root, 'allowedModels').value = 'ignored-entry';
+
+    button(panel.root, 'save').click();
+    await flush();
+    assert.equal(panel.calls.length, 2);
+    const body = writeBody(panel.calls[1]);
+    assert.deepEqual(body.allowedProviders, ['groq']);
+    assert.deepEqual(body.deniedProviders, []);
+    assert.ok(!Object.hasOwn(body, 'allowedModels'));
+    assert.equal(stateOf(panel.root), 'ready');
+    assert.ok(textOf(panel.root).includes(copy.saved));
+    assert.equal(
+      control(panel.root, 'deniedProvidersConfigured').attributes['aria-label'],
+      `${copy.deniedProviders} - ${copy.listDenyConfigured}`,
+    );
+    panel.controller.dispose();
+  }
 });
 
 test('client validation matches Lane A safe integers, no invented monetary defaults and fixed error codes', () => {
@@ -627,15 +734,34 @@ test('client validation matches Lane A safe integers, no invented monetary defau
     }),
     null,
   );
-  const normalized = normalizeGuardrailScope({
-    scopeKind: 'org',
-    scopeId: 'acme',
-    version: 1,
-    generation: 1,
-    extra: '<script>',
-  });
-  assert.ok(normalized);
-  assert.ok(!Object.hasOwn(normalized, 'extra'));
+  assert.equal(
+    normalizeGuardrailScope({
+      scopeKind: 'org',
+      scopeId: 'acme',
+      version: 1,
+      generation: 1,
+      extra: '<script>',
+    }),
+    null,
+  );
+  assert.equal(
+    normalizeGuardrailScope({
+      scopeKind: 'org',
+      scopeId: 'acme',
+      version: 1,
+      generation: 1,
+      allowedModles: [],
+    }),
+    null,
+  );
+  assert.ok(
+    normalizeGuardrailScope({
+      scopeKind: 'org',
+      scopeId: 'acme',
+      version: 1,
+      generation: 1,
+    }),
+  );
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1.5, -1]) {
     assert.equal(
       normalizeGuardrailScope({
@@ -652,10 +778,16 @@ test('client validation matches Lane A safe integers, no invented monetary defau
 
 test('loading, empty insert expected null, optimistic update and confirmed server state', async () => {
   const getDeferred = deferred<ResponseLike>();
-  const putDeferred = deferred<ResponseLike>();
+  const putFirst = deferred<ResponseLike>();
+  const putSecond = deferred<ResponseLike>();
+  const putThird = deferred<ResponseLike>();
+  let putCount = 0;
   const panel = makePanel((call) => {
     if (call.init?.method === 'GET') return getDeferred.promise;
-    return putDeferred.promise;
+    putCount++;
+    if (putCount === 1) return putFirst.promise;
+    if (putCount === 2) return putSecond.promise;
+    return putThird.promise;
   });
   assert.equal(stateOf(panel.root), 'loading');
   assert.equal(section(panel.root).attributes['aria-busy'], 'true');
@@ -702,7 +834,7 @@ test('loading, empty insert expected null, optimistic update and confirmed serve
   assert.equal(control(panel.root, 'allowedProviders').value, '');
   assert.equal(button(panel.root, 'save').disabled, true);
 
-  putDeferred.resolve(
+  putFirst.resolve(
     response(200, {
       scope: baseScope({
         version: 1,
@@ -724,9 +856,21 @@ test('loading, empty insert expected null, optimistic update and confirmed serve
   assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.generation}.*1`, 'u'));
   assert.equal(button(panel.root, 'save').disabled, false);
 
-  control(panel.root, 'allowedProviders').value = 'nvidia';
   control(panel.root, 'allowedProvidersConfigured').checked = true;
-  putDeferred.resolve(
+  control(panel.root, 'allowedProvidersConfigured').fire('change');
+  control(panel.root, 'allowedProviders').value = 'nvidia';
+  button(panel.root, 'save').click();
+  await flush();
+  assert.equal(panel.calls.length, 3);
+  const updateBody = writeBody(panel.calls[2]);
+  assert.deepEqual(updateBody.expected, { version: 1, generation: 1 });
+  assert.ok(!Object.hasOwn(updateBody, 'version'));
+  assert.ok(!Object.hasOwn(updateBody, 'generation'));
+  assert.equal(stateOf(panel.root), 'ready');
+  assert.equal(section(panel.root).attributes['aria-busy'], 'true');
+  assert.ok(textOf(panel.root).includes(ROUTING_GUARDRAILS_COPY.en.saving));
+
+  putSecond.resolve(
     response(200, {
       scope: baseScope({
         version: 2,
@@ -735,17 +879,323 @@ test('loading, empty insert expected null, optimistic update and confirmed serve
         deniedProviders: ['mistral'],
         allowedProviders: ['nvidia'],
         dailyUsdMicros: 100,
+        deniedModels: ['server-model'],
       }),
     }),
   );
+  await flush();
+  assert.equal(stateOf(panel.root), 'ready');
+  assert.ok(textOf(panel.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
+  assert.equal(control(panel.root, 'allowedProviders').value, 'nvidia');
+  assert.equal(control(panel.root, 'dailyUsdMicros').value, '100');
+  assert.equal(control(panel.root, 'deniedProviders').value, 'mistral');
+  assert.equal(control(panel.root, 'deniedModelsConfigured').checked, true);
+  assert.equal(control(panel.root, 'deniedModels').value, 'server-model');
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.version}.*2`, 'u'));
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.generation}.*2`, 'u'));
+  assert.equal(button(panel.root, 'save').disabled, false);
+
+  button(panel.root, 'save').click();
+  await flush();
+  assert.equal(panel.calls.length, 4);
+  const nextBody = writeBody(panel.calls[3]);
+  assert.deepEqual(nextBody.expected, { version: 2, generation: 2 });
+  putThird.resolve(
+    response(200, {
+      scope: baseScope({
+        version: 3,
+        generation: 3,
+        requireZdr: true,
+        deniedProviders: ['mistral'],
+        allowedProviders: ['nvidia'],
+        dailyUsdMicros: 100,
+        deniedModels: ['server-model'],
+      }),
+    }),
+  );
+  await flush();
+  assert.equal(stateOf(panel.root), 'ready');
+  assert.ok(textOf(panel.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
+  panel.controller.dispose();
+});
+
+test('stale or mismatched successful PUT responses preserve draft and report unconfirmed without retry', async () => {
+  const stalePairs: [number, number][] = [
+    [3, 7],
+    [4, 7],
+    [3, 8],
+    [2, 6],
+  ];
+  for (const [version, generation] of stalePairs) {
+    for (const locale of ['en', 'ko'] as const) {
+      const panel = makePanel(
+        (call) => {
+          if (call.init?.method === 'GET') {
+            return response(200, {
+              scopes: [baseScope({ allowedProviders: ['groq'], dailyUsdMicros: 100 })],
+            });
+          }
+          return response(200, {
+            scope: baseScope({
+              version,
+              generation,
+              allowedProviders: ['server-provider'],
+              dailyUsdMicros: 999,
+            }),
+          });
+        },
+        { locale },
+      );
+      await flush();
+      control(panel.root, 'dailyUsdMicros').value = '555';
+      control(panel.root, 'allowedProviders').value = 'draft-provider';
+      button(panel.root, 'save').click();
+      await flush();
+      const copy = ROUTING_GUARDRAILS_COPY[locale];
+      assert.equal(stateOf(panel.root), 'unavailable', `${locale} stale ${version}/${generation}`);
+      assert.ok(textOf(panel.root).includes(copy.unconfirmed));
+      assert.ok(!textOf(panel.root).includes(copy.saved));
+      assert.equal(control(panel.root, 'dailyUsdMicros').value, '555');
+      assert.equal(control(panel.root, 'allowedProviders').value, 'draft-provider');
+      assert.notEqual(control(panel.root, 'allowedProviders').value, 'server-provider');
+      assert.equal(panel.calls.length, 2);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      await flush();
+      assert.equal(panel.calls.length, 2, 'stale 200 response must not auto-retry');
+      panel.controller.dispose();
+    }
+  }
+
+  const mismatch = makePanel((call) => {
+    if (call.init?.method === 'GET') {
+      return response(200, { scopes: [baseScope({ allowedProviders: ['groq'] })] });
+    }
+    return response(200, {
+      scope: baseScope({
+        scopeId: 'other-scope',
+        version: 4,
+        generation: 8,
+        allowedProviders: ['server-provider'],
+      }),
+    });
+  });
+  await flush();
+  control(mismatch.root, 'allowedProviders').value = 'draft-provider';
+  button(mismatch.root, 'save').click();
+  await flush();
+  assert.equal(stateOf(mismatch.root), 'unavailable');
+  assert.ok(textOf(mismatch.root).includes(ROUTING_GUARDRAILS_COPY.en.unconfirmed));
+  assert.ok(!textOf(mismatch.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
+  assert.equal(control(mismatch.root, 'allowedProviders').value, 'draft-provider');
+  assert.equal(mismatch.calls.length, 2);
+  mismatch.controller.dispose();
+});
+
+test('writers can start new scopes and switch existing rows without losing their expected pairs; readers can switch too', async () => {
+  const org = baseScope({
+    scopeKind: 'org',
+    scopeId: 'acme',
+    version: 3,
+    generation: 7,
+    allowedProviders: ['groq'],
+  });
+  const routerScope = baseScope({
+    scopeKind: 'router',
+    scopeId: 'router-a',
+    version: 5,
+    generation: 9,
+    allowedProviders: ['google'],
+  });
+  const panel = makePanel((call) => {
+    if (call.init?.method === 'GET') return response(200, { scopes: [org, routerScope] });
+    const body = call.init?.body as Record<string, unknown>;
+    const expected = body.expected as { version: number; generation: number } | null;
+    if (expected === null) {
+      return response(200, {
+        scope: baseScope({
+          scopeKind: body.scopeKind as string,
+          scopeId: body.scopeId as string,
+          version: 10,
+          generation: 20,
+          allowedProviders: ['new-provider'],
+        }),
+      });
+    }
+    return response(200, {
+      scope: baseScope({
+        scopeKind: body.scopeKind as string,
+        scopeId: body.scopeId as string,
+        version: expected.version + 1,
+        generation: expected.generation + 1,
+        allowedProviders: ['updated-provider'],
+      }),
+    });
+  });
+  await flush();
+  assert.equal(stateOf(panel.root), 'ready');
+  const picker = control(panel.root, 'scopePicker');
+  assert.deepEqual(
+    all(picker)
+      .filter((node) => node.tag === 'option')
+      .map((node) => node.attributes.value),
+    ['0', '1', 'new'],
+  );
+  assert.equal(picker.value, '0');
+  assert.equal(control(panel.root, 'scopeId').value, 'acme');
+
+  button(panel.root, 'newScope').click();
+  assert.equal(stateOf(panel.root), 'ready');
+  assert.equal(control(panel.root, 'scopePicker').value, 'new');
+  assert.equal(control(panel.root, 'scopeId').value, '');
+  assert.equal(control(panel.root, 'scopeId').disabled, false);
+  assert.equal(control(panel.root, 'scopeKind').disabled, false);
+  assert.ok(textOf(panel.root).includes(ROUTING_GUARDRAILS_COPY.en.expectedInsert));
+  control(panel.root, 'scopeId').value = 'router-b';
+  const kind = control(panel.root, 'scopeKind');
+  kind.value = 'router';
+  kind.fire('change');
+  assert.equal(control(panel.root, 'scopeId').value, 'router-b');
+  assert.equal(control(panel.root, 'sessionAffinityEnabled').checked, false);
+  button(panel.root, 'save').click();
+  await flush();
+  assert.equal(panel.calls.length, 2);
+  const insertBody = writeBody(panel.calls[1]);
+  assert.equal(insertBody.scopeKind, 'router');
+  assert.equal(insertBody.scopeId, 'router-b');
+  assert.equal(insertBody.expected, null);
+  assert.equal(stateOf(panel.root), 'ready');
+  assert.ok(textOf(panel.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
+  assert.equal(control(panel.root, 'scopePicker').value, '2');
+  assert.equal(control(panel.root, 'scopeId').value, 'router-b');
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.version}.*10`, 'u'));
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.generation}.*20`, 'u'));
+
+  button(panel.root, 'newScope').click();
+  assert.equal(control(panel.root, 'scopePicker').value, 'new');
+  assert.equal(control(panel.root, 'scopeId').value, '');
+  assert.ok(textOf(panel.root).includes(ROUTING_GUARDRAILS_COPY.en.expectedInsert));
+
+  const picker2 = control(panel.root, 'scopePicker');
+  picker2.value = '0';
+  picker2.fire('change');
+  assert.equal(stateOf(panel.root), 'ready');
+  assert.equal(control(panel.root, 'scopeId').value, 'acme');
+  assert.equal(control(panel.root, 'allowedProviders').value, 'groq');
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.version}.*3`, 'u'));
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.generation}.*7`, 'u'));
   button(panel.root, 'save').click();
   await flush();
   assert.equal(panel.calls.length, 3);
-  const updateBody = writeBody(panel.calls[2]);
-  assert.deepEqual(updateBody.expected, { version: 1, generation: 1 });
-  assert.ok(!Object.hasOwn(updateBody, 'version'));
-  assert.ok(!Object.hasOwn(updateBody, 'generation'));
+  const orgUpdate = writeBody(panel.calls[2]);
+  assert.deepEqual(orgUpdate.expected, { version: 3, generation: 7 });
+  assert.equal(orgUpdate.scopeId, 'acme');
+  assert.equal(stateOf(panel.root), 'ready');
+
+  const picker3 = control(panel.root, 'scopePicker');
+  assert.deepEqual(
+    all(picker3)
+      .filter((node) => node.tag === 'option')
+      .map((node) => node.attributes.value),
+    ['0', '1', '2', 'new'],
+  );
+  picker3.value = '1';
+  picker3.fire('change');
+  assert.equal(control(panel.root, 'scopeId').value, 'router-a');
+  assert.equal(control(panel.root, 'allowedProviders').value, 'google');
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.version}.*5`, 'u'));
+  assert.match(textOf(panel.root), new RegExp(`${ROUTING_GUARDRAILS_COPY.en.generation}.*9`, 'u'));
+  button(panel.root, 'save').click();
+  await flush();
+  assert.equal(panel.calls.length, 4);
+  const routerUpdate = writeBody(panel.calls[3]);
+  assert.deepEqual(routerUpdate.expected, { version: 5, generation: 9 });
+  assert.equal(routerUpdate.scopeId, 'router-a');
+  assert.equal(stateOf(panel.root), 'ready');
   panel.controller.dispose();
+
+  const reader = makePanel(
+    (call) =>
+      call.init?.method === 'GET'
+        ? response(200, { scopes: [org, routerScope] })
+        : response(200, {}),
+    { routingWrite: false },
+  );
+  await flush();
+  assert.equal(stateOf(reader.root), 'read-only');
+  const readerPicker = control(reader.root, 'scopePicker');
+  assert.equal(readerPicker.disabled, false);
+  assert.deepEqual(
+    all(readerPicker)
+      .filter((node) => node.tag === 'option')
+      .map((node) => node.attributes.value),
+    ['0', '1'],
+  );
+  readerPicker.value = '1';
+  readerPicker.fire('change');
+  assert.equal(stateOf(reader.root), 'read-only');
+  assert.equal(control(reader.root, 'scopeId').value, 'router-a');
+  assert.equal(control(reader.root, 'scopeKind').value, 'router');
+  assert.equal(control(reader.root, 'allowedProviders').value, 'google');
+  assert.equal(control(reader.root, 'allowedProviders').disabled, true);
+  assert.equal(control(reader.root, 'scopeKind').disabled, true);
+  assert.equal(control(reader.root, 'scopeId').disabled, true);
+  assert.equal(button(reader.root, 'save').disabled, true);
+  assert.equal(maybeButton(reader.root, 'newScope'), undefined);
+  assert.ok(textOf(reader.root).includes(ROUTING_GUARDRAILS_COPY.en.readOnly));
+  assert.equal(reader.calls.length, 1);
+  reader.controller.dispose();
+});
+
+test('unknown scope keys and unreadable PUT responses fail closed and preserve draft', async () => {
+  const badJson = makePanel((call) => {
+    if (call.init?.method === 'GET') {
+      return response(200, { scopes: [baseScope({ allowedProviders: ['groq'] })] });
+    }
+    return brokenJson(200);
+  });
+  await flush();
+  control(badJson.root, 'allowedProviders').value = 'draft-provider';
+  button(badJson.root, 'save').click();
+  await flush();
+  assert.equal(stateOf(badJson.root), 'unavailable');
+  assert.ok(textOf(badJson.root).includes(ROUTING_GUARDRAILS_COPY.en.unconfirmed));
+  assert.ok(!textOf(badJson.root).includes(ROUTING_GUARDRAILS_COPY.en.invalidResponse));
+  assert.ok(!textOf(badJson.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
+  assert.equal(control(badJson.root, 'allowedProviders').value, 'draft-provider');
+  assert.equal(badJson.calls.length, 2);
+  badJson.controller.dispose();
+
+  const getUnknown = makePanel(() => response(200, { scopes: [baseScope({ allowedModles: [] })] }));
+  await flush();
+  assert.equal(getUnknown.controller.getState(), 'unavailable');
+  assert.ok(textOf(getUnknown.root).includes(ROUTING_GUARDRAILS_COPY.en.invalidResponse));
+  assert.equal(maybeControl(getUnknown.root, 'allowedProviders'), undefined);
+  assert.equal(getUnknown.calls.length, 1);
+  getUnknown.controller.dispose();
+
+  const putUnknown = makePanel((call) => {
+    if (call.init?.method === 'GET') {
+      return response(200, {
+        scopes: [baseScope({ allowedProviders: ['groq'], version: 3, generation: 7 })],
+      });
+    }
+    return response(200, {
+      scope: baseScope({ version: 4, generation: 8, allowedModles: [] }),
+    });
+  });
+  await flush();
+  control(putUnknown.root, 'dailyUsdMicros').value = '777';
+  button(putUnknown.root, 'save').click();
+  await flush();
+  assert.equal(stateOf(putUnknown.root), 'unavailable');
+  assert.ok(textOf(putUnknown.root).includes(ROUTING_GUARDRAILS_COPY.en.unconfirmed));
+  assert.ok(!textOf(putUnknown.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
+  assert.equal(control(putUnknown.root, 'dailyUsdMicros').value, '777');
+  assert.equal(control(putUnknown.root, 'allowedProviders').value, 'groq');
+  assert.equal(putUnknown.calls.length, 2);
+  await flush();
+  assert.equal(putUnknown.calls.length, 2, 'unknown PUT response must not auto-retry');
+  putUnknown.controller.dispose();
 });
 
 test('hidden 404, denied 403 and read-only states stay fail-closed', async () => {
@@ -868,7 +1318,7 @@ test('unavailable 503, network failure and malformed responses fail closed with 
   button(unavailableSave.root, 'save').click();
   await flush();
   assert.equal(stateOf(unavailableSave.root), 'unavailable');
-  assert.ok(textOf(unavailableSave.root).includes(ROUTING_GUARDRAILS_COPY.en.unavailable));
+  assert.ok(textOf(unavailableSave.root).includes(ROUTING_GUARDRAILS_COPY.en.unconfirmed));
   assert.equal(control(unavailableSave.root, 'allowedModels').value, 'base-model\nnext-model');
   assert.equal(button(unavailableSave.root, 'save').disabled, false);
   assert.ok(!textOf(unavailableSave.root).includes(ROUTING_GUARDRAILS_COPY.en.saved));
@@ -876,6 +1326,7 @@ test('unavailable 503, network failure and malformed responses fail closed with 
   button(unavailableSave.root, 'save').click();
   await flush();
   assert.equal(stateOf(unavailableSave.root), 'unavailable');
+  assert.ok(textOf(unavailableSave.root).includes(ROUTING_GUARDRAILS_COPY.en.unconfirmed));
   assert.equal(control(unavailableSave.root, 'allowedModels').value, 'base-model\nnext-model');
   assert.equal(unavailableSave.calls.length, 3);
 

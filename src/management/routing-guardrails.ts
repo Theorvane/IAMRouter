@@ -36,13 +36,14 @@ const copyEn = {
   readOnly: 'Read-only: your principal can view routing guardrails but cannot change them.',
   denied: 'Access denied. Your principal cannot manage routing guardrails.',
   invalid: 'The routing guardrails input is invalid. Correct the listed values.',
-  serverInvalid:
-    'The server rejected the routing guardrails request as invalid. Nothing was saved.',
+  serverInvalid: 'The server rejected the routing guardrails request as invalid.',
   conflict:
     'Conflict: the saved scope changed on the server. The edit was not retried or saved. Reload the latest scope before editing again.',
-  unavailable: 'Routing guardrails are unavailable. Nothing was saved. Reload or try again.',
+  unavailable: 'Routing guardrails are unavailable. Reload or try again.',
   invalidResponse:
-    'The server returned an invalid routing guardrails response. Nothing was changed.',
+    'The server returned an invalid routing guardrails response. Reload to try again.',
+  unconfirmed:
+    'The save could not be confirmed. The server may have applied it. Reload the latest routing guardrail scope before editing or retrying.',
   saved: 'Saved. The form shows the confirmed server state.',
   saving: 'Saving...',
   actionSave: 'Save',
@@ -52,7 +53,7 @@ const copyEn = {
   scopeId: 'Scope ID',
   version: 'Version',
   generation: 'Generation',
-  newScope: 'New scope (insert, no expected version)',
+  newScope: 'New scope',
   existingScope: 'Existing scope (optimistic concurrency)',
   expectedInsert: 'Expected concurrency: none (insert).',
   expectedUpdate: 'Expected concurrency: exact saved version and generation.',
@@ -69,10 +70,13 @@ const copyEn = {
   deniedModels: 'Denied models',
   allowedRegions: 'Allowed regions',
   deniedRegions: 'Denied regions',
-  listConfigured: 'Configured list (unchecked keeps omitted/unrestricted; empty denies all)',
+  listAllowConfigured:
+    'Restrict allowlist (unchecked keeps omitted or null unrestricted; enabled empty list denies all)',
+  listDenyConfigured:
+    'Configure denylist (unchecked keeps omitted or null; enabled empty list denies nothing)',
   listPlaceholder: 'One entry per line',
   denyPrecedence:
-    'Deny entries always take precedence over allow entries, even when the same entry appears in both lists. An omitted or null allowlist is unrestricted; a configured empty allowlist denies all entries.',
+    'Deny entries always take precedence over allow entries, even when the same entry appears in both lists. An omitted or null allowlist is unrestricted; an enabled empty allowlist denies all entries; an enabled empty denylist denies nothing.',
   zdrSection: 'Strict ZDR and session affinity',
   requireZdr: 'Require strict ZDR',
   zdrWarning:
@@ -123,14 +127,13 @@ const copyKo: Record<RoutingGuardrailsCopyKey, string> = {
   readOnly: '읽기 전용: 이 주체는 라우팅 보호 규칙을 볼 수 있지만 변경할 수 없습니다.',
   denied: '접근 거부: 이 주체는 라우팅 보호 규칙을 관리할 수 없습니다.',
   invalid: '라우팅 보호 규칙 입력이 유효하지 않습니다. 표시된 값을 수정하세요.',
-  serverInvalid:
-    '서버가 라우팅 보호 규칙 요청을 유효하지 않은 것으로 거부했습니다. 저장된 내용이 없습니다.',
+  serverInvalid: '서버가 라우팅 보호 규칙 요청을 유효하지 않은 것으로 거부했습니다.',
   conflict:
     '충돌: 서버의 저장된 범위가 변경되었습니다. 편집 내용은 자동 재시도되거나 저장되지 않았습니다. 다시 편집하기 전에 최신 범위를 새로고침하세요.',
-  unavailable:
-    '라우팅 보호 규칙을 지금 사용할 수 없습니다. 저장된 내용이 없습니다. 새로고침하거나 다시 시도하세요.',
-  invalidResponse:
-    '서버가 유효하지 않은 라우팅 보호 규칙 응답을 반환했습니다. 변경된 내용이 없습니다.',
+  unavailable: '라우팅 보호 규칙을 지금 사용할 수 없습니다. 새로고침하거나 다시 시도하세요.',
+  invalidResponse: '서버가 유효하지 않은 라우팅 보호 규칙 응답을 반환했습니다. 새로고침하세요.',
+  unconfirmed:
+    '저장을 확인할 수 없습니다. 서버가 이미 반영했을 수 있습니다. 다시 편집하거나 재시도하기 전에 최신 라우팅 보호 규칙 범위를 새로고침하세요.',
   saved: '저장했습니다. 양식에 확인된 서버 상태가 표시됩니다.',
   saving: '저장 중...',
   actionSave: '저장',
@@ -140,7 +143,7 @@ const copyKo: Record<RoutingGuardrailsCopyKey, string> = {
   scopeId: '범위 ID',
   version: '버전',
   generation: '세대',
-  newScope: '새 범위(삽입, 예상 버전 없음)',
+  newScope: '새 범위',
   existingScope: '기존 범위(낙관적 동시성)',
   expectedInsert: '예상 동시성: 없음(삽입).',
   expectedUpdate: '예상 동시성: 저장된 정확한 버전과 세대.',
@@ -157,10 +160,13 @@ const copyKo: Record<RoutingGuardrailsCopyKey, string> = {
   deniedModels: '거부 모델',
   allowedRegions: '허용 지역',
   deniedRegions: '거부 지역',
-  listConfigured: '구성된 목록(선택 해제 시 생략/무제한 유지, 비어 있으면 모두 거부)',
+  listAllowConfigured:
+    '허용 목록 제한(선택 해제 시 생략 또는 null 무제한 유지, 활성화된 빈 목록은 모두 거부)',
+  listDenyConfigured:
+    '거부 목록 구성(선택 해제 시 생략 또는 null 유지, 활성화된 빈 목록은 아무것도 거부하지 않음)',
   listPlaceholder: '한 줄에 하나씩 입력',
   denyPrecedence:
-    '거부 항목은 같은 항목이 두 목록에 모두 있어도 항상 허용 항목보다 우선합니다. 생략되거나 null인 허용 목록은 무제한이고, 비어 있는 구성 허용 목록은 모든 항목을 거부합니다.',
+    '거부 항목은 같은 항목이 두 목록에 모두 있어도 항상 허용 항목보다 우선합니다. 생략되거나 null인 허용 목록은 무제한이고, 활성화된 빈 허용 목록은 모두 거부하며, 활성화된 빈 거부 목록은 아무것도 거부하지 않습니다.',
   zdrSection: '엄격한 ZDR 및 세션 친화성',
   requireZdr: '엄격한 ZDR 요구',
   zdrWarning:
@@ -411,12 +417,12 @@ const KIND_COPY_KEYS: Record<RoutingGuardrailsScopeKind, RoutingGuardrailsCopyKe
 };
 
 const LIST_FIELDS = [
-  ['allowedProviders', 'allowedProviders'],
-  ['deniedProviders', 'deniedProviders'],
-  ['allowedModels', 'allowedModels'],
-  ['deniedModels', 'deniedModels'],
-  ['allowedRegions', 'allowedRegions'],
-  ['deniedRegions', 'deniedRegions'],
+  ['allowedProviders', 'allowedProviders', 'listAllowConfigured'],
+  ['deniedProviders', 'deniedProviders', 'listDenyConfigured'],
+  ['allowedModels', 'allowedModels', 'listAllowConfigured'],
+  ['deniedModels', 'deniedModels', 'listDenyConfigured'],
+  ['allowedRegions', 'allowedRegions', 'listAllowConfigured'],
+  ['deniedRegions', 'deniedRegions', 'listDenyConfigured'],
 ] as const;
 
 const CAP_FIELDS = [
@@ -427,6 +433,28 @@ const CAP_FIELDS = [
   ['requestsPerMinute', 'requestsPerMinute', 1, 'invalid_requests_per_minute'],
   ['requestsPerDay', 'requestsPerDay', 1, 'invalid_requests_per_day'],
 ] as const;
+
+const ALLOWED_SCOPE_KEYS = new Set([
+  'scopeKind',
+  'scopeId',
+  'version',
+  'generation',
+  'requireZdr',
+  'sessionAffinityEnabled',
+  'allowedProviders',
+  'deniedProviders',
+  'allowedModels',
+  'deniedModels',
+  'allowedRegions',
+  'deniedRegions',
+  'dailyUsdMicros',
+  'monthlyUsdMicros',
+  'dailyTokens',
+  'monthlyTokens',
+  'requestsPerMinute',
+  'requestsPerDay',
+  'alertThresholdPercent',
+]);
 
 const identifierPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/u;
 
@@ -700,6 +728,9 @@ function normalizeCapValue(value: unknown, minimum: number): number | null | und
 
 export function normalizeGuardrailScope(raw: unknown): RoutingGuardrailsScope | null {
   if (!isPlainObject(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_SCOPE_KEYS.has(key)) return null;
+  }
   const scopeKind = raw.scopeKind;
   if (
     typeof scopeKind !== 'string' ||
@@ -857,11 +888,6 @@ function normalizeScopeListPayload(payload: unknown): RoutingGuardrailsScope[] |
   return scopes;
 }
 
-function normalizeScopeSavePayload(payload: unknown): RoutingGuardrailsScope | null {
-  if (!isPlainObject(payload)) return null;
-  return normalizeGuardrailScope(payload.scope);
-}
-
 export function mountRoutingGuardrailsPanel(
   env: RoutingGuardrailsEnv,
 ): RoutingGuardrailsController {
@@ -877,7 +903,7 @@ export function mountRoutingGuardrailsPanel(
   let noticeKey: RoutingGuardrailsCopyKey | undefined = 'loading';
   let errorCodes: readonly RoutingGuardrailsErrorCode[] = [];
   let scopes: RoutingGuardrailsScope[] = [];
-  let selected = 0;
+  let selected: number | null = null;
   let draft = emptyGuardrailDraft();
   let hasData = false;
   let controls: Record<string, RoutingGuardrailsElement | undefined> = {};
@@ -948,6 +974,27 @@ export function mountRoutingGuardrailsPanel(
       next[field] = { text: controls[field]?.value ?? current.text, base: current.base };
     }
     return next;
+  }
+
+  function selectExisting(index: number) {
+    const scope = scopes[index];
+    if (!scope) return;
+    selected = index;
+    draft = draftFromGuardrailScope(scope);
+    errorCodes = [];
+    noticeKey = canWrite() ? undefined : 'readOnly';
+    state = canWrite() ? 'ready' : 'read-only';
+    render();
+  }
+
+  function startNewDraft() {
+    if (stopped || saving || !canWrite() || state === 'conflict') return;
+    selected = null;
+    draft = emptyGuardrailDraft();
+    errorCodes = [];
+    noticeKey = scopes.length === 0 ? 'empty' : undefined;
+    state = scopes.length === 0 ? 'empty' : 'ready';
+    render();
   }
 
   function renderWindows(): RoutingGuardrailsElement {
@@ -1028,21 +1075,25 @@ export function mountRoutingGuardrailsPanel(
           option.value = String(index);
           picker.append(option);
         }
-        picker.value = String(selected);
-        setDisabled(picker, lockFields || saving);
+        if (canWrite()) {
+          const newOption = el('option', undefined, copy('newScope'));
+          newOption.setAttribute('value', 'new');
+          newOption.value = 'new';
+          picker.append(newOption);
+        }
+        picker.value = selected === null ? 'new' : String(selected);
+        const pickerLocked = saving || state === 'conflict';
+        setDisabled(picker, pickerLocked);
         controls.scopePicker = picker;
         picker.addEventListener('change', () => {
-          if (stopped || saving || state === 'conflict') return;
+          if (stopped || pickerLocked) return;
+          if (picker.value === 'new') {
+            startNewDraft();
+            return;
+          }
           const index = Number(picker.value);
           if (!Number.isSafeInteger(index) || index < 0 || index >= scopes.length) return;
-          const scope = scopes[index];
-          if (!scope) return;
-          selected = index;
-          draft = draftFromGuardrailScope(scope);
-          errorCodes = [];
-          noticeKey = undefined;
-          state = canWrite() ? 'ready' : 'read-only';
-          render();
+          selectExisting(index);
         });
         scopeBlock.append(pickerLabel, picker);
       }
@@ -1097,14 +1148,14 @@ export function mountRoutingGuardrailsPanel(
 
       const lists = el('section', 'og-guardrails-lists');
       lists.append(el('h3', undefined, copy('listsSection')));
-      for (const [field, labelKey] of LIST_FIELDS) {
+      for (const [field, labelKey, configuredKey] of LIST_FIELDS) {
         const current = draft[field];
         const wrap = el('div', 'og-guardrails-field');
         const label = el('label', undefined, copy(labelKey));
         label.setAttribute('for', `og-guardrails-${field}`);
         const configured = input(`${field}Configured`, 'og-guardrails-check', 'checkbox');
         configured.checked = current.mode === 'list';
-        configured.setAttribute('aria-label', `${copy(labelKey)} - ${copy('listConfigured')}`);
+        configured.setAttribute('aria-label', `${copy(labelKey)} - ${copy(configuredKey)}`);
         setDisabled(configured, lockFields);
         controls[`${field}Configured`] = configured;
         const textarea = el('textarea', 'og-guardrails-textarea');
@@ -1112,9 +1163,14 @@ export function mountRoutingGuardrailsPanel(
         textarea.setAttribute('id', `og-guardrails-${field}`);
         textarea.setAttribute('placeholder', copy('listPlaceholder'));
         textarea.value = current.mode === 'list' ? current.text : '';
-        setDisabled(textarea, lockFields);
+        const syncTextarea = () => setDisabled(textarea, lockFields || configured.checked !== true);
+        syncTextarea();
+        configured.addEventListener('change', () => {
+          if (stopped) return;
+          syncTextarea();
+        });
         controls[field] = textarea;
-        wrap.append(label, configured, el('span', undefined, copy('listConfigured')), textarea);
+        wrap.append(label, configured, el('span', undefined, copy(configuredKey)), textarea);
         lists.append(wrap);
       }
       lists.append(el('p', 'og-guardrails-note', copy('denyPrecedence')));
@@ -1194,6 +1250,23 @@ export function mountRoutingGuardrailsPanel(
         });
         actions.append(save);
       }
+      if (showForm && canWrite()) {
+        const fresh = el(
+          'button',
+          'og-guardrails-button og-guardrails-new-scope',
+          copy('newScope'),
+        );
+        fresh.setAttribute('type', 'button');
+        fresh.setAttribute('name', 'newScope');
+        const freshDisabled = saving || state === 'conflict';
+        setDisabled(fresh, freshDisabled);
+        fresh.addEventListener('click', (event) => {
+          event.preventDefault();
+          if (freshDisabled) return;
+          startNewDraft();
+        });
+        actions.append(fresh);
+      }
       const reload = el(
         'button',
         'og-guardrails-button og-guardrails-reload',
@@ -1217,7 +1290,7 @@ export function mountRoutingGuardrailsPanel(
   function clearData() {
     hasData = false;
     scopes = [];
-    selected = 0;
+    selected = null;
     draft = emptyGuardrailDraft();
     errorCodes = [];
     controls = {};
@@ -1299,8 +1372,8 @@ export function mountRoutingGuardrailsPanel(
       pending = undefined;
       hasData = true;
       scopes = normalizedScopes;
-      selected = 0;
       const first = scopes[0];
+      selected = first ? 0 : null;
       draft = first ? draftFromGuardrailScope(first) : emptyGuardrailDraft();
       errorCodes = [];
       noticeKey = undefined;
@@ -1376,7 +1449,7 @@ export function mountRoutingGuardrailsPanel(
           noticeKey = 'conflict';
         } else {
           state = 'unavailable';
-          noticeKey = 'unavailable';
+          noticeKey = 'unconfirmed';
         }
         render();
         return;
@@ -1389,17 +1462,26 @@ export function mountRoutingGuardrailsPanel(
         pending = undefined;
         saving = false;
         state = 'unavailable';
-        noticeKey = 'invalidResponse';
+        noticeKey = 'unconfirmed';
         render();
         return;
       }
       if (stopped || turn !== epoch) return;
-      const saved = normalizeScopeSavePayload(payload);
-      if (!saved || saved.scopeKind !== write.scopeKind || saved.scopeId !== write.scopeId) {
+      const saved = isPlainObject(payload) ? normalizeGuardrailScope(payload.scope) : null;
+      const staleCounters =
+        saved !== null &&
+        write.expected !== null &&
+        (saved.version <= write.expected.version || saved.generation <= write.expected.generation);
+      if (
+        !saved ||
+        saved.scopeKind !== write.scopeKind ||
+        saved.scopeId !== write.scopeId ||
+        staleCounters
+      ) {
         pending = undefined;
         saving = false;
         state = 'unavailable';
-        noticeKey = 'invalidResponse';
+        noticeKey = 'unconfirmed';
         render();
         return;
       }
@@ -1426,7 +1508,7 @@ export function mountRoutingGuardrailsPanel(
       pending = undefined;
       saving = false;
       state = 'unavailable';
-      noticeKey = 'unavailable';
+      noticeKey = 'unconfirmed';
       render();
     }
   }
