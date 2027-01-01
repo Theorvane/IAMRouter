@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { type AuditAttribution, validAuditAttribution } from '../audit/attribution.ts';
 import { serializeAuditCsv } from '../audit/csv.ts';
 import { parseAuditHistoryQuery, projectAuditHistoryPage } from '../audit/history-http.ts';
@@ -99,6 +100,13 @@ import {
   createClientErrorResponse,
 } from './client-errors.ts';
 import { normalizeClientTextMessages } from './client-text-messages.ts';
+import {
+  enabledGuardrail,
+  extractZdr,
+  type GuardrailControls,
+  type GuardrailEgressPort,
+  GuardrailRejected,
+} from './guardrail-runtime.ts';
 import { compareModelBenchmarks } from './model-benchmark-order.ts';
 import {
   isStrictChatPublishedModel,
@@ -288,6 +296,7 @@ export interface EmbeddingCatalogModel {
 }
 
 export interface ChatHandlerPorts<T> {
+  readonly guardrailEgress?: GuardrailEgressPort;
   /** Explicit opt-in only; uses this boundary's authenticated immutable principal. */
   readonly invokeEmbeddings?: (input: {
     readonly principal: AuthenticatedPrincipal;
@@ -302,14 +311,16 @@ export interface ChatHandlerPorts<T> {
     readonly signal: AbortSignal;
   }) => Promise<readonly EmbeddingCatalogModel[]>;
   readonly invokeOwnedFunctionStream?: ChatHandlerPorts<T>['invokeOwnedTextStream'];
-  readonly invokeOwnedTextStream?: (input: {
-    readonly route: OwnedChatRoute;
-    readonly principal: AuthenticatedPrincipal;
-    readonly requestId: string;
-    readonly request: ChatRequest;
-    readonly signal: AbortSignal;
-    readonly format: import('./client-errors.ts').ClientErrorFormat;
-  }) => Promise<Response>;
+  readonly invokeOwnedTextStream?: (
+    input: GuardrailControls & {
+      readonly route: OwnedChatRoute;
+      readonly principal: AuthenticatedPrincipal;
+      readonly requestId: string;
+      readonly request: ChatRequest;
+      readonly signal: AbortSignal;
+      readonly format: import('./client-errors.ts').ClientErrorFormat;
+    },
+  ) => Promise<Response>;
   readonly invokeOpenRouterFunctionStream?: DelegatedFunctionStreamInput['ports']['invokeOpenRouterFunctionStream'];
   readonly invokeDirectFunctionStream?: ManagedFunctionStreamInput['ports']['invokeDirectFunctionStream'];
   readonly invokeDirectTextStream?: ManagedTextStreamInput['ports']['invokeDirectTextStream'];
@@ -324,13 +335,15 @@ export interface ChatHandlerPorts<T> {
     principal?: AuthenticatedPrincipal,
   ) => Promise<readonly PublishedModel[]>;
   /** Trusted composition owns actual admission, intent, usage/audit and completion barriers. */
-  readonly invokeOwned?: (input: {
-    readonly route: OwnedChatRoute;
-    readonly principal: AuthenticatedPrincipal;
-    readonly requestId: string;
-    readonly request: ChatRequest;
-    readonly signal: AbortSignal;
-  }) => Promise<JevManagedRouteResult<T>>;
+  readonly invokeOwned?: (
+    input: GuardrailControls & {
+      readonly route: OwnedChatRoute;
+      readonly principal: AuthenticatedPrincipal;
+      readonly requestId: string;
+      readonly request: ChatRequest;
+      readonly signal: AbortSignal;
+    },
+  ) => Promise<JevManagedRouteResult<T>>;
   readonly listUsage?: (query: UsageHistoryQuery) => Promise<UsageHistoryPage>;
   readonly listAudit?: (query: AuditHistoryQuery) => Promise<AuditHistoryPage>;
   readonly checkLimit: (principalId: string, requestId: string) => Promise<boolean>;
@@ -819,6 +832,8 @@ async function readJsonBody(
 export function createChatHandler<T>(
   ports: ChatHandlerPorts<T>,
 ): (request: Request) => Promise<Response> {
+  const guardrail = enabledGuardrail(ports.guardrailEgress);
+  const sessionKey = guardrail ? randomBytes(32) : undefined;
   return async (request) => {
     const requestId = ports.newRequestId();
     const url = new URL(request.url);
@@ -1435,7 +1450,19 @@ export function createChatHandler<T>(
       );
     }
 
-    const body = await readJsonBody(request).catch(() => undefined);
+    let body = await readJsonBody(request).catch(() => undefined);
+    const sessionHeader = request.headers.get('x-session-id');
+    let requireZdr = false;
+    if (guardrail && isRecord(body)) {
+      ({ body, requireZdr } = extractZdr(body));
+      if (
+        sessionHeader !== null &&
+        (!sessionHeader.trim() ||
+          /[\p{Cc},]/u.test(sessionHeader) ||
+          Array.from(sessionHeader).length > 256)
+      )
+        body = undefined;
+    }
     const bodyHasSessionId = isRecord(body) && Object.hasOwn(body, 'session_id');
     let chat = validateChat(
       body,
@@ -1448,7 +1475,7 @@ export function createChatHandler<T>(
       typeof ports.invokeDirectFunctionStream === 'function' ||
         typeof ports.invokeOpenRouterFunctionStream === 'function' ||
         typeof ports.invokeOwnedFunctionStream === 'function',
-      request.headers.get('x-session-id'),
+      guardrail ? null : sessionHeader,
     );
     if (!chat) {
       try {
@@ -1523,6 +1550,21 @@ export function createChatHandler<T>(
       return errorResponse(404, 'unknown_model', requestId);
     }
 
+    // A legacy adapter has no transactional guardrail boundary.
+    if (guardrail && route.kind !== 'owned') {
+      try {
+        await ports.writeAudit({
+          ...attribution,
+          kind: 'request-denied',
+          requestId,
+          reason: 'configuration',
+          modelAlias: chat.model,
+        });
+      } catch {
+        return errorResponse(503, 'audit_unavailable', requestId);
+      }
+      return errorResponse(403, 'forbidden', requestId);
+    }
     if (route.kind === 'delegated') {
       try {
         const unavailable = await invokeDelegatedRoute({
@@ -1571,6 +1613,26 @@ export function createChatHandler<T>(
 
     if (route.kind === 'owned') {
       try {
+        const controls: GuardrailControls = guardrail
+          ? {
+              requireZdr,
+              ...(sessionKey && sessionHeader
+                ? {
+                    sessionDigest: createHmac('sha256', sessionKey)
+                      .update(
+                        JSON.stringify([
+                          guardrail.orgId,
+                          principal.id,
+                          principal.credentialId,
+                          chat.model,
+                          sessionHeader,
+                        ]),
+                      )
+                      .digest('hex'),
+                  }
+                : {}),
+            }
+          : {};
         const hasFunctions =
           chat.tools !== undefined ||
           chat.tool_choice !== undefined ||
@@ -1581,6 +1643,7 @@ export function createChatHandler<T>(
           : ports.invokeOwnedTextStream;
         if (chat.stream && ownedStream)
           return await ownedStream({
+            ...controls,
             route,
             principal,
             requestId,
@@ -1602,6 +1665,7 @@ export function createChatHandler<T>(
         }
         return managedResponse(
           await ports.invokeOwned({
+            ...controls,
             route,
             principal,
             requestId,
@@ -1611,6 +1675,24 @@ export function createChatHandler<T>(
         );
       } catch (error) {
         try {
+          if (error instanceof GuardrailRejected) {
+            await ports.writeAudit({
+              ...attribution,
+              kind: 'request-denied',
+              requestId,
+              reason: 'configuration',
+              modelAlias: chat.model,
+            });
+            return errorResponse(
+              error.status,
+              error.status === 429
+                ? 'limit_exceeded'
+                : error.status === 403
+                  ? 'forbidden'
+                  : 'route_unavailable',
+              requestId,
+            );
+          }
           if (error instanceof OwnedRequestUnsupported) {
             await ports.writeAudit({
               ...attribution,

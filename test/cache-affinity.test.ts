@@ -25,6 +25,29 @@ const baseScope = (overrides: Partial<CacheWarmScope> = {}): CacheWarmScope => (
   ...overrides,
 });
 
+const guardedTenant = JSON.stringify(['org-a', 'router-a']);
+const guardedHandle = '0123456789abcdef'.repeat(4);
+type GuardedScopeOverrides = {
+  readonly [K in keyof CacheWarmScope]?: CacheWarmScope[K] | undefined;
+};
+const guardedScope = (overrides: GuardedScopeOverrides = {}): CacheWarmScope =>
+  ({
+    tenantId: guardedTenant,
+    principalId: 'user:one',
+    handle: guardedHandle,
+    handleKind: 'guarded-session',
+    origin: 'https://api.cerebras.ai',
+    accountId: 'account-a',
+    modelId: 'upstream-model-a',
+    candidateId: 'candidate-a',
+    providerKind: 'cerebras',
+    credentialRevision: 7,
+    accountRevision: 11,
+    pathRevision: 'path-rev-1',
+    routeRevision: 'route-rev-1',
+    ...overrides,
+  }) as unknown as CacheWarmScope;
+
 test('cache warm store isolates tenant, principal, handle and candidate binding with HMAC scopes', () => {
   for (const isolation of [
     { tenantId: 'tenant-b' },
@@ -443,4 +466,322 @@ test('owned route exposes cacheWarm on strategy metadata and still honors explic
   const coldMetadata = metadata.find((entry) => entry.id === 'a');
   assert.equal(warmMetadata?.cacheWarm, true);
   assert.equal(coldMetadata?.cacheWarm, undefined);
+});
+
+test('guarded-session handle kind validates freshness and rejects incomplete bindings without leaking values', () => {
+  const store = createCacheWarmStore({ secret, now: () => 1000 });
+  store.record(guardedScope());
+  assert.equal(store.lookup(guardedScope()), true);
+  store.record(guardedScope({ pathRevision: undefined, routeRevision: undefined }));
+  assert.equal(
+    store.lookup(guardedScope({ pathRevision: undefined, routeRevision: undefined })),
+    true,
+    'optional path and route revisions may be omitted',
+  );
+
+  const invalidOverrides: GuardedScopeOverrides[] = [
+    { tenantId: undefined },
+    { tenantId: '' },
+    { principalId: '' },
+    { handle: '' },
+    { candidateId: '' },
+    { providerKind: '' },
+    { origin: '' },
+    { accountId: '' },
+    { modelId: '' },
+    { credentialRevision: null },
+    { credentialRevision: undefined },
+    { accountRevision: null },
+    { accountRevision: undefined },
+    { credentialRevision: '' },
+    { accountRevision: '' },
+    { pathRevision: '' },
+    { routeRevision: '' },
+    { pathRevision: Number.NaN },
+    { routeRevision: {} as unknown as string },
+  ];
+  for (const override of invalidOverrides) {
+    const fresh = createCacheWarmStore({ secret, now: () => 1000 });
+    const scope = guardedScope(override);
+    for (const action of [() => fresh.record(scope), () => fresh.lookup(scope)]) {
+      assert.throws(action, (error: unknown) => {
+        if (!(error instanceof TypeError) || error.message !== 'Invalid cache warm scope')
+          return false;
+        return true;
+      });
+    }
+    assert.equal(fresh.size, 0);
+  }
+  assert.throws(
+    () =>
+      store.invalidate({
+        tenantId: undefined,
+        principalId: 'user:one',
+        handle: guardedHandle,
+        handleKind: 'guarded-session',
+      } as unknown as Parameters<typeof store.invalidate>[0]),
+    (error: unknown) =>
+      error instanceof Error &&
+      !error.message.includes(guardedHandle) &&
+      !error.message.includes(guardedTenant),
+  );
+  assert.throws(
+    () =>
+      store.invalidate({
+        tenantId: guardedTenant,
+        principalId: 'user:one',
+        handle: '',
+        handleKind: 'guarded-session',
+      }),
+    (error: unknown) => error instanceof TypeError && error.message === 'Invalid cache warm scope',
+  );
+});
+
+test('guarded-session namespaces isolate org/router tuples, principals, handles, origins, models, revisions and handle kinds', () => {
+  for (const isolation of [
+    { tenantId: JSON.stringify(['org-b', 'router-a']) },
+    { tenantId: JSON.stringify(['org-a', 'router-b']) },
+    { tenantId: JSON.stringify(['ab', 'c']) },
+    { tenantId: JSON.stringify(['a', 'bc']) },
+    { principalId: 'user:two' },
+    { handle: 'fedcba9876543210'.repeat(4) },
+    { candidateId: 'candidate-b' },
+  ] satisfies Partial<CacheWarmScope>[]) {
+    const store = createCacheWarmStore({ secret, now: () => 1000 });
+    store.record(guardedScope());
+    assert.equal(store.lookup(guardedScope()), true);
+    assert.equal(store.lookup(guardedScope(isolation)), false);
+    assert.equal(store.lookup(guardedScope()), true, 'isolated miss must not disturb own entry');
+  }
+  for (const bindingChange of [
+    { origin: 'https://api.groq.com' },
+    { accountId: 'account-b' },
+    { modelId: 'upstream-model-b' },
+    { providerKind: 'groq' },
+    { credentialRevision: 8 },
+    { credentialRevision: '7' },
+    { accountRevision: 12 },
+    { accountRevision: '11' },
+    { pathRevision: 'path-rev-2' },
+    { routeRevision: 'route-rev-2' },
+  ] satisfies Partial<CacheWarmScope>[]) {
+    const store = createCacheWarmStore({ secret, now: () => 1000 });
+    store.record(guardedScope());
+    assert.equal(store.lookup(guardedScope(bindingChange)), false);
+    assert.equal(
+      store.lookup(guardedScope()),
+      false,
+      'guarded binding fingerprint mismatch invalidates the warm entry immediately',
+    );
+  }
+
+  const kindStore = createCacheWarmStore({ secret, now: () => 1000 });
+  kindStore.record(guardedScope());
+  assert.equal(kindStore.lookup(guardedScope({ handleKind: 'session' })), false);
+  assert.equal(kindStore.lookup(guardedScope({ handleKind: 'google-cache' })), false);
+  assert.equal(kindStore.lookup(guardedScope()), true);
+  kindStore.record(guardedScope({ handleKind: 'session' }));
+  assert.equal(kindStore.lookup(guardedScope()), true, 'other handle kinds never replace guarded');
+  assert.equal(kindStore.lookup(guardedScope({ handleKind: 'session' })), true);
+  assert.equal(kindStore.size, 2);
+});
+
+test('guarded-session peeks never refresh idle TTL and confirmed-success recording slides expiry at exact boundaries', () => {
+  let now = 1000;
+  const store = createCacheWarmStore({ secret, now: () => now });
+  store.record(guardedScope());
+  assert.equal(store.inspect()[0]?.expiresAtMs, 1000 + CACHE_WARM_IDLE_TTL_MS);
+  assert.equal(store.inspect()[0]?.lastAccessedAtMs, 1000);
+  now = 1000 + 299_999;
+  assert.equal(store.lookup(guardedScope(), { refresh: false }), true, '299,999 ms idle is warm');
+  assert.equal(store.inspect()[0]?.expiresAtMs, 1000 + CACHE_WARM_IDLE_TTL_MS);
+  assert.equal(store.inspect()[0]?.lastAccessedAtMs, 1000);
+  assert.equal(store.lookup(guardedScope()), true, 'guarded lookup is a non-refreshing peek');
+  assert.equal(store.lookup(guardedScope(), { refresh: true }), true);
+  assert.equal(store.inspect()[0]?.expiresAtMs, 1000 + CACHE_WARM_IDLE_TTL_MS);
+  assert.equal(
+    store.inspect()[0]?.lastAccessedAtMs,
+    1000,
+    'lookup never refreshes LRU recency for guarded sessions',
+  );
+  now = 1000 + CACHE_WARM_IDLE_TTL_MS;
+  assert.equal(store.lookup(guardedScope()), false, 'exactly 300,000 ms idle is cold');
+  assert.equal(store.size, 0);
+
+  now = 0;
+  const confirmed = createCacheWarmStore({ secret, now: () => now });
+  confirmed.record(guardedScope());
+  now = 200_000;
+  assert.equal(confirmed.lookup(guardedScope(), { refresh: false }), true);
+  confirmed.record(guardedScope());
+  assert.equal(confirmed.inspect()[0]?.expiresAtMs, 200_000 + CACHE_WARM_IDLE_TTL_MS);
+  assert.equal(confirmed.inspect()[0]?.lastAccessedAtMs, 200_000);
+  now = 200_000 + 299_999;
+  assert.equal(confirmed.lookup(guardedScope()), true, 'confirmed success slides the idle window');
+  now = 200_000 + CACHE_WARM_IDLE_TTL_MS;
+  assert.equal(confirmed.lookup(guardedScope()), false);
+});
+
+test('guarded-session invalidates on failure, rotation, replacement, capacity eviction and clear', () => {
+  const store = createCacheWarmStore({ secret, now: () => 1000 });
+  store.record(guardedScope());
+  assert.equal(
+    store.invalidate({
+      tenantId: guardedTenant,
+      principalId: 'user:one',
+      handle: guardedHandle,
+      handleKind: 'guarded-session',
+    }),
+    true,
+  );
+  assert.equal(store.lookup(guardedScope()), false);
+  assert.equal(store.size, 0);
+  assert.equal(
+    store.invalidate({
+      tenantId: guardedTenant,
+      principalId: 'user:one',
+      handle: guardedHandle,
+      handleKind: 'guarded-session',
+    }),
+    false,
+  );
+
+  store.record(guardedScope());
+  assert.equal(
+    store.invalidate({
+      tenantId: guardedTenant,
+      principalId: 'user:one',
+      handle: guardedHandle,
+      handleKind: 'session',
+    }),
+    false,
+    'wrong handle kind does not clear the guarded entry',
+  );
+  assert.equal(
+    store.invalidate({
+      tenantId: guardedTenant,
+      principalId: 'user:two',
+      handle: guardedHandle,
+      handleKind: 'guarded-session',
+    }),
+    false,
+  );
+  assert.equal(store.lookup(guardedScope()), true);
+
+  store.record(guardedScope({ candidateId: 'candidate-b' }));
+  assert.equal(store.size, 1, 'same guarded handle keeps only the latest confirmed target');
+  assert.equal(store.lookup(guardedScope()), false);
+  assert.equal(store.lookup(guardedScope({ candidateId: 'candidate-b' })), true);
+
+  store.record(guardedScope({ credentialRevision: 8 }));
+  assert.equal(store.lookup(guardedScope({ credentialRevision: 8 })), true);
+  assert.equal(store.lookup(guardedScope({ credentialRevision: 7 })), false);
+  assert.equal(store.size, 0, 'rotation clears the stale binding');
+
+  store.record(guardedScope());
+  store.clear();
+  assert.equal(store.size, 0);
+  assert.equal(store.lookup(guardedScope()), false);
+
+  const capped = createCacheWarmStore({ secret, now: () => 1000 });
+  for (let index = 0; index < CACHE_WARM_MAX_ENTRIES; index++)
+    capped.record(
+      guardedScope({
+        handle: String(index).padStart(64, '0'),
+        candidateId: `candidate-${index}`,
+      }),
+    );
+  assert.equal(capped.size, CACHE_WARM_MAX_ENTRIES);
+  capped.record(
+    guardedScope({
+      handle: 'new'.padEnd(64, '0'),
+      candidateId: 'candidate-new',
+    }),
+  );
+  assert.equal(capped.size, CACHE_WARM_MAX_ENTRIES);
+  assert.equal(
+    capped.lookup(
+      guardedScope({ handle: String(0).padStart(64, '0'), candidateId: 'candidate-0' }),
+    ),
+    false,
+    'oldest guarded entry is evicted at the 4,096 cap',
+  );
+  assert.equal(
+    capped.lookup(
+      guardedScope({
+        handle: String(CACHE_WARM_MAX_ENTRIES - 1).padStart(64, '0'),
+        candidateId: `candidate-${CACHE_WARM_MAX_ENTRIES - 1}`,
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    capped.lookup(guardedScope({ handle: 'new'.padEnd(64, '0'), candidateId: 'candidate-new' })),
+    true,
+  );
+});
+
+test('guarded-session store exposes only opaque HMAC digests, timestamps and fixed validation errors', () => {
+  const handleCanary = 'handle-canary-RAW';
+  const orgCanary = 'org-canary';
+  const routerCanary = 'router-canary';
+  const principalCanary = 'principal-canary';
+  const originCanary = 'origin-canary';
+  const accountCanary = 'account-canary';
+  const modelCanary = 'model-canary';
+  const providerCanary = 'provider-canary';
+  const credentialCanary = 'credential-canary';
+  const pathCanary = 'path-canary';
+  const routeCanary = 'route-canary';
+  const canaries = [
+    handleCanary,
+    orgCanary,
+    routerCanary,
+    principalCanary,
+    originCanary,
+    accountCanary,
+    modelCanary,
+    providerCanary,
+    credentialCanary,
+    pathCanary,
+    routeCanary,
+  ];
+  const store = createCacheWarmStore({ secret, now: () => 12345 });
+  store.record(
+    guardedScope({
+      tenantId: JSON.stringify([orgCanary, routerCanary]),
+      principalId: principalCanary,
+      handle: handleCanary,
+      origin: `https://${originCanary}.example`,
+      accountId: accountCanary,
+      modelId: modelCanary,
+      providerKind: providerCanary,
+      credentialRevision: credentialCanary,
+      accountRevision: 'account-rev',
+      pathRevision: pathCanary,
+      routeRevision: routeCanary,
+    }),
+  );
+  const inspected = store.inspect();
+  assert.equal(inspected.length, 1);
+  for (const entry of inspected) {
+    assert.match(entry.key, /^[0-9a-f]{64}$/u);
+    assert.match(entry.fingerprint, /^[0-9a-f]{64}$/u);
+  }
+  const rendered = JSON.stringify(inspected);
+  for (const canary of canaries) assert.equal(rendered.includes(canary), false);
+  assert.throws(
+    () =>
+      store.record(
+        guardedScope({
+          handle: handleCanary,
+          principalId: 23 as unknown as string,
+        }),
+      ),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === 'Invalid cache warm scope' &&
+      !error.message.includes(handleCanary),
+  );
+  assert.equal(JSON.stringify(store.inspect()).includes(handleCanary), false);
 });

@@ -192,6 +192,8 @@ export interface GuardrailEgressAdmittedResult {
   readonly policy: GuardrailPolicyResult;
   readonly retention: RetentionEligibility;
   readonly exclusions: readonly GuardrailEgressCandidateExclusion[];
+  readonly replayed: boolean;
+  readonly baseZdrRequired: boolean;
   readonly hold: GuardrailEgressHoldHandle;
   readonly alertHandoff: GuardrailEgressAlertHandoffHandle;
 }
@@ -236,7 +238,7 @@ export interface GuardrailEgressAdmissionInput {
 
 const identifierPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
 
-const inputKeys = new Set([
+const screeningKeys = new Set([
   'context',
   'policyStore',
   'evidenceStore',
@@ -244,6 +246,9 @@ const inputKeys = new Set([
   'requestRequireZdr',
   'storedCache',
   'nowMs',
+]);
+const inputKeys = new Set([
+  ...screeningKeys,
   'reservationId',
   'requestId',
   'policyVersion',
@@ -432,10 +437,10 @@ function validateCandidate(raw: unknown, index: number, issues: string[]): void 
   }
 }
 
-function validateInputEnvelope(raw: unknown): readonly string[] {
+function validateInputEnvelope(raw: unknown, screening = false): readonly string[] {
   if (!isPlainObject(raw)) return ['input must be an object'];
   const issues: string[] = [];
-  collectUnknownKeys(raw, inputKeys, 'input', issues);
+  collectUnknownKeys(raw, screening ? screeningKeys : inputKeys, 'input', issues);
 
   if (!isPlainObject(raw.context)) {
     issues.push('context must be an object');
@@ -488,6 +493,7 @@ function validateInputEnvelope(raw: unknown): readonly string[] {
   if (!isSafeTimestamp(raw.nowMs)) {
     issues.push('nowMs must be a non-negative safe integer timestamp');
   }
+  if (screening) return issues;
   if (!isExactString(raw.reservationId, 256)) {
     issues.push('reservationId must be a non-empty trimmed string');
   }
@@ -1169,10 +1175,43 @@ function emptyEligibleReason(
     : 'empty_eligible_set';
 }
 
-export async function admitGuardrailEgress(
-  input: GuardrailEgressAdmissionInput,
-): Promise<GuardrailEgressAdmissionResult> {
-  const validationIssues = validateInputEnvelope(input as unknown);
+export type GuardrailScreenInput = Pick<
+  GuardrailEgressAdmissionInput,
+  | 'context'
+  | 'policyStore'
+  | 'evidenceStore'
+  | 'requestRequireZdr'
+  | 'storedCache'
+  | 'nowMs'
+  | 'candidates'
+>;
+interface EligibleCandidate {
+  readonly selectedCandidateIndex: number;
+  readonly selected: GuardrailEgressSelectedCandidate;
+  readonly policy: GuardrailPolicyResult;
+  readonly retention: RetentionEligibility;
+}
+type ScreeningResult =
+  | GuardrailEgressDeniedResult
+  | GuardrailEgressUnavailableResult
+  | {
+      readonly outcome: 'eligible';
+      readonly candidates: readonly EligibleCandidate[];
+      readonly exclusions: readonly GuardrailEgressCandidateExclusion[];
+      readonly scopes: readonly GuardrailScope[];
+      readonly basePolicy: GuardrailPolicyResult;
+    };
+
+/** Read-only shortlist pass. Admission repeats this check at the transaction boundary. */
+export async function screenGuardrailEgress(input: GuardrailScreenInput): Promise<ScreeningResult> {
+  return evaluateEgress(input, true);
+}
+
+async function evaluateEgress(
+  input: GuardrailScreenInput,
+  screening: boolean,
+): Promise<ScreeningResult> {
+  const validationIssues = validateInputEnvelope(input, screening);
   if (validationIssues.length > 0) return invalidInput(validationIssues);
 
   let rawScopes: unknown;
@@ -1249,14 +1288,7 @@ export async function admitGuardrailEgress(
   }
 
   const exclusions: GuardrailEgressCandidateExclusion[] = [];
-  let eligible:
-    | {
-        readonly candidateIndex: number;
-        readonly candidate: GuardrailEgressCandidate;
-        readonly policy: GuardrailPolicyResult;
-        readonly retention: RetentionEligibility;
-      }
-    | undefined;
+  const eligible: EligibleCandidate[] = [];
 
   let candidateIndex = 0;
   for (const candidate of input.candidates) {
@@ -1350,11 +1382,16 @@ export async function admitGuardrailEgress(
       retention = eligibility;
     }
 
-    eligible = { candidateIndex: currentCandidateIndex, candidate, policy, retention };
-    break;
+    eligible.push({
+      selectedCandidateIndex: currentCandidateIndex,
+      selected: selectedFor(candidate),
+      policy,
+      retention,
+    });
+    if (!screening) break;
   }
 
-  if (eligible === undefined) {
+  if (eligible.length === 0) {
     return {
       outcome: 'denied',
       httpStatus: 403,
@@ -1363,6 +1400,17 @@ export async function admitGuardrailEgress(
     };
   }
 
+  return { outcome: 'eligible', candidates: eligible, exclusions, scopes, basePolicy };
+}
+
+export async function admitGuardrailEgress(
+  input: GuardrailEgressAdmissionInput,
+): Promise<GuardrailEgressAdmissionResult> {
+  const screened = await evaluateEgress(input, false);
+  if (screened.outcome !== 'eligible') return screened;
+  const { scopes, exclusions } = screened;
+  const eligible = screened.candidates[0];
+  if (!eligible) return invalidInput(['Missing candidate']);
   const budgetScopes = buildBudgetScopes(scopes, eligible.policy);
   const policyVersion = input.policyVersion ?? 1;
   const openedSavepoint = await openReserveSavepoint(input.transaction);
@@ -1477,9 +1525,11 @@ export async function admitGuardrailEgress(
     }
     return {
       outcome: 'admitted',
+      replayed,
+      baseZdrRequired: screened.basePolicy.effectiveZdrRequired,
       httpStatus: 200,
-      selectedCandidateIndex: eligible.candidateIndex,
-      selected: selectedFor(eligible.candidate),
+      selectedCandidateIndex: eligible.selectedCandidateIndex,
+      selected: eligible.selected,
       policy: eligible.policy,
       retention: eligible.retention,
       exclusions: Object.freeze([...exclusions]),
